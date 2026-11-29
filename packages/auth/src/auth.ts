@@ -14,6 +14,7 @@ import { isCookieAuthenticationAllowed } from './csrf.js'
 import { resolveCookies } from './options/cookies.js'
 import { resolveSettings } from './options/resolve.js'
 import { BCRYPT_HASH, generatePasswordHash } from './password/hasher.js'
+import { resolveFeatures, type EnabledFeature } from './features/registry.js'
 import type {
   AuthInitOptions,
   AuthOptions,
@@ -136,6 +137,8 @@ export interface Auth {
 /** What `authPlugin()` needs of an auth service, besides its methods. */
 export interface AuthInternals {
   readonly settings: ResolvedAuthOptions
+  /** Features enabled by the options: `authPlugin()` registers their routes. */
+  readonly features: readonly EnabledFeature[]
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -164,6 +167,7 @@ export const internalsOf = (auth: unknown): AuthInternals | undefined =>
  */
 export const createAuth = (input: AuthOptions): Auth => {
   const settings = resolveSettings(input)
+  const features = resolveFeatures(input, settings.dataProvider)
   let keys: Promise<ImportedKeys> | undefined
 
   const getKeys = () => {
@@ -336,6 +340,7 @@ export const createAuth = (input: AuthOptions): Auth => {
 
   internals.set(auth, {
     settings,
+    features,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

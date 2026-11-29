@@ -4,15 +4,23 @@ import {
   type Middleware,
 } from '@dotpress/core'
 import { internalsOf, type Auth } from './auth.js'
-import { registerRoutes } from './routes/index.js'
+import { ROUTE_NAMES } from './features/registry.js'
 import type { ResolvedCookieOptions } from './types.js'
 import './context.js'
+
+/** Routes of `authPlugin()`, by the name of their toggle. */
+export type AuthRouteName = 'login' | 'refresh' | 'me' | 'restore' | 'logout'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */
   prefix?: string
-  /** Registers the authentication routes. Defaults to `true`. */
-  routes?: boolean
+  /**
+   * Registers the routes of the enabled features. Defaults to `true`;
+   * `false` registers none. An object turns routes off one by one, to
+   * replace them with routes of the app: `{ login: false }` keeps the
+   * others.
+   */
+  routes?: boolean | Partial<Record<AuthRouteName, boolean>>
   /**
    * Publishes the public keys at `GET /.well-known/jwks.json`, for other
    * services verifying the tokens. Defaults to `false`.
@@ -25,6 +33,28 @@ const PLUGIN_OPTIONS: readonly string[] = [
   'routes',
   'jwks',
 ] satisfies (keyof AuthPluginOptions)[]
+
+/** Whether a route is on, according to the `routes` option. */
+const resolveRouteToggles = (
+  routes: AuthPluginOptions['routes'] = true
+): ((name: string) => boolean) => {
+  if (typeof routes === 'boolean') return () => routes
+  if (typeof routes !== 'object' || routes === null) {
+    throw new TypeError(
+      'authPlugin(): routes must be a boolean or an object of booleans.'
+    )
+  }
+  for (const [name, value] of Object.entries(routes)) {
+    if (!ROUTE_NAMES.has(name)) {
+      throw new TypeError(`authPlugin(): unknown option "routes.${name}".`)
+    }
+    if (typeof value !== 'boolean') {
+      throw new TypeError(`authPlugin(): routes.${name} must be a boolean.`)
+    }
+  }
+  const toggles: Readonly<Record<string, boolean | undefined>> = routes
+  return (name) => toggles[name] ?? true
+}
 
 /** Security schemes of the plugin, for documentation generators. */
 export const AUTH_SECURITY_SCHEMES = {
@@ -81,8 +111,12 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
       throw new TypeError(`authPlugin(): unknown option "${key}".`)
     }
   }
-  const { settings } = internal
+  const { settings, features } = internal
   const prefix = options.prefix ?? '/auth'
+  const isRouteOn = resolveRouteToggles(options.routes)
+  const routes = features.flatMap(({ feature }) =>
+    Object.entries(feature.routes).filter(([name]) => isRouteOn(name))
+  )
 
   return definePlugin({
     name: 'auth',
@@ -92,7 +126,7 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
       // Fails at startup on invalid keys. The refresh token cookie is only
       // sent to the auth routes: its path is their browser path.
       await internal.init({
-        ...(options.routes === false
+        ...(routes.length === 0
           ? {}
           : { routesPath: api.publicPath(normalizePrefix(prefix)) }),
         ...(api.cors ? { cors: api.cors } : {}),
@@ -175,8 +209,9 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
         })
       }
 
-      if (options.routes !== false) {
-        registerRoutes(api.createGroup(prefix), { auth, settings })
+      if (routes.length > 0) {
+        const group = api.createGroup(prefix)
+        for (const [, register] of routes) register(group, { auth, settings })
       }
     },
   })

@@ -118,7 +118,7 @@ export interface AuthOptions {
 
 export interface AuthPluginOptions {
   prefix?: string
-  routes?: boolean
+  routes?: boolean | Partial<Record<AuthRouteName, boolean>>
   jwks?: boolean
 }
 
@@ -133,6 +133,8 @@ export type AuthRouteErrorCode =
   | 'NO_REFRESH_TOKEN'
   | 'NO_ACCESS_TOKEN'
   | 'CROSS_ORIGIN_REQUEST'
+
+export type AuthRouteName = 'login' | 'refresh' | 'me' | 'restore' | 'logout'
 
 export interface AuthSession {
   readonly userId: string

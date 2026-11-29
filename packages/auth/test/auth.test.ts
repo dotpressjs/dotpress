@@ -50,6 +50,26 @@ describe('createAuth()', () => {
     )
   })
 
+  it('names the methods the data provider lacks', () => {
+    const provider = {
+      ...createStore().provider,
+      markRefreshTokenAsUsed: undefined,
+      revokeSessionTokens: undefined,
+    }
+
+    expect(() =>
+      createAuth({
+        keys,
+        dataProvider: provider as unknown as AuthOptions['dataProvider'],
+        issuer: 'https://api.example.com',
+      })
+    ).toThrow(
+      new TypeError(
+        'createAuth(): the auth service requires dataProvider.markRefreshTokenAsUsed(), dataProvider.revokeSessionTokens().'
+      )
+    )
+  })
+
   it('rejects unknown options, nested ones included', () => {
     for (const [settings, option] of [
       [{ accessTokenTtl: 900 }, 'accessTokenTtl'],

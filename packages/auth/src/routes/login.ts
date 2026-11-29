@@ -241,12 +241,15 @@ export const registerLoginRoute = (
       await settings.onLoginSuccess?.({ ...event, userId: user.userId })
 
       // Upgrades a hash of a legacy hasher, or with other parameters.
-      if (dataProvider.updatePasswordHash && user.passwordHash) {
+      const storeHash = (provider: typeof dataProvider) =>
+        provider.updatePasswordHash?.bind(provider) ??
+        provider.users?.setPasswordHash?.bind(provider.users)
+      if (storeHash(dataProvider) && user.passwordHash) {
         try {
           const upgrade = await passwords.rehash(password, user.passwordHash)
           if (upgrade) {
             await run(context, async (provider, record) => {
-              await provider.updatePasswordHash!(user.userId, upgrade.hash)
+              await storeHash(provider)!(user.userId, upgrade.hash)
               await record({
                 type: 'password.rehashed',
                 userId: user.userId,

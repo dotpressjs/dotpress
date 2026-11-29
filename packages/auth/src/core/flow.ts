@@ -28,7 +28,8 @@ export interface FirstFactor {
   status?: AccountStatus
 }
 
-type GateReason = 'account_suspended' | 'account_disabled'
+type GateReason =
+  'account_suspended' | 'account_disabled' | 'email_not_verified'
 
 export type FlowOutcome =
   | { status: 'authenticated'; tokens: IssuedTokens }
@@ -63,12 +64,20 @@ export interface AuthenticationFlow {
 const GATE: Partial<
   Record<
     AccountStatus,
-    { code: 'ACCOUNT_SUSPENDED' | 'ACCOUNT_DISABLED'; reason: GateReason }
+    {
+      code: 'ACCOUNT_SUSPENDED' | 'ACCOUNT_DISABLED' | 'EMAIL_NOT_VERIFIED'
+      reason: GateReason
+    }
   >
 > = {
   suspended: { code: 'ACCOUNT_SUSPENDED', reason: 'account_suspended' },
   disabled: { code: 'ACCOUNT_DISABLED', reason: 'account_disabled' },
 }
+
+const UNVERIFIED = {
+  code: 'EMAIL_NOT_VERIFIED',
+  reason: 'email_not_verified',
+} as const
 
 export const createAuthenticationFlow = (
   settings: ResolvedAuthOptions,
@@ -86,7 +95,14 @@ export const createAuthenticationFlow = (
     const status: AccountStatus = users?.findAccount
       ? (account?.status ?? 'disabled')
       : (factor.status ?? 'active')
-    const gate = GATE[status]
+    // An unverified email blocks password logins only: the other first
+    // factors (links sent by email…) prove the address.
+    const gate =
+      status === 'unverified' &&
+      settings.emailVerification?.required &&
+      factor.method === 'password'
+        ? UNVERIFIED
+        : GATE[status]
     if (gate) {
       return {
         status: 'rejected',

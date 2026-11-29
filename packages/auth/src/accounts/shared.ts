@@ -1,0 +1,297 @@
+import type { DotpressRequest, Logger } from '@dotpress/core'
+import { AuthError } from '../core/errors.js'
+import type { RecordEvent, RunStep, StepContext } from '../core/events.js'
+import type { AuthenticationFlow } from '../core/flow.js'
+import { randomToken, sha256 } from '../core/secrets.js'
+import type { SessionService } from '../core/session-service.js'
+import type { InternalPasswordService } from '../password/service.js'
+import type {
+  AuthAccount,
+  DataProvider,
+  RequestMeta,
+  ResolvedAuthOptions,
+} from '../types.js'
+import type {
+  AuthMessage,
+  LinkType,
+  StoredVerificationToken,
+  VerificationPurpose,
+  VerificationTokenStore,
+} from './types.js'
+
+/** Email addresses are compared trimmed and lowercase. */
+export const normalizeEmail = (email: string) => email.trim().toLowerCase()
+
+/** First language of an `Accept-Language` header: `fr-CA` of `fr-CA,fr;q=0.8`. */
+export const localeOf = (req: DotpressRequest): string | undefined => {
+  const first = req.header('accept-language')?.split(',')[0]?.split(';')[0]
+  const locale = first?.trim()
+  return locale && locale !== '*' ? locale : undefined
+}
+
+/** Request of an account operation. */
+export interface AccountContext extends StepContext {
+  /** Locale of the messages. */
+  locale?: string | undefined
+  /**
+   * Delivers the messages after the step without waiting for them, their
+   * errors logged: the routes that answer the same for every address
+   * (sign-up, forgotten password) must not take longer when a message is
+   * sent. Applies to `messages.timing: 'after_commit'`.
+   */
+  background?: boolean
+}
+
+/** Messages of a step, delivered according to `messages.timing`. */
+export interface Outbox {
+  add(message: AuthMessage): Promise<void>
+}
+
+/**
+ * Runs a step that sends messages. With `timing: 'in_transaction'`, each
+ * message is delivered inside the transaction, and an error fails the
+ * step; with `'after_commit'`, they are delivered once it is committed.
+ * A failed delivery throws `PROVIDER_UNAVAILABLE` (not in background).
+ */
+export type RunWithMessages = <T>(
+  context: AccountContext,
+  step: (
+    provider: DataProvider,
+    record: RecordEvent,
+    outbox: Outbox
+  ) => Promise<T>
+) => Promise<T>
+
+const deliveryFailed = (error: unknown, logger: Logger | undefined) => {
+  logger?.error(
+    error instanceof Error ? error : { error },
+    'auth: messages.send failed'
+  )
+  return new AuthError('PROVIDER_UNAVAILABLE', { cause: error })
+}
+
+export const createMessageRunner = (
+  settings: ResolvedAuthOptions,
+  run: RunStep
+): RunWithMessages => {
+  return async (context, step) => {
+    const { messages } = settings
+    const pending: AuthMessage[] = []
+    const send = (message: AuthMessage, provider: DataProvider) => {
+      if (!messages) {
+        throw new Error('auth: a feature sending messages needs messages.send.')
+      }
+      return messages.send(message, {
+        provider,
+        locale: context.locale,
+        meta: context.meta,
+      })
+    }
+
+    const result = await run(context, (provider, record) =>
+      step(provider, record, {
+        async add(message) {
+          if (messages?.timing !== 'in_transaction') {
+            pending.push(message)
+            return
+          }
+          try {
+            await send(message, provider)
+          } catch (error) {
+            throw deliveryFailed(error, context.logger)
+          }
+        },
+      })
+    )
+
+    if (pending.length > 0) {
+      const deliver = async () => {
+        for (const message of pending) {
+          await send(message, settings.dataProvider)
+        }
+      }
+      if (context.background) {
+        deliver().catch((error: unknown) =>
+          deliveryFailed(error, context.logger)
+        )
+      } else {
+        try {
+          await deliver()
+        } catch (error) {
+          throw deliveryFailed(error, context.logger)
+        }
+      }
+    }
+    return result
+  }
+}
+
+/** Default paths of the links, from `links.baseUrl`. */
+const DEFAULT_PATHS: Readonly<Record<LinkType, string>> = {
+  email_verification: '/verify-email',
+  password_reset: '/reset-password',
+  email_change: '/confirm-email-change',
+}
+
+/** URL of a link of a message: an app page that posts the token to the API. */
+export type BuildLink = (
+  type: LinkType,
+  token: string,
+  redirectTo: string | undefined
+) => string
+
+export const createLinkBuilder = (settings: ResolvedAuthOptions): BuildLink => {
+  return (type, token, redirectTo) => {
+    const links = settings.links
+    if (!links) {
+      throw new Error('auth: a feature sending links needs links.')
+    }
+    if (links.build) return links.build({ type, token, redirectTo })
+    const base = links.baseUrl!.replace(/\/+$/, '')
+    const url = new URL(`${base}${links.paths?.[type] ?? DEFAULT_PATHS[type]}`)
+    url.searchParams.set('token', token)
+    if (redirectTo !== undefined) url.searchParams.set('redirectTo', redirectTo)
+    return url.href
+  }
+}
+
+/**
+ * `redirectTo` when `redirects.allowed` accepts it: same origin, and under
+ * the path of the allowed URL. Other values are dropped (open redirect).
+ */
+export const allowedRedirect = (
+  allowed: readonly URL[],
+  value: string | undefined
+): string | undefined => {
+  if (value === undefined) return undefined
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return undefined
+  }
+  const accepted = allowed.some((entry) => {
+    if (entry.origin !== url.origin) return false
+    const prefix = entry.pathname.replace(/\/+$/, '')
+    return (
+      prefix === '' ||
+      url.pathname === prefix ||
+      url.pathname.startsWith(`${prefix}/`)
+    )
+  })
+  return accepted ? url.href : undefined
+}
+
+/** A token issued for a link, and its end. */
+export interface IssuedLinkToken {
+  token: string
+  expiresAt: Date
+}
+
+/** Stores a new token of a link: 256 random bits, stored as SHA-256. */
+export const issueLinkToken = async (
+  store: VerificationTokenStore,
+  input: {
+    purpose: VerificationPurpose
+    userId: string
+    identifier: string
+    ttl: number
+  }
+): Promise<IssuedLinkToken> => {
+  const token = randomToken()
+  const expiresAt = new Date(Date.now() + input.ttl * 1000)
+  await store.create({
+    purpose: input.purpose,
+    tokenHash: await sha256(token),
+    userId: input.userId,
+    identifier: input.identifier,
+    scope: null,
+    payload: {},
+    expiresAt,
+    maxAttempts: 1,
+  })
+  return { token, expiresAt }
+}
+
+/**
+ * The work of `issueLinkToken()` without storing: the branches without
+ * account take a comparable time.
+ */
+export const dummyLinkToken = async () => {
+  await sha256(randomToken())
+}
+
+/** The query of a token received in a request. */
+export const tokenQuery = async (
+  token: string,
+  purpose: VerificationPurpose
+) => ({ tokenHash: await sha256(token), purpose, at: new Date() })
+
+/**
+ * A valid token of a link and its account, or `INVALID_TOKEN`: unknown,
+ * expired, consumed, or of an account that no longer exists.
+ */
+export const findLinkToken = async (
+  provider: DataProvider,
+  token: string,
+  purpose: VerificationPurpose
+): Promise<{ stored: StoredVerificationToken; account: AuthAccount }> => {
+  const stored =
+    typeof token === 'string' && token !== ''
+      ? await provider.tokens!.find(await tokenQuery(token, purpose))
+      : undefined
+  const account =
+    stored?.userId && (await provider.users!.findAccount!(stored.userId))
+  if (!stored || !account) throw new AuthError('INVALID_TOKEN')
+  return { stored, account }
+}
+
+/** Consumes a token found by `findLinkToken()`: one of parallel uses wins. */
+export const consumeLinkToken = async (
+  provider: DataProvider,
+  token: string,
+  purpose: VerificationPurpose
+) => {
+  const consumed = await provider.tokens!.consume(
+    await tokenQuery(token, purpose)
+  )
+  if (!consumed) throw new AuthError('INVALID_TOKEN')
+  return consumed
+}
+
+/** What the account services share. */
+export interface AccountsKit {
+  readonly settings: ResolvedAuthOptions
+  readonly run: RunStep
+  readonly runWithMessages: RunWithMessages
+  readonly passwords: InternalPasswordService
+  readonly flow: AuthenticationFlow
+  readonly sessions: SessionService
+  readonly link: BuildLink
+}
+
+/**
+ * Options of a call of an account service: the logger of the messages
+ * that cannot be delivered, and `background` (see `AccountContext`).
+ */
+export type ServiceContext = Pick<AccountContext, 'logger' | 'background'>
+
+/** Meta given to `users.create()` by a call without request. */
+export const NO_REQUEST: RequestMeta = {
+  ipAddress: '',
+  userAgent: '',
+  requestId: '',
+  clientId: undefined,
+}
+
+/** Throws `WEAK_PASSWORD` for a password against the policy. */
+export const assertPassword = async (
+  passwords: InternalPasswordService,
+  password: string,
+  email: string | undefined
+) => {
+  const check = await passwords.check(password, { email })
+  if (!check.valid) {
+    throw new AuthError('WEAK_PASSWORD', { data: { rule: check.rule } })
+  }
+}

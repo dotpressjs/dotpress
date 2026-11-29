@@ -1,6 +1,15 @@
+import type {
+  AuthMessage,
+  AuthMessageType,
+  MessagesOptions,
+  StoredVerificationToken,
+  VerificationTokenQuery,
+  VerificationTokenStore,
+} from '../accounts/types.js'
 import type { AuthEvent } from '../core/events.js'
 import type {
   AccountStatus,
+  AuthAccount,
   AuthUser,
   DataProvider,
   RefreshTokenData,
@@ -29,6 +38,12 @@ export interface MemoryDataProviderOptions {
   users?: readonly MemoryUser[]
 }
 
+/** A verification token of the memory data provider. */
+export interface MemoryVerificationToken extends StoredVerificationToken {
+  /** Consumed, or invalidated by a newer token. */
+  consumedAt: Date | undefined
+}
+
 /** Tables of the memory data provider, for the assertions of tests. */
 export interface MemoryTables {
   users: Map<string, MemoryUser>
@@ -36,12 +51,15 @@ export interface MemoryTables {
   refreshTokens: Map<string, RefreshTokenData>
   /** Session records by id. */
   sessions: Map<string, StoredSession>
+  /** Verification tokens by id. */
+  tokens: Map<string, MemoryVerificationToken>
 }
 
 /** The memory data provider, with its tables. */
 export interface MemoryDataProvider extends DataProvider {
   users: Required<UserStore>
   sessions: SessionStore
+  tokens: VerificationTokenStore
   readonly tables: MemoryTables
   /** Events stored by `recordEvent()`, committed ones only. */
   readonly events: AuthEvent[]
@@ -49,23 +67,45 @@ export interface MemoryDataProvider extends DataProvider {
 
 const OPTIONS = ['users'] satisfies (keyof MemoryDataProviderOptions)[]
 
-const copyTables = (tables: MemoryTables): MemoryTables => ({
-  users: new Map([...tables.users].map(([id, user]) => [id, { ...user }])),
-  refreshTokens: new Map(
-    [...tables.refreshTokens].map(([hash, token]) => [hash, { ...token }])
-  ),
-  sessions: new Map(
-    [...tables.sessions].map(([id, session]) => [id, { ...session }])
-  ),
-})
+const TABLES = ['users', 'refreshTokens', 'sessions', 'tokens'] as const
+
+const copyTables = (tables: MemoryTables): MemoryTables =>
+  Object.fromEntries(
+    TABLES.map((name) => [
+      name,
+      new Map(
+        [...(tables[name] as Map<string, object>)].map(([key, row]) => [
+          key,
+          { ...row },
+        ])
+      ),
+    ])
+  ) as unknown as MemoryTables
 
 const isActive = (session: StoredSession, now: number) =>
   !session.revokedAt &&
   (session.expiresAt === undefined || session.expiresAt.getTime() > now)
 
+const accountOf = (user: MemoryUser): AuthAccount => ({
+  userId: user.id,
+  email: user.email,
+  emailVerified: user.emailVerified ?? false,
+  status: user.status ?? 'active',
+  hasPassword: Boolean(user.passwordHash),
+  passwordHash: user.passwordHash ?? null,
+})
+
+const publicToken = (
+  token: MemoryVerificationToken
+): StoredVerificationToken => {
+  const stored: Partial<MemoryVerificationToken> = { ...token }
+  delete stored.consumedAt
+  return stored as StoredVerificationToken
+}
+
 /**
  * A complete data provider in memory, for tests and prototypes: every
- * method, `isSessionRevoked()`, the `users.findAccount()` and `sessions`
+ * method, `isSessionRevoked()`, the `users`, `sessions` and `tokens`
  * stores, `transaction()` (rolled back on error, not isolated from
  * concurrent steps) and `recordEvent()`. Data is lost when the process
  * stops.
@@ -95,8 +135,24 @@ export const createMemoryDataProvider = (
     users: new Map((options.users ?? []).map((user) => [user.id, { ...user }])),
     refreshTokens: new Map(),
     sessions: new Map(),
+    tokens: new Map(),
   }
   const events: AuthEvent[] = []
+
+  const findByEmail = (email: string) =>
+    [...tables.users.values()].find(
+      (user) => user.email?.trim().toLowerCase() === email
+    )
+
+  const findToken = ({ tokenHash, purpose, at }: VerificationTokenQuery) =>
+    [...tables.tokens.values()].find(
+      (token) =>
+        token.tokenHash === tokenHash &&
+        token.purpose === purpose &&
+        token.consumedAt === undefined &&
+        token.expiresAt.getTime() > at.getTime() &&
+        token.attempts < token.maxAttempts
+    )
 
   const provider: MemoryDataProvider = {
     tables,
@@ -186,16 +242,99 @@ export const createMemoryDataProvider = (
     users: {
       async findAccount(userId) {
         const user = tables.users.get(userId)
-        return (
-          user && {
-            userId: user.id,
-            email: user.email,
-            emailVerified: user.emailVerified ?? false,
-            status: user.status ?? 'active',
-            hasPassword: Boolean(user.passwordHash),
-            passwordHash: user.passwordHash ?? null,
+        return user && accountOf(user)
+      },
+
+      async findByEmail(email) {
+        const user = findByEmail(email)
+        return user && accountOf(user)
+      },
+
+      async create(input) {
+        if (findByEmail(input.email)) {
+          throw new Error(`Memory data provider: ${input.email} is taken.`)
+        }
+        const id = crypto.randomUUID()
+        tables.users.set(id, {
+          ...input.extra,
+          id,
+          username: input.email,
+          email: input.email,
+          passwordHash: input.passwordHash,
+          emailVerified: input.emailVerified,
+          status: input.emailVerified ? 'active' : 'unverified',
+        })
+        return { userId: id }
+      },
+
+      async markEmailVerified(userId) {
+        const user = tables.users.get(userId)
+        if (!user) return
+        user.emailVerified = true
+        if (user.status === 'unverified') user.status = 'active'
+      },
+
+      async setPasswordHash(userId, passwordHash) {
+        const user = tables.users.get(userId)
+        if (user) user.passwordHash = passwordHash
+      },
+
+      async setEmail(userId, email) {
+        const owner = findByEmail(email)
+        if (owner && owner.id !== userId) return 'taken'
+        const user = tables.users.get(userId)
+        if (user) {
+          // The username follows the email of accounts created by sign-up.
+          if (user.username === user.email) user.username = email
+          user.email = email
+          user.emailVerified = true
+          if (user.status === 'unverified') user.status = 'active'
+        }
+        return 'updated'
+      },
+    },
+
+    tokens: {
+      async create(token) {
+        const now = new Date()
+        for (const stored of tables.tokens.values()) {
+          if (
+            stored.purpose === token.purpose &&
+            stored.userId === token.userId &&
+            stored.scope === token.scope
+          ) {
+            stored.consumedAt ??= now
           }
-        )
+        }
+        const id = crypto.randomUUID()
+        tables.tokens.set(id, {
+          ...token,
+          id,
+          attempts: 0,
+          createdAt: now,
+          consumedAt: undefined,
+        })
+        return { id }
+      },
+
+      async find(query) {
+        const token = findToken(query)
+        return token && publicToken(token)
+      },
+
+      async consume(query) {
+        const token = findToken(query)
+        if (!token) return undefined
+        token.consumedAt = query.at
+        return publicToken(token)
+      },
+
+      async invalidate({ userId, purposes, at }) {
+        for (const token of tables.tokens.values()) {
+          if (token.userId === userId && purposes.includes(token.purpose)) {
+            token.consumedAt ??= at
+          }
+        }
       },
     },
 
@@ -270,7 +409,7 @@ export const createMemoryDataProvider = (
         return await fn(this)
       } catch (error) {
         const restored = saved
-        for (const name of ['users', 'refreshTokens', 'sessions'] as const) {
+        for (const name of TABLES) {
           const table = tables[name] as Map<string, unknown>
           table.clear()
           for (const [key, value] of restored[name]) table.set(key, value)
@@ -281,4 +420,42 @@ export const createMemoryDataProvider = (
     },
   }
   return provider
+}
+
+/** Messages captured by `createMessageOutbox()`. */
+export interface MessageOutbox {
+  /** `messages.send` of `createAuth()`. */
+  send: MessagesOptions['send']
+  /** Every message sent, oldest first. */
+  readonly messages: AuthMessage[]
+  /** The last message of a type, to an address when given. */
+  last<Type extends AuthMessageType>(
+    type: Type,
+    to?: string
+  ): Extract<AuthMessage, { type: Type }> | undefined
+}
+
+/**
+ * A `messages.send` that keeps the messages, for tests: read the links
+ * and tokens the users would receive.
+ *
+ * @example
+ * const outbox = createMessageOutbox()
+ * const auth = createAuth({ …, messages: { send: outbox.send } })
+ * const { token } = outbox.last('password_reset', 'ada@example.com')!
+ */
+export const createMessageOutbox = (): MessageOutbox => {
+  const messages: AuthMessage[] = []
+  return {
+    messages,
+    send: async (message) => {
+      messages.push(message)
+    },
+    last<Type extends AuthMessageType>(type: Type, to?: string) {
+      return messages.findLast(
+        (message): message is Extract<AuthMessage, { type: Type }> =>
+          message.type === type && (to === undefined || message.to === to)
+      )
+    },
+  }
 }

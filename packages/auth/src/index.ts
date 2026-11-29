@@ -1,9 +1,55 @@
 import './context.js'
 
-export { createAuth, type Auth } from './auth.js'
+export {
+  createAuth,
+  type AccountServices,
+  type Auth,
+  type AuthPasswords,
+  type AuthServices,
+} from './auth.js'
+
+export type {
+  AuthMessage,
+  AuthMessageType,
+  EmailChangeOptions,
+  EmailVerificationOptions,
+  LinksOptions,
+  LinkType,
+  MessageContext,
+  MessagesOptions,
+  NewUser,
+  NewVerificationToken,
+  PasswordResetOptions,
+  RedirectsOptions,
+  SignUpOptions,
+  StoredVerificationToken,
+  VerificationPurpose,
+  VerificationTokenQuery,
+  VerificationTokenStore,
+} from './accounts/types.js'
+export type { ServiceContext } from './accounts/shared.js'
+export type {
+  SignUpInput,
+  SignUpResult,
+  SignUpService,
+} from './accounts/sign-up.js'
+export type {
+  EmailVerificationResult,
+  EmailVerificationService,
+} from './accounts/email-verification.js'
+export type {
+  PasswordResetResult,
+  PasswordResetService,
+} from './accounts/password-reset.js'
+export type {
+  ChangePassword,
+  PasswordChangeInput,
+} from './accounts/password-change.js'
+export type { EmailChangeService } from './accounts/email-change.js'
 
 export {
   AuthError,
+  signUpRejected,
   type AuthErrorCode,
   type AuthRouteErrorCode,
 } from './core/errors.js'
@@ -14,11 +60,18 @@ export type {
   LoginFailureReason,
   LoginLockedEvent,
   LoginSucceededEvent,
+  PasswordChangedEvent,
   PasswordRehashedEvent,
+  PasswordResetEvent,
+  PasswordResetRequestedEvent,
   SessionCreatedEvent,
   SessionRevokedAllEvent,
   SessionRevokedEvent,
   SessionTokenReuseDetectedEvent,
+  UserEmailChangedEvent,
+  UserEmailChangeRequestedEvent,
+  UserEmailVerifiedEvent,
+  UserSignedUpEvent,
 } from './core/events.js'
 
 export type {

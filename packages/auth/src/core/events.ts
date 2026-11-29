@@ -35,6 +35,7 @@ export type LoginFailureReason =
   /** Valid password: the account gate rejected the login. */
   | 'account_suspended'
   | 'account_disabled'
+  | 'email_not_verified'
 
 export interface LoginFailureEvent extends EventBase {
   type: 'login.failed'
@@ -97,6 +98,48 @@ export interface SessionTokenReuseDetectedEvent extends EventBase {
   accessTokenId: string
 }
 
+/** An account created by a sign-up. */
+export interface UserSignedUpEvent extends EventBase {
+  type: 'user.signed_up'
+  userId: string
+  method: AuthMethod
+}
+
+export interface UserEmailVerifiedEvent extends EventBase {
+  type: 'user.email_verified'
+  userId: string
+}
+
+/** A reset link sent: only for existing accounts. */
+export interface PasswordResetRequestedEvent extends EventBase {
+  type: 'password.reset_requested'
+  userId: string
+}
+
+export interface PasswordResetEvent extends EventBase {
+  type: 'password.reset'
+  userId: string
+}
+
+export interface PasswordChangedEvent extends EventBase {
+  type: 'password.changed'
+  userId: string
+  via: 'change' | 'reset'
+}
+
+export interface UserEmailChangeRequestedEvent extends EventBase {
+  type: 'user.email_change_requested'
+  userId: string
+  /** SHA-256 of the new address, normalized. */
+  newEmailHash: string
+}
+
+/** The addresses are the data of the app: the event carries none. */
+export interface UserEmailChangedEvent extends EventBase {
+  type: 'user.email_changed'
+  userId: string
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -106,6 +149,13 @@ export type AuthEvent =
   | SessionRevokedEvent
   | SessionRevokedAllEvent
   | SessionTokenReuseDetectedEvent
+  | UserSignedUpEvent
+  | UserEmailVerifiedEvent
+  | PasswordResetRequestedEvent
+  | PasswordResetEvent
+  | PasswordChangedEvent
+  | UserEmailChangeRequestedEvent
+  | UserEmailChangedEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

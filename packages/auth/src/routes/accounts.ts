@@ -1,0 +1,610 @@
+import type { DotpressResponse, RouteGroup } from '@dotpress/core'
+import type * as z from 'zod'
+import {
+  allowedRedirect,
+  localeOf,
+  normalizeEmail,
+} from '../accounts/shared.js'
+import { AuthError, authRouteError, routeErrorOf } from '../core/errors.js'
+import {
+  countAttempt,
+  countFailure,
+  countersOf,
+  type Counter,
+} from '../core/rate-limits.js'
+import {
+  forbidImpersonation,
+  lastAuthentication,
+  requireAuth,
+} from '../middlewares.js'
+import type { ResolvedRateLimit, ResolvedRateLimits } from '../types.js'
+import {
+  ROUTE_META,
+  bodyTokens,
+  clientIp,
+  issuedExpiration,
+  requestMeta,
+  type RouteContext,
+} from './shared.js'
+
+/** Age of the authentication that allows an email change without password. */
+const EMAIL_CHANGE_MAX_AGE = 10 * 60
+
+const TOO_MANY =
+  'Over a rate limit (`TOO_MANY_REQUESTS`), with a `Retry-After` header.'
+const INVALID_TOKEN = 'Unknown, expired or used link (`INVALID_TOKEN`).'
+const WEAK_PASSWORD =
+  'Password against the policy (`WEAK_PASSWORD`, `data.rule`).'
+
+type Check = readonly [
+  scope: string,
+  limits: readonly ResolvedRateLimit[],
+  value: string,
+]
+
+/** Counters of the limits of a request; values that are empty are not counted. */
+const countersFor = async (checks: readonly Check[]): Promise<Counter[]> =>
+  (
+    await Promise.all(
+      checks
+        .filter(([, , value]) => value !== '')
+        .map(([scope, limits, value]) => countersOf(scope, limits, value))
+    )
+  ).flat()
+
+/**
+ * Counts a request: `429 TOO_MANY_REQUESTS` with `Retry-After` when one of
+ * its limits is reached, else `undefined`.
+ */
+const countRequest = async (
+  rateLimits: ResolvedRateLimits | undefined,
+  res: DotpressResponse,
+  counters: readonly Counter[]
+) => {
+  if (!rateLimits) return undefined
+  const { retryAfter } = await countAttempt(rateLimits.store, counters)
+  if (retryAfter === 0) return undefined
+  res.setHeader('retry-after', String(retryAfter))
+  return authRouteError('TOO_MANY_REQUESTS', { retryAfterSeconds: retryAfter })
+}
+
+/** Counts a request against the limits of its values. */
+const limitRequest = async (
+  rateLimits: ResolvedRateLimits | undefined,
+  res: DotpressResponse,
+  checks: readonly Check[]
+) => countRequest(rateLimits, res, await countersFor(checks))
+
+/** The fields of a session started by an account route. */
+const sessionFields = (zod: typeof z) => ({
+  userId: zod.string().optional(),
+  accessToken: zod.string().optional(),
+  refreshToken: zod.string().optional(),
+  expiresIn: zod.number().optional(),
+  expiresAt: zod.string().optional(),
+  sessionExpiresAt: zod.string().optional(),
+})
+
+/** `POST /sign-up`. */
+export const registerSignUpRoute = (
+  group: RouteGroup,
+  { auth, settings, internal }: RouteContext
+) => {
+  const signUp = internal.accounts.signUp!
+  const { cookies } = settings
+  const schema = settings.signUp!.schema
+
+  group.defineRoute({
+    method: 'post',
+    path: '/sign-up',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Create an account with an email and a password',
+      responses: {
+        202: 'Accepted: a verification link, or a notice for an existing account, is sent. Same answer for every address.',
+        400: `${WEAK_PASSWORD} Rejected by \`users.create()\` (\`SIGN_UP_REJECTED\`, \`data.reason\`).`,
+        403: 'Sign-up closed (`SIGN_UP_DISABLED`).',
+        429: TOO_MANY,
+      },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        ...(schema?.(zod as typeof z) ?? {}),
+        email: zod.email(),
+        password: zod.string(),
+        redirectTo: zod.string().optional(),
+        mode: zod.enum(['body', 'cookie']).optional(),
+      }),
+      response: zod.object({
+        status: zod.enum(['verification_sent', 'accepted', 'authenticated']),
+        ...sessionFields(zod),
+      }),
+    }),
+    handler: async ({ req, res, logger, requestId }) => {
+      if (settings.signUp!.mode === 'closed') {
+        return authRouteError('SIGN_UP_DISABLED')
+      }
+      const limited = await limitRequest(settings.rateLimits, res, [
+        ['sign-up:ip', settings.rateLimits?.signUp.ip ?? [], clientIp(req)],
+      ])
+      if (limited) return limited
+
+      const { email, password, redirectTo, mode, ...extra } = req.body
+      try {
+        const result = await signUp.register(
+          {
+            email,
+            password,
+            extra,
+            redirectTo: allowedRedirect(settings.redirects, redirectTo),
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+          },
+          { logger, background: true }
+        )
+        if (result.status !== 'authenticated') {
+          res.setStatus(202)
+          return { status: result.status }
+        }
+        const inCookies = mode === 'cookie' && cookies.enabled
+        if (inCookies) auth.setAuthCookies(res, result.tokens)
+        return {
+          status: result.status,
+          userId: result.userId,
+          ...bodyTokens(cookies, result.tokens, inCookies),
+          ...issuedExpiration(result.tokens),
+        }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}
+
+/** `POST /email/verify`. */
+export const registerVerifyEmailRoute = (
+  group: RouteGroup,
+  { auth, settings, internal }: RouteContext
+) => {
+  const verification = internal.accounts.emailVerification!
+  const { cookies } = settings
+
+  group.defineRoute({
+    method: 'post',
+    path: '/email/verify',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Verify an email address with the token of its link',
+      responses: { 400: INVALID_TOKEN, 429: TOO_MANY },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        token: zod.string(),
+        mode: zod.enum(['body', 'cookie']).optional(),
+      }),
+      response: zod.object({
+        status: zod.literal('verified'),
+        ...sessionFields(zod),
+      }),
+    }),
+    handler: async ({ req, res, requestId }) => {
+      const limited = await limitRequest(settings.rateLimits, res, [
+        [
+          'token-checks:ip',
+          settings.rateLimits?.tokenChecks.ip ?? [],
+          clientIp(req),
+        ],
+      ])
+      if (limited) return limited
+      try {
+        const result = await verification.verify({
+          token: req.body.token,
+          meta: requestMeta(req, requestId),
+        })
+        if (!result.tokens) return { status: result.status }
+        const inCookies = req.body.mode === 'cookie' && cookies.enabled
+        if (inCookies) auth.setAuthCookies(res, result.tokens)
+        return {
+          status: result.status,
+          userId: result.userId,
+          ...bodyTokens(cookies, result.tokens, inCookies),
+          ...issuedExpiration(result.tokens),
+        }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}
+
+/** Limits of the requests that send an email to an address. */
+const emailRequestChecks = (
+  settings: RouteContext['settings'],
+  email: string,
+  ip: string
+): Check[] => [
+  [
+    'email-requests:email',
+    settings.rateLimits?.emailRequests.email ?? [],
+    normalizeEmail(email),
+  ],
+  ['email-requests:ip', settings.rateLimits?.emailRequests.ip ?? [], ip],
+]
+
+/**
+ * Runs a request that answers the same for every address: a message that
+ * cannot be sent is logged, not reported.
+ */
+const neutral = async (send: () => Promise<void>) => {
+  try {
+    await send()
+  } catch (error) {
+    if (!(
+      error instanceof AuthError && error.code === 'PROVIDER_UNAVAILABLE'
+    )) {
+      throw error
+    }
+  }
+}
+
+/** `POST /email/resend`. */
+export const registerResendVerificationRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const verification = internal.accounts.emailVerification!
+
+  group.defineRoute({
+    method: 'post',
+    path: '/email/resend',
+    status: 202,
+    meta: {
+      ...ROUTE_META,
+      summary: 'Send a new verification link',
+      responses: { 429: TOO_MANY },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        email: zod.email(),
+        redirectTo: zod.string().optional(),
+      }),
+      response: zod.object({ status: zod.literal('accepted') }),
+    }),
+    handler: async ({ req, res, logger, requestId }) => {
+      const limited = await limitRequest(
+        settings.rateLimits,
+        res,
+        emailRequestChecks(settings, req.body.email, clientIp(req))
+      )
+      if (limited) return limited
+      await neutral(() =>
+        verification.resend(
+          {
+            email: req.body.email,
+            redirectTo: allowedRedirect(
+              settings.redirects,
+              req.body.redirectTo
+            ),
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+          },
+          { logger, background: true }
+        )
+      )
+      return { status: 'accepted' as const }
+    },
+  })
+}
+
+/** `POST /password/forgot`. */
+export const registerForgotPasswordRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const reset = internal.accounts.passwordReset!
+
+  group.defineRoute({
+    method: 'post',
+    path: '/password/forgot',
+    status: 202,
+    meta: {
+      ...ROUTE_META,
+      summary: 'Send a password reset link',
+      responses: { 429: TOO_MANY },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        email: zod.email(),
+        redirectTo: zod.string().optional(),
+      }),
+      response: zod.object({ status: zod.literal('accepted') }),
+    }),
+    handler: async ({ req, res, logger, requestId }) => {
+      const limited = await limitRequest(
+        settings.rateLimits,
+        res,
+        emailRequestChecks(settings, req.body.email, clientIp(req))
+      )
+      if (limited) return limited
+      await neutral(() =>
+        reset.request(
+          {
+            email: req.body.email,
+            redirectTo: allowedRedirect(
+              settings.redirects,
+              req.body.redirectTo
+            ),
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+          },
+          { logger, background: true }
+        )
+      )
+      return { status: 'accepted' as const }
+    },
+  })
+}
+
+/** `POST /password/reset`. */
+export const registerResetPasswordRoute = (
+  group: RouteGroup,
+  { auth, settings, internal }: RouteContext
+) => {
+  const reset = internal.accounts.passwordReset!
+  const { cookies } = settings
+
+  group.defineRoute({
+    method: 'post',
+    path: '/password/reset',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Set a new password with the token of a reset link',
+      responses: { 400: `${INVALID_TOKEN} ${WEAK_PASSWORD}`, 429: TOO_MANY },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        token: zod.string(),
+        password: zod.string(),
+        mode: zod.enum(['body', 'cookie']).optional(),
+      }),
+      response: zod.object({
+        status: zod.literal('password_reset'),
+        ...sessionFields(zod),
+      }),
+    }),
+    handler: async ({ req, res, requestId }) => {
+      const limited = await limitRequest(settings.rateLimits, res, [
+        [
+          'token-checks:ip',
+          settings.rateLimits?.tokenChecks.ip ?? [],
+          clientIp(req),
+        ],
+      ])
+      if (limited) return limited
+      try {
+        const result = await reset.complete({
+          token: req.body.token,
+          password: req.body.password,
+          meta: requestMeta(req, requestId),
+          locale: localeOf(req),
+        })
+        if (!result.tokens) return { status: result.status }
+        const inCookies = req.body.mode === 'cookie' && cookies.enabled
+        if (inCookies) auth.setAuthCookies(res, result.tokens)
+        return {
+          status: result.status,
+          userId: result.userId,
+          ...bodyTokens(cookies, result.tokens, inCookies),
+          ...issuedExpiration(result.tokens),
+        }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}
+
+/** Counters of the wrong current passwords of a user (`rateLimits.stepUp`). */
+const stepUpCounters = (settings: RouteContext['settings'], userId: string) =>
+  countersFor([
+    ['step-up:user', settings.rateLimits?.stepUp.user ?? [], userId],
+  ])
+
+/** `POST /password/change`. */
+export const registerChangePasswordRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const change = internal.accounts.changePassword
+  const rateLimits = settings.rateLimits
+
+  group.defineRoute({
+    method: 'post',
+    path: '/password/change',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Change the password of the user, and revoke the other sessions',
+      responses: {
+        400: WEAK_PASSWORD,
+        401: 'Wrong current password (`INVALID_PASSWORD`).',
+        403: 'Impersonation session (`IMPERSONATION_FORBIDDEN`).',
+        409: 'Account without password (`PASSWORD_NOT_SET`).',
+        429: TOO_MANY,
+      },
+    },
+    middlewares: [requireAuth, forbidImpersonation],
+    schema: (zod) => ({
+      body: zod.object({
+        currentPassword: zod.string(),
+        newPassword: zod.string(),
+      }),
+      response: zod.object({ status: zod.literal('password_changed') }),
+    }),
+    handler: async ({ req, res, auth, requestId }) => {
+      const counters = await stepUpCounters(settings, auth.userId)
+      const blocked = await countRequest(rateLimits, res, counters)
+      if (blocked) return blocked
+      try {
+        await change({
+          userId: auth.userId,
+          currentPassword: req.body.currentPassword,
+          newPassword: req.body.newPassword,
+          sessionId: auth.sessionId,
+          meta: requestMeta(req, requestId, auth.clientId),
+          locale: localeOf(req),
+        })
+        return { status: 'password_changed' as const }
+      } catch (error) {
+        if (
+          rateLimits &&
+          error instanceof AuthError &&
+          error.code === 'INVALID_PASSWORD'
+        ) {
+          await countFailure(rateLimits.store, counters)
+        }
+        if (error instanceof AuthError && error.code === 'ACCOUNT_NOT_FOUND') {
+          return authRouteError('INVALID_PASSWORD')
+        }
+        return routeErrorOf(error)
+      }
+    },
+  })
+}
+
+/** `POST /email/change`. */
+export const registerChangeEmailRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const emailChange = internal.accounts.emailChange!
+  const { passwords } = internal
+  const rateLimits = settings.rateLimits
+
+  group.defineRoute({
+    method: 'post',
+    path: '/email/change',
+    status: 202,
+    meta: {
+      ...ROUTE_META,
+      summary: 'Send a confirmation link to a new email address',
+      responses: {
+        401: 'Wrong current password (`INVALID_PASSWORD`).',
+        403: 'Without `currentPassword`, an authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`); impersonation session (`IMPERSONATION_FORBIDDEN`).',
+        429: TOO_MANY,
+        503: 'The link could not be sent (`PROVIDER_UNAVAILABLE`).',
+      },
+    },
+    middlewares: [requireAuth, forbidImpersonation],
+    schema: (zod) => ({
+      body: zod.object({
+        newEmail: zod.email(),
+        currentPassword: zod.string().optional(),
+        redirectTo: zod.string().optional(),
+      }),
+      response: zod.object({ status: zod.literal('accepted') }),
+    }),
+    handler: async ({ req, res, auth, logger, requestId }) => {
+      const { newEmail, currentPassword } = req.body
+      const limited = await limitRequest(
+        rateLimits,
+        res,
+        emailRequestChecks(settings, newEmail, clientIp(req))
+      )
+      if (limited) return limited
+
+      if (currentPassword === undefined) {
+        if (
+          Date.now() - lastAuthentication(auth) >
+          EMAIL_CHANGE_MAX_AGE * 1000
+        ) {
+          return authRouteError('REAUTHENTICATION_REQUIRED', {
+            maxAgeSeconds: EMAIL_CHANGE_MAX_AGE,
+            methods: ['password'],
+          })
+        }
+      } else {
+        const counters = await stepUpCounters(settings, auth.userId)
+        const blocked = await countRequest(rateLimits, res, counters)
+        if (blocked) return blocked
+        const account = await settings.dataProvider.users!.findAccount!(
+          auth.userId
+        )
+        if (!(await passwords.verify(currentPassword, account?.passwordHash))) {
+          if (rateLimits) await countFailure(rateLimits.store, counters)
+          return authRouteError('INVALID_PASSWORD')
+        }
+      }
+
+      try {
+        await emailChange.request(
+          {
+            userId: auth.userId,
+            newEmail,
+            redirectTo: allowedRedirect(
+              settings.redirects,
+              req.body.redirectTo
+            ),
+            meta: requestMeta(req, requestId, auth.clientId),
+            locale: localeOf(req),
+          },
+          { logger }
+        )
+      } catch (error) {
+        if (error instanceof AuthError && error.code === 'ACCOUNT_NOT_FOUND') {
+          return authRouteError('INVALID_PASSWORD')
+        }
+        return routeErrorOf(error)
+      }
+      return { status: 'accepted' as const }
+    },
+  })
+}
+
+/** `POST /email/change/confirm`. */
+export const registerConfirmEmailChangeRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const emailChange = internal.accounts.emailChange!
+
+  group.defineRoute({
+    method: 'post',
+    path: '/email/change/confirm',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Confirm a new email address with the token of its link',
+      responses: {
+        400: INVALID_TOKEN,
+        409: 'Another account uses the address (`EMAIL_TAKEN`).',
+        429: TOO_MANY,
+      },
+    },
+    schema: (zod) => ({
+      body: zod.object({ token: zod.string() }),
+      response: zod.object({ status: zod.literal('email_changed') }),
+    }),
+    handler: async ({ req, res, logger, requestId }) => {
+      const limited = await limitRequest(settings.rateLimits, res, [
+        [
+          'token-checks:ip',
+          settings.rateLimits?.tokenChecks.ip ?? [],
+          clientIp(req),
+        ],
+      ])
+      if (limited) return limited
+      try {
+        await emailChange.confirm(
+          {
+            token: req.body.token,
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+          },
+          { logger }
+        )
+        return { status: 'email_changed' as const }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}

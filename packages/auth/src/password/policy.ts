@@ -28,7 +28,12 @@ export interface PasswordPolicyOptions {
 
 /** Rule a password breaks, in `PasswordCheck` and `WEAK_PASSWORD` errors. */
 export type PasswordRule =
-  'min_length' | 'max_length' | 'contains_identifier' | 'compromised'
+  | 'min_length'
+  | 'max_length'
+  | 'contains_identifier'
+  | 'compromised'
+  /** Password change: the new password is the current one. */
+  | 'same_as_current'
 
 export type PasswordCheck =
   { valid: true } | { valid: false; rule: PasswordRule }

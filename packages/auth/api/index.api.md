@@ -222,7 +222,7 @@ export type AuthMessage =
     }
   | {
       type: 'mfa_code'
-      channel: 'email' | 'sms'
+      channel: MessageChannel
       to: string
       userId: string
       code: string
@@ -688,6 +688,8 @@ export interface MagicLinkService {
   }): Promise<LoginResult>
 }
 
+export type MessageChannel = 'email' | 'sms'
+
 export interface MessageContext {
   provider: DataProvider
   locale: string | undefined
@@ -697,6 +699,7 @@ export interface MessageContext {
 export interface MessagesOptions {
   send(message: AuthMessage, context: MessageContext): Promise<void>
   timing?: 'after_commit' | 'in_transaction'
+  channels?: readonly MessageChannel[]
 }
 
 export interface MfaChallenge {

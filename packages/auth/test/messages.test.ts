@@ -6,7 +6,7 @@ import {
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import type { AuthMessage, DataProvider } from '../src/index.js'
-import { createMailerMessages } from '../src/mailer/index.js'
+import { createAuthMessages } from '../src/messages/index.js'
 
 const setup = () => {
   const outbox = createMemoryProvider()
@@ -82,13 +82,23 @@ const MESSAGES: AuthMessage[] = [
   },
 ]
 
-describe('createMailerMessages()', () => {
+const SMS_CODE: AuthMessage = {
+  type: 'mfa_code',
+  channel: 'sms',
+  to: '+33612345678',
+  userId: 'u1',
+  code: '123456',
+  purpose: 'login',
+  expiresAt,
+}
+
+describe('createAuthMessages()', () => {
   it.each(MESSAGES)(
     'sends $type with its default template',
     async (message) => {
       const { outbox, mailer } = setup()
 
-      await createMailerMessages(mailer).send(message, context)
+      await createAuthMessages({ mailer }).send(message, context)
 
       const sent = outbox.last()!
       expect(sent.to).toEqual([{ address: message.to }])
@@ -114,42 +124,71 @@ describe('createMailerMessages()', () => {
       html: ({ t }) => `<p>${t('body')}</p>`,
     })
 
-    await createMailerMessages(mailer, {
-      templates: { password_reset: reset },
+    await createAuthMessages({
+      mailer,
+      templates: { email: { password_reset: reset } },
     }).send(MESSAGES[2]!, { ...context, locale: 'fr-CA' })
 
     expect(outbox.last()).toMatchObject({ subject: 'Réinitialisation' })
     expect(outbox.last()?.html).toContain('Lien : https://app.test/')
   })
 
-  it('rejects unknown options and message types', () => {
+  it('rejects unknown options, channels and message types', () => {
     const { mailer } = setup()
-    expect(() => createMailerMessages(mailer, { layout: 1 } as never)).toThrow(
-      'createMailerMessages(): unknown option "layout".'
+    expect(() => createAuthMessages({ mailer, layout: 1 } as never)).toThrow(
+      'createAuthMessages(): unknown option "layout".'
     )
     expect(() =>
-      createMailerMessages(mailer, { templates: { welcome: 1 } as never })
+      createAuthMessages({ mailer, templates: { push: {} } as never })
+    ).toThrow('createAuthMessages(): unknown channel "templates.push".')
+    expect(() =>
+      createAuthMessages({
+        mailer,
+        templates: { sms: { password_reset: () => '' } as never },
+      })
     ).toThrow(
-      'createMailerMessages(): unknown message type "templates.welcome".'
+      'createAuthMessages(): unknown message type "templates.sms.password_reset".'
     )
   })
 
-  it('refuses the SMS codes, which are not emails', async () => {
+  it('sends the SMS codes with the SMS sender, never the mailer', async () => {
     const { outbox, mailer } = setup()
-    await expect(
-      createMailerMessages(mailer).send(
-        {
-          type: 'mfa_code',
-          channel: 'sms',
-          to: '+33612345678',
-          userId: 'u1',
-          code: '123456',
-          purpose: 'login',
-          expiresAt,
+    const texts: { to: string; text: string }[] = []
+    const messages = createAuthMessages({
+      mailer,
+      sms: { send: async (sms) => void texts.push(sms) },
+      templates: {
+        sms: {
+          mfa_code: ({ code }, { locale }) =>
+            locale === 'fr' ? `Code : ${code}` : `Code: ${code}`,
         },
-        context
-      )
-    ).rejects.toThrow('createMailerMessages(): it delivers emails only')
+      },
+    })
+
+    await messages.send(SMS_CODE, context)
+    await messages.send(SMS_CODE, { ...context, locale: 'fr' })
+
+    expect(messages.channels).toEqual(['email', 'sms'])
+    expect(texts).toEqual([
+      { to: '+33612345678', text: 'Code: 123456' },
+      { to: '+33612345678', text: 'Code : 123456' },
+    ])
     expect(outbox.last()).toBeUndefined()
+  })
+
+  it('has a default SMS template, and email only without SMS sender', async () => {
+    const { mailer } = setup()
+    const texts: string[] = []
+    await createAuthMessages({
+      mailer,
+      sms: { send: async ({ text }) => void texts.push(text) },
+    }).send(SMS_CODE, context)
+    expect(texts).toEqual(['123456 is your login code. Do not share it.'])
+
+    const emailOnly = createAuthMessages({ mailer })
+    expect(emailOnly.channels).toEqual(['email'])
+    await expect(emailOnly.send(SMS_CODE, context)).rejects.toThrow(
+      'createAuthMessages(): an SMS code needs the sms option.'
+    )
   })
 })

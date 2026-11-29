@@ -150,7 +150,7 @@ export type AuthMessage =
   | {
       /** A one-time code of a second factor, by email or SMS. */
       type: 'mfa_code'
-      channel: 'email' | 'sms'
+      channel: MessageChannel
       /** An email address, or a phone number (E.164). */
       to: string
       userId: string
@@ -184,7 +184,15 @@ export interface MessagesOptions {
    * transactional provider; an error fails the step (outbox pattern).
    */
   timing?: 'after_commit' | 'in_transaction'
+  /**
+   * Channels `send` delivers. Defaults to every channel. `createAuth()`
+   * refuses `mfa.sms` without `sms`.
+   */
+  channels?: readonly MessageChannel[]
 }
+
+/** How a message reaches the user. */
+export type MessageChannel = 'email' | 'sms'
 
 /** Links of the messages, by type. */
 export type LinkType =
@@ -321,4 +329,5 @@ export interface ResolvedHandoffOptions {
 export interface ResolvedMessagesOptions {
   send: MessagesOptions['send']
   timing: 'after_commit' | 'in_transaction'
+  channels: readonly MessageChannel[]
 }

@@ -296,6 +296,25 @@ describe('login with a second factor', () => {
   })
 })
 
+describe('options', () => {
+  it('refuses mfa.sms with messages that deliver no SMS', () => {
+    const options = {
+      keys,
+      issuer: 'https://api.example.com',
+      dataProvider: createMemoryDataProvider(),
+      secrets: { keys: [SECRET_KEY] as [typeof SECRET_KEY] },
+      mfa: { sms: true },
+    }
+    const send = async () => {}
+    expect(() =>
+      createAuth({ ...options, messages: { send, channels: ['email'] } })
+    ).toThrow('createAuth(): mfa.sms requires messages that deliver SMS')
+    expect(() =>
+      createAuth({ ...options, messages: { send, channels: ['email', 'sms'] } })
+    ).not.toThrow()
+  })
+})
+
 describe('trusted devices', () => {
   it('skips the second factor, until the factors change', async () => {
     const { fetch, outbox } = await setup()

@@ -22,6 +22,6 @@ Services are typed by the options of `createAuth()`: `auth.signUp`, `auth.emailV
 
 Testing and integrations:
 
-- `@dotpress/auth/mailer`: `createMailerMessages(mailer)` sends the messages with `@dotpress/mailer`, with default templates.
+- `@dotpress/auth/messages`: `createAuthMessages({ mailer })` sends the messages with `@dotpress/mailer`, with default templates.
 - `@dotpress/auth/testing`: `createMessageOutbox()`; the memory data provider implements the new stores.
 - `describeDataProvider()` checks the `users` and `tokens` stores.

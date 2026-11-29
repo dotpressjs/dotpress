@@ -76,7 +76,7 @@ createAuth({
 
 A template of the app receives the data of `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, `{ code, purpose, expiresAt }` for `mfa_code`, or nothing. It is rendered in the locale of the request.
 
-The mailer sends emails only: the `sms` option delivers the `mfa_code` messages of the `sms` channel, `(message, { provider, locale, meta }) => Promise<void>`. Without it, an SMS code throws.
+`createMailerMessages()` sends emails only, and throws for an `mfa_code` of the `sms` channel: the app sends the SMS from its own `messages.send`, see [Codes by email or SMS](./mfa#codes-by-email-or-sms).
 
 ## In tests
 

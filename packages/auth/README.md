@@ -1,6 +1,6 @@
 # @dotpress/auth
 
-JWT authentication for [Dotpress](https://dotpress.dev): login, refresh token rotation, `httpOnly` cookie sessions protected against cross-site request forgery, brute force protection, and a typed `ctx.user`. Works with any database through a small data provider, and on any adapter.
+Authentication for [Dotpress](https://dotpress.dev): password login with JWT access tokens and refresh token rotation, `httpOnly` cookie sessions protected against cross-site request forgery, rate limits, and a typed `ctx.user`. Optional features: sign-up, email verification, password reset, magic links, multi-factor authentication, passkeys, social login (OAuth) and enterprise SSO (OIDC, SAML). Works with any database through a small data provider, and on any adapter.
 
 > 🚧 Dotpress V2 is in beta (`2.0.0-beta`): the API is complete, and changes before 2.0.0 only from feedback. Until then, install this package with the `beta` tag: without it, `@dotpress/auth` is the 1.x.
 
@@ -42,7 +42,7 @@ const app = await createApp({ adapter, plugins: [authPlugin(auth)] })
 
 ## Documentation
 
-- [Authentication](https://dotpress.dev/auth/): the data provider, protecting routes, sessions and tokens, cookie mode and CSRF, clients, passwords and brute force, events, keys and rotation
+- [Authentication](https://dotpress.dev/auth/): the data provider, protecting routes, sessions and tokens, sign-up, email verification, password reset, magic links, multi-factor authentication, step-up, passkeys, social login, enterprise SSO, messages, cookie mode and CSRF, clients, passwords and brute force, events, keys and rotation
 - [Security checklist](https://dotpress.dev/auth/security)
 - [Auth reference](https://dotpress.dev/reference/auth): every setting, route, error and contract
 - [Migrate from v1](https://dotpress.dev/reference/migrate-from-v1#authentication)

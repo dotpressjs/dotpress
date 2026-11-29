@@ -1,7 +1,7 @@
 import { HttpError } from '@dotpress/core'
 import { describe, expect, it } from 'vitest'
 import type { AuthRouteErrorCode } from '../src/index.js'
-import { authRouteError } from '../src/route-errors.js'
+import { authRouteError } from '../src/core/errors.js'
 
 const STATUSES: Record<AuthRouteErrorCode, number> = {
   INVALID_LOGIN: 401,

@@ -1,14 +1,18 @@
 import './context.js'
 
+export { createAuth, type Auth } from './auth.js'
+
 export {
   AuthError,
-  createAuth,
+  type AuthErrorCode,
+  type AuthRouteErrorCode,
+} from './core/errors.js'
+
+export {
   generatePasswordHash,
   isPasswordTooLong,
-  type Auth,
-  type AuthErrorCode,
   type PasswordHashOptions,
-} from './auth.js'
+} from './password/hasher.js'
 
 export {
   requireAuth,
@@ -22,8 +26,6 @@ export {
   authPlugin,
   type AuthPluginOptions,
 } from './plugin.js'
-
-export type { AuthRouteErrorCode } from './route-errors.js'
 
 export type {
   AdditionalPublicKey,

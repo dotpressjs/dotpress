@@ -10,7 +10,8 @@
 // - types: every entry type-checks with the node16 and bundler resolutions,
 //   with the TypeScript of the repository and with the oldest supported one;
 // - built-in modules imported with the node: prefix;
-// - binaries, and a request through each adapter (one @dotpress/core).
+// - binaries, a request through each adapter (one @dotpress/core), and
+//   argon2id hashing on Node.js 24.7 or later (a clear error before).
 //
 // KEEP_PACKED=1 keeps the temporary project.
 import { spawnSync } from 'node:child_process'
@@ -409,6 +410,36 @@ if (requests.status === 0) {
   ok(requests.stdout.trim().split('\n').join(', '))
 } else {
   fail(`requests: ${requests.stderr || requests.stdout}`)
+}
+
+step('argon2id of @dotpress/auth/argon2')
+writeFileSync(
+  join(app, 'argon2.mjs'),
+  `import { createArgon2idHasher } from '@dotpress/auth/argon2'
+
+const [major, minor] = process.versions.node.split('.').map(Number)
+if (major > 24 || (major === 24 && minor >= 7)) {
+  const hasher = createArgon2idHasher()
+  const hash = await hasher.hash('correct horse')
+  if (!(await hasher.verify('correct horse', hash))) throw new Error('verify failed')
+  if (await hasher.verify('wrong horse', hash)) throw new Error('wrong password accepted')
+  console.log(\`hash and verify on Node.js \${process.version}\`)
+} else {
+  try {
+    createArgon2idHasher()
+    throw new Error('created without crypto.argon2()')
+  } catch (error) {
+    if (!/Node\\.js 24\\.7/.test(error.message)) throw error
+    console.log(\`refused on Node.js \${process.version}, naming 24.7\`)
+  }
+}
+`
+)
+const argon2 = run(process.execPath, ['argon2.mjs'], { cwd: app })
+if (argon2.status === 0) {
+  ok(argon2.stdout.trim())
+} else {
+  fail(`argon2: ${argon2.stderr || argon2.stdout}`)
 }
 
 // 7. Size of a minimal Lambda, bundled (for information).

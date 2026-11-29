@@ -20,7 +20,7 @@ Dotpress provides it, once:
 - **Errors are returned.** A handler returns `notFoundError()` like any other value. Every error, from a failed validation to an unexpected exception, has the same JSON format.
 - **Any HTTP server.** The same routes run on Express, Fastify, Hono and AWS Lambda.
 - **No decorators, no DI.** Plain functions and objects, readable and testable.
-- **Packages when you need them.** Authentication, OpenAPI, emails, events, cache and testing helpers.
+- **Packages when you need them.** Authentication, OpenAPI, emails, SMS, events, cache and testing helpers.
 
 ## Before and after
 
@@ -112,6 +112,7 @@ npx degit dotpressjs/dotpress/examples/express my-api
 | [`@dotpress/auth`](packages/auth) | JWT authentication plugin | 2.0 beta |
 | [`@dotpress/openapi`](packages/openapi) | OpenAPI 3.1 documents and Scalar API reference | 2.0 beta |
 | [`@dotpress/mailer`](packages/mailer) | Typed, multilingual email templates (MJML or HTML) | 2.0 beta |
+| [`@dotpress/sms`](packages/sms) | SMS with interchangeable providers over `fetch` | 2.0 beta |
 | [`@dotpress/events`](packages/events) | Typed events and listeners, run by workers through interchangeable transports | 2.0 beta |
 | [`@dotpress/cache`](packages/cache) | Request memoization with batching, and a resilient cache with interchangeable stores | 2.0 beta |
 

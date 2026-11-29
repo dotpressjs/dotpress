@@ -14,6 +14,19 @@ const PACKAGES = {
   },
   // Main entry only: the stores of Node.js clients have their own entries.
   cache: { imports: new Set(['@dotpress/core']), entryOnly: true },
+  // Every entry: the providers only use `fetch` and Web Crypto.
+  sms: {
+    imports: new Set(),
+    entries: [
+      'index',
+      'twilio',
+      'telnyx',
+      'vonage',
+      'ovhcloud',
+      'brevo',
+      'aws-sns',
+    ],
+  },
 }
 const FORBIDDEN_DEPENDENCIES =
   /^(express|hono|fastify|@hono\/|@fastify\/|@types\/(express|node)$)/
@@ -27,8 +40,9 @@ const importsOf = async (root, file, seen = new Set()) => {
 
   const source = await readFile(new URL(file, root), 'utf8')
   const imports = []
+  // Not after a quote: `"from"` in an array of option names is no import.
   for (const [, specifier] of source.matchAll(
-    /(?:from|import)\s*\(?\s*["']([^"']+)["']/g
+    /(?<!["'\w])(?:from|import)\s*\(?\s*["']([^"']+)["']/g
   )) {
     if (specifier.startsWith('./')) {
       const resolved = new URL(specifier, new URL(file, root)).href.slice(

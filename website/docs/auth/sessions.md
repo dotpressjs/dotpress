@@ -7,7 +7,7 @@ A session starts at login, and lives as long as its refresh tokens are renewed. 
 Access tokens are JWTs following [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068), signed with RS256:
 
 - the header has `typ: at+jwt`, so that another JWT signed with the same key (an ID token) is not accepted as an access token;
-- the claims are `iss`, `aud`, `sub`, `jti`, `iat`, `exp` and `auth_time`, plus `sid` (the session) and `client_id` (the client, with the [`clients` setting](./clients));
+- the claims are `iss`, `aud`, `sub`, `jti`, `iat`, `exp` and `auth_time`, plus `sid` (the session), `client_id` (the client, with the [`clients` setting](./clients)), `auth_method` and `amr` (how the session started, see [Session claims](#session-claims)) and `act` (the actor of an [impersonation](#impersonation));
 - the type, issuer, audience and client are checked on every request.
 
 They are valid **15 minutes** (`accessTokenTTL: '15m'`). A short lifetime limits the use of a leaked token, and of the tokens of a revoked session (see [Revocation](#revocation)).
@@ -52,6 +52,60 @@ With an absolute timeout, no token or cookie outlives the session, and the respo
 Applications with privileged users (backoffices, admin consoles) should have an absolute timeout: a session stolen from an admin then ends within the day. Each [client](./clients#session-lifetimes-per-client) can have its own lifetimes.
 :::
 
+### Lifetimes per session
+
+`session.resolve({ userId, clientId, method })` returns the lifetimes of a new session, over the settings and those of the client: for instance a shorter session for admins. It runs once, at the start of the session; its lifetimes are written in the tokens (`sidle`, `sexp`) and kept by every rotation.
+
+```ts
+session: {
+  resolve: async ({ userId }) =>
+    (await isAdmin(userId)) ? { idleTimeout: '1h', absoluteTimeout: '8h' } : {},
+}
+```
+
+## Session claims
+
+| `ctx.auth` | Claim | Description |
+| --- | --- | --- |
+| `method` | `auth_method` | `password`, `token` (`generateTokensForUser()`), `impersonation`, and the methods of the next features. |
+| `amr` | `amr` | Authentication method references (RFC 8176): `['pwd']` for a password login. |
+| `authTime` | `auth_time` | The start of the session. |
+| `actor` | `act` | `{ userId }` of the staff member, for an impersonation. |
+| `session` | — | The record of the session, with the sessions store. |
+
+`generateTokensForUser({ userId, method?, amr?, meta? })` sets them for the sessions started by the app (magic links of its own, SSO); `method` defaults to `token`. It returns the `sessionId`.
+
+`claims({ userId, clientId, method, session })` adds claims of the app to every access token, at login and at each refresh. The claims of Dotpress (`sub`, `sid`, `amr`…) are reserved: returning one throws.
+
+## The sessions store
+
+With the optional `sessions` store of the data provider, each session has a record: its client, method, IP address, user agent, last activity and revocation reason. It adds:
+
+- `GET /auth/sessions`: the active sessions of the user, the current one flagged by `current`;
+- `DELETE /auth/sessions/:sessionId`: revokes a session of the user (`404 SESSION_NOT_FOUND` for an unknown session, or one of another user);
+- `POST /auth/sessions/revoke-others`: revokes every other session, after an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED` otherwise; `session.revokeOthersRequiresRecentAuth: false` turns the check off);
+- a check of the record on every authenticated request: a revoked session is rejected at once, without `isSessionRevoked`. `lastActiveAt` is written at most once per `session.touchInterval` (5 minutes).
+
+The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`, the reasons of the next features (`password_changed`…), or one of the app.
+
+Sessions started before the store, without record, stay valid, checked by `isSessionRevoked` when defined.
+
+## Impersonation
+
+A support agent acts as a user:
+
+```ts
+const tokens = await auth.sessions.impersonate({ actorId: staff.id, userId, absoluteTimeout: '30m' })
+// …
+await auth.sessions.endImpersonation(tokens.sessionId)
+```
+
+The session has `method: 'impersonation'` and the `act: { sub }` claim (`ctx.auth.actor`); its refresh stops after `absoluteTimeout`. `forbidImpersonation` keeps it out of the sensitive routes. It needs the sessions store, and records `session.created` with `actorId`.
+
+## Account status
+
+After a valid password, the login checks the account: `users.findAccount(userId)` of the data provider when defined, else the `status` returned by `findUserIdentifiers()`. A `suspended` account gets `403 ACCOUNT_SUSPENDED`, a `disabled` or unknown one `403 ACCOUNT_DISABLED`; a wrong password still gets `401 INVALID_LOGIN`, so the status is never revealed without the password. `beforeSession({ userId, method, amr, clientId, account, meta })` then rejects a session by returning an `HttpError`.
+
 ## Logout
 
 `POST /auth/logout` revokes the **current session**: the other devices of the user stay logged in. With `{ "scope": "all" }`, it revokes every session of the user.
@@ -61,7 +115,7 @@ Applications with privileged users (backoffices, admin consoles) should have an 
 
 - In cookie mode, the refresh token cookie of a cross-origin request gets `403 CROSS_ORIGIN_REQUEST`, as on `/auth/refresh`.
 
-Outside the routes, `auth.revokeSession(refreshToken, { scope })` does the same, and returns `{ userId, sessionId }`, or `undefined` when nothing was revoked. `ctx.auth.sessionId` lets an app list the sessions of a user, and log out one device with `dataProvider.revokeSessionTokens(sessionId)`.
+Outside the routes, `auth.revokeSession(refreshToken, { scope })` does the same, and returns `{ userId, sessionId }`, or `undefined` when nothing was revoked. To list the sessions of a user and log out one device, see [The sessions store](#the-sessions-store).
 
 ## Revoke every session after a password change
 

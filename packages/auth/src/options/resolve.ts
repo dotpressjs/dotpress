@@ -1,20 +1,17 @@
-import { createMemoryRateLimitStore } from '@dotpress/core'
 import type {
   AuthOptions,
   AuthUser,
   ClientOptions,
   KeyPairOptions,
-  LoginThrottleOptions,
-  RateLimit,
   ResolvedAuthOptions,
-  ResolvedLoginThrottleOptions,
-  ResolvedRateLimit,
   ResolvedSessionOptions,
   SessionOptions,
 } from '../types.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
 import { resolvePassword } from './password.js'
+import { resolveRateLimits } from './rate-limits.js'
+import { resolveSecrets } from './secrets.js'
 
 const DEFAULT_IDLE_TIMEOUT = 14 * 24 * 60 * 60
 
@@ -29,9 +26,10 @@ const OPTIONS = [
   'clients',
   'onLoginFailed',
   'onLoginSuccess',
-  'loginThrottle',
+  'rateLimits',
   'beforeLogin',
   'password',
+  'secrets',
   'usernameClaim',
   'refreshTokenReuseInterval',
   'onRefreshTokenReuse',
@@ -82,66 +80,11 @@ const resolveSession = (
   return resolved
 }
 
-const DEFAULT_LOGIN_LIMITS = {
-  usernameAndIp: { max: 5, window: 60 },
-  username: { max: 100, window: 60 * 60 },
-} as const
-
-const resolveLoginThrottle = (
-  input: LoginThrottleOptions | false | undefined
-): ResolvedLoginThrottleOptions | undefined => {
-  if (input === false) return undefined
-
-  assertKnown(input, ['store', 'limits'], 'loginThrottle.')
-  assertKnown(
-    input?.limits,
-    ['usernameAndIp', 'username'],
-    'loginThrottle.limits.'
-  )
-
-  const limit = (
-    name: keyof typeof DEFAULT_LOGIN_LIMITS
-  ): ResolvedRateLimit | undefined => {
-    const value = input?.limits?.[name]
-    if (value === false) return undefined
-    const resolved: RateLimit = value ?? DEFAULT_LOGIN_LIMITS[name]
-    assertKnown(
-      resolved,
-      ['max', 'window'] satisfies (keyof RateLimit)[],
-      `loginThrottle.limits.${name}.`
-    )
-    if (!Number.isInteger(resolved.max) || resolved.max < 1) {
-      throw new RangeError(
-        `createAuth(): loginThrottle.limits.${name}.max must be a positive integer.`
-      )
-    }
-    return {
-      max: resolved.max,
-      window: wholeSeconds(
-        `loginThrottle.limits.${name}.window`,
-        resolved.window,
-        1
-      ),
-    }
-  }
-
-  const store = input?.store ?? createMemoryRateLimitStore()
-  if (
-    typeof store.increment !== 'function' ||
-    typeof store.reset !== 'function'
-  ) {
-    throw new TypeError(
-      'createAuth(): loginThrottle.store must have increment() and reset() methods.'
-    )
-  }
-
-  return {
-    store,
-    limits: {
-      usernameAndIp: limit('usernameAndIp'),
-      username: limit('username'),
-    },
-  }
+/** Removed options, and what replaces them. */
+const REPLACED_OPTIONS: Readonly<Record<string, string>> = {
+  refreshTokenTTLInDays: 'session.idleTimeout',
+  passwordHashRounds: 'password.hasher: createBcryptHasher({ rounds })',
+  loginThrottle: 'rateLimits: { store, login }',
 }
 
 /** Checks the options of `createAuth()` and applies the defaults. */
@@ -149,15 +92,12 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
   if (typeof settings !== 'object' || settings === null) {
     throw new TypeError('createAuth(): expected an object of options.')
   }
-  if ('refreshTokenTTLInDays' in settings) {
-    throw new TypeError(
-      'createAuth(): refreshTokenTTLInDays is replaced by session.idleTimeout.'
-    )
-  }
-  if ('passwordHashRounds' in settings) {
-    throw new TypeError(
-      'createAuth(): passwordHashRounds is replaced by password.hasher: createBcryptHasher({ rounds }).'
-    )
+  for (const [option, replacement] of Object.entries(REPLACED_OPTIONS)) {
+    if (option in settings) {
+      throw new TypeError(
+        `createAuth(): ${option} is replaced by ${replacement}.`
+      )
+    }
   }
   if (
     typeof settings.keys === 'object' &&
@@ -264,9 +204,10 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     clients: settings.clients,
     onLoginFailed: settings.onLoginFailed,
     onLoginSuccess: settings.onLoginSuccess,
-    loginThrottle: resolveLoginThrottle(settings.loginThrottle),
+    rateLimits: resolveRateLimits(settings.rateLimits),
     beforeLogin: settings.beforeLogin,
     password: resolvePassword(settings.password),
+    secrets: resolveSecrets(settings.secrets),
     usernameClaim: settings.usernameClaim ?? false,
     refreshTokenReuseInterval: optional('refreshTokenReuseInterval', 10, 0),
     onRefreshTokenReuse: settings.onRefreshTokenReuse,

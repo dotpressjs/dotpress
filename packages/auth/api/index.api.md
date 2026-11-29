@@ -99,11 +99,12 @@ export interface AuthOptions {
   clients?: ClientOptions
   onLoginFailed?: (event: LoginFailedEvent) => void | Promise<void>
   onLoginSuccess?: (event: LoginSuccessEvent) => void | Promise<void>
-  loginThrottle?: LoginThrottleOptions | false
+  rateLimits?: RateLimitsOptions | false
   beforeLogin?: (
     event: BeforeLoginEvent
   ) => Promise<HttpError | void> | HttpError | void
   password?: PasswordOptions
+  secrets?: SecretsOptions
   usernameClaim?: boolean
   refreshTokenReuseInterval?: Duration
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
@@ -208,19 +209,17 @@ export interface LoginFailedEvent {
   ipAddress: string
 }
 
+export interface LoginRateLimits {
+  usernameAndIp?: RateLimits
+  username?: RateLimits
+  ip?: RateLimits
+}
+
 export interface LoginSuccessEvent {
   userId: string
   username: string
   clientId: string
   ipAddress: string
-}
-
-export interface LoginThrottleOptions {
-  store?: RateLimitStore
-  limits?: {
-    usernameAndIp?: RateLimit | false
-    username?: RateLimit | false
-  }
 }
 
 export type LogoutScope = 'current' | 'all'
@@ -285,6 +284,15 @@ export interface PasswordService {
 export interface RateLimit {
   max: number
   window: Duration
+  count?: 'attempts' | 'failures'
+}
+
+export type RateLimits =
+  RateLimit | readonly [RateLimit, ...RateLimit[]] | false
+
+export interface RateLimitsOptions {
+  store?: RateLimitStore
+  login?: LoginRateLimits
 }
 
 export interface RefreshTokenData {
@@ -303,9 +311,25 @@ export interface RefreshTokenReuseEvent {
   accessTokenId: string
 }
 
+export interface RequestMeta {
+  ipAddress: string
+  userAgent: string
+  requestId: string
+  clientId: string | undefined
+}
+
 export interface RevokedSession {
   userId: string
   sessionId: string | undefined
+}
+
+export interface SecretKey {
+  id: string
+  key: string
+}
+
+export interface SecretsOptions {
+  keys: readonly [SecretKey, ...SecretKey[]]
 }
 
 export interface SessionOptions {

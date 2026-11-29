@@ -30,7 +30,7 @@ export class AuthError extends Error {
 export type AuthRouteErrorCode =
   /** Unknown username, wrong password, or account without password. */
   | 'INVALID_LOGIN'
-  /** Over a limit of the login throttle, with `Retry-After`. */
+  /** Over a login rate limit, with `Retry-After`. */
   | 'TOO_MANY_LOGIN_ATTEMPTS'
   /** `/auth/refresh` without tokens, in the body or as cookies. */
   | 'NO_TOKENS_PROVIDED'

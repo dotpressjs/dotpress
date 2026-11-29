@@ -349,6 +349,7 @@ export interface RateLimitState {
 export interface RateLimitStore {
   increment(key: string, windowSeconds: number): Promise<RateLimitState>
   reset(key: string): Promise<void>
+  peek?(key: string): Promise<RateLimitState | undefined>
 }
 
 export type RawResult = Exclude<ResponseResult, JsonResult>

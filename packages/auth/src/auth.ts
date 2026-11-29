@@ -8,6 +8,7 @@ import { ALGORITHM, importKeys, type ImportedKeys } from './core/keys.js'
 import { createRefreshService } from './core/refresh.js'
 import { createSessionPolicy } from './core/sessions.js'
 import { createTokenService } from './core/tokens.js'
+import { createSecretBox, type SecretBox } from './core/secrets.js'
 import { isCookieAuthenticationAllowed } from './csrf.js'
 import { resolveCookies } from './options/cookies.js'
 import { resolveSettings } from './options/resolve.js'
@@ -124,6 +125,8 @@ export interface AuthInternals {
   readonly features: readonly EnabledFeature[]
   /** Password service, with the login upgrade of the hashes. */
   readonly passwords: InternalPasswordService
+  /** Encryption and keyed hashes, with the `secrets` setting. */
+  readonly secrets: SecretBox | undefined
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -166,6 +169,7 @@ export const createAuth = (input: AuthOptions): Auth => {
 
   const sessions = createSessionPolicy(settings)
   const passwords = createPasswordService(settings.password)
+  const secrets = settings.secrets && createSecretBox(settings.secrets)
   const tokens = createTokenService(settings, getKeys, sessions)
   const refresh = createRefreshService(settings, getKeys, sessions, tokens)
 
@@ -305,6 +309,7 @@ export const createAuth = (input: AuthOptions): Auth => {
     settings,
     features,
     passwords,
+    secrets,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

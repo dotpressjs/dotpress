@@ -19,7 +19,7 @@ import {
   TEST_PASSWORD,
 } from './support.js'
 
-/** Apps sharing one auth service (and its throttle store), per IP address. */
+/** Apps sharing one auth service (and its rate limit store), per IP address. */
 const setup = async (settings: Partial<AuthOptions> = {}) => {
   const store = createStore()
   const auth = createAuth({
@@ -53,7 +53,7 @@ const statuses = async (fetch: Fetch, count: number, username = 'ada') => {
   return result
 }
 
-describe('login throttle', () => {
+describe('login rate limits', () => {
   it('blocks a client after 5 failed logins per minute', async () => {
     const onLoginFailed = vi.fn(async () => {})
     const { from } = await setup({ onLoginFailed })
@@ -112,8 +112,8 @@ describe('login throttle', () => {
 
   it('limits the failed logins of an account from every IP address', async () => {
     const { from } = await setup({
-      loginThrottle: {
-        limits: { usernameAndIp: false, username: { max: 3, window: 3600 } },
+      rateLimits: {
+        login: { usernameAndIp: false, username: { max: 3, window: 3600 } },
       },
     })
 
@@ -139,7 +139,7 @@ describe('login throttle', () => {
   })
 
   it('can be disabled', async () => {
-    const { from } = await setup({ loginThrottle: false })
+    const { from } = await setup({ rateLimits: false })
     const fetch = await from('203.0.113.1')
 
     expect(await statuses(fetch, 10)).not.toContain(429)
@@ -151,15 +151,15 @@ describe('login throttle', () => {
       increment: vi.fn(memory.increment),
       reset: vi.fn(memory.reset),
     }
-    const { from } = await setup({ loginThrottle: { store } })
+    const { from } = await setup({ rateLimits: { store } })
     const fetch = await from('203.0.113.1')
 
     await attempt(fetch, 'ada', 'secret')
 
     const keysUsed = vi.mocked(store.increment).mock.calls.map(([key]) => key)
     expect(keysUsed).toEqual([
-      expect.stringMatching(/^dotpress:login:username-ip:[0-9a-f]{64}$/),
-      expect.stringMatching(/^dotpress:login:username:[0-9a-f]{64}$/),
+      expect.stringMatching(/^dotpress:login:username-ip:60:[0-9a-f]{64}$/),
+      expect.stringMatching(/^dotpress:login:username:3600:[0-9a-f]{64}$/),
     ])
     expect(
       vi.mocked(store.increment).mock.calls.map(([, window]) => window)
@@ -168,21 +168,92 @@ describe('login throttle', () => {
     expect(vi.mocked(store.reset).mock.calls).toEqual([[keysUsed[0]]])
   })
 
+  it('applies several windows to a key', async () => {
+    const { from } = await setup({
+      rateLimits: {
+        login: {
+          usernameAndIp: false,
+          username: false,
+          ip: [
+            { max: 3, window: '1m' },
+            { max: 4, window: '1h' },
+          ],
+        },
+      },
+    })
+    const fetch = await from('203.0.113.1')
+
+    // One client trying several accounts: the IP address is counted.
+    const results: number[] = []
+    for (const username of ['ada', 'linus', 'grace', 'alan']) {
+      results.push((await attempt(fetch, username)).status)
+    }
+    expect(results).toEqual([401, 401, 401, 429])
+    // Another client is not blocked; local requests are never counted.
+    expect((await attempt(await from('203.0.113.2'))).status).toBe(401)
+    expect(await statuses(await from('127.0.0.1'), 6)).not.toContain(429)
+  })
+
+  it('counts the failures only, with count: "failures"', async () => {
+    const { from } = await setup({
+      rateLimits: {
+        login: {
+          usernameAndIp: false,
+          username: { max: 3, window: '15m', count: 'failures' },
+        },
+      },
+    })
+    const fetch = await from('203.0.113.1')
+
+    // Successful users never consume the limit.
+    for (let index = 0; index < 5; index++) {
+      expect((await attempt(fetch, 'ada', 'secret')).status).toBe(200)
+    }
+    expect(await statuses(fetch, 4)).toEqual([401, 401, 401, 429])
+    const blocked = await attempt(fetch, 'ada', 'secret')
+    expect(blocked.status).toBe(429)
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(800)
+  })
+
+  it('names the replaced loginThrottle option', async () => {
+    await expect(setup({ loginThrottle: false } as never)).rejects.toThrow(
+      new TypeError(
+        'createAuth(): loginThrottle is replaced by rateLimits: { store, login }.'
+      )
+    )
+  })
+
   it.each([
     [
-      { limits: { usernameAndIp: { max: 0, window: 60 } } },
-      'loginThrottle.limits.usernameAndIp.max must be a positive integer',
+      { login: { usernameAndIp: { max: 0, window: 60 } } },
+      'rateLimits.login.usernameAndIp.max must be a positive integer',
     ],
     [
-      { limits: { username: { max: 5, window: -1 } } },
-      'loginThrottle.limits.username.window must be a number of seconds',
+      { login: { username: { max: 5, window: -1 } } },
+      'rateLimits.login.username.window must be a number of seconds',
     ],
+    [
+      { login: { ip: [] } },
+      'rateLimits.login.ip must be a limit, a non-empty list of limits, or false',
+    ],
+    [
+      { login: { ip: [{ max: 1, window: 60, count: 'errors' }] } },
+      'rateLimits.login.ip[0].count must be "attempts" or "failures"',
+    ],
+    [{ login: { signUp: false } }, 'unknown option "rateLimits.login.signUp"'],
     [
       { store: {} as RateLimitStore },
-      'loginThrottle.store must have increment() and reset() methods',
+      'rateLimits.store must have increment() and reset() methods',
     ],
-  ])('rejects invalid settings (%o)', async (loginThrottle, message) => {
-    await expect(setup({ loginThrottle })).rejects.toThrow(message)
+    [
+      {
+        store: { increment: async () => ({}), reset: async () => {} },
+        login: { username: { max: 3, window: 60, count: 'failures' } },
+      },
+      'limits with count: "failures" need a store with a peek() method',
+    ],
+  ])('rejects invalid settings (%o)', async (rateLimits, message) => {
+    await expect(setup({ rateLimits } as never)).rejects.toThrow(message)
   })
 })
 

@@ -1,5 +1,6 @@
 import { compactVerify } from 'jose'
 import type {
+  DataProvider,
   AuthUser,
   IssuedTokens,
   LogoutScope,
@@ -9,6 +10,12 @@ import type {
   TokenPair,
 } from '../types.js'
 import { AuthError } from './errors.js'
+import type {
+  RecordEvent,
+  RunStep,
+  SessionRevocationReason,
+  StepContext,
+} from './events.js'
 import { ALGORITHM, verifyWithKeys, type ImportedKeys } from './keys.js'
 import { sha256 } from './secrets.js'
 import { nowInSeconds, type SessionPolicy } from './sessions.js'
@@ -16,19 +23,41 @@ import { ACCESS_TOKEN_TYPE, type TokenService } from './tokens.js'
 
 export interface RefreshService {
   refreshTokens(
-    tokens: TokenPair
+    tokens: TokenPair,
+    context?: StepContext
   ): Promise<IssuedTokens & { userId: string; user: AuthUser }>
   revokeSession(
     refreshToken: string,
-    options?: { scope?: LogoutScope }
+    options?: { scope?: LogoutScope },
+    context?: StepContext
   ): Promise<RevokedSession | undefined>
+}
+
+/**
+ * Revokes a session, or every session of its user without `sessionId`
+ * (tokens stored before sessions, V1), and records it.
+ */
+export const revokeSessionOf = async (
+  provider: DataProvider,
+  record: RecordEvent,
+  { userId, sessionId }: { userId: string; sessionId: string | undefined },
+  reason: SessionRevocationReason
+) => {
+  if (sessionId) {
+    await provider.revokeSessionTokens(sessionId)
+    await record({ type: 'session.revoked', userId, sessionId, reason })
+  } else {
+    await provider.revokeUserTokens(userId)
+    await record({ type: 'session.revoked_all', userId, reason })
+  }
 }
 
 export const createRefreshService = (
   settings: ResolvedAuthOptions,
   getKeys: () => Promise<ImportedKeys>,
   sessions: SessionPolicy,
-  tokens: TokenService
+  tokens: TokenService,
+  run: RunStep
 ): RefreshService => {
   /**
    * Handles a used refresh token presented again. Within the reuse
@@ -37,7 +66,10 @@ export const createRefreshService = (
    * the same session. After, the token was probably stolen: the session is
    * revoked.
    */
-  const checkReuse = async (stored: RefreshTokenData): Promise<void> => {
+  const checkReuse = async (
+    stored: RefreshTokenData,
+    context: StepContext
+  ): Promise<void> => {
     const usedAt = stored.usedAt?.getTime()
     if (
       usedAt !== undefined &&
@@ -47,12 +79,20 @@ export const createRefreshService = (
     }
 
     const sessionId = stored.sessionId ?? undefined
-    if (sessionId) {
-      await settings.dataProvider.revokeSessionTokens(sessionId)
-    } else {
-      // Tokens stored before sessions (V1): revoke every session of the user.
-      await settings.dataProvider.revokeUserTokens(stored.userId)
-    }
+    await run(context, async (provider, record) => {
+      if (sessionId) {
+        await provider.revokeSessionTokens(sessionId)
+      } else {
+        // Tokens stored before sessions (V1): revoke every session of the user.
+        await provider.revokeUserTokens(stored.userId)
+      }
+      await record({
+        type: 'session.token_reuse_detected',
+        userId: stored.userId,
+        ...(sessionId && { sessionId }),
+        accessTokenId: stored.accessTokenId,
+      })
+    })
 
     try {
       await settings.onRefreshTokenReuse?.({
@@ -68,7 +108,7 @@ export const createRefreshService = (
   }
 
   return {
-    async refreshTokens({ accessToken, refreshToken }) {
+    async refreshTokens({ accessToken, refreshToken }, context = {}) {
       const { verificationKeys } = await getKeys()
 
       let claims: Record<string, unknown>
@@ -120,7 +160,7 @@ export const createRefreshService = (
         throw new AuthError('INVALID_REFRESH_TOKEN')
       }
 
-      if (stored.isUsed) await checkReuse(stored)
+      if (stored.isUsed) await checkReuse(stored, context)
 
       // Start of the session, kept across rotations. Without it, a
       // session cannot be bounded: with an absolute timeout, it ends.
@@ -146,63 +186,74 @@ export const createRefreshService = (
       // Deleted or disabled account: the session ends.
       const user = await settings.dataProvider.findUserById(userId)
       if (!user) {
-        if (stored.sessionId) {
-          await settings.dataProvider.revokeSessionTokens(stored.sessionId)
-        } else {
-          await settings.dataProvider.revokeUserTokens(userId)
-        }
+        await run(context, (provider, record) =>
+          revokeSessionOf(
+            provider,
+            record,
+            { userId, sessionId: stored.sessionId || undefined },
+            'user_not_found'
+          )
+        )
         throw new AuthError('INVALID_REFRESH_TOKEN')
       }
 
-      const issued = await tokens.issue(
-        {
-          sub: userId,
-          username:
-            typeof claims.username === 'string' ? claims.username : undefined,
-          auth_time: authTime,
-          client_id: clientId,
-        },
-        // Tokens stored before sessions (V1) start one, derived from the
-        // token so that concurrent rotations land in the same session.
-        stored.sessionId || stored.accessTokenId
-      )
-      // A token reused within the interval keeps its first use date: the
-      // interval cannot be extended by presenting it again.
-      if (!stored.isUsed) {
-        await settings.dataProvider.markRefreshTokenAsUsed(
-          refreshTokenHash,
-          new Date()
+      const issued = await run(context, async (provider) => {
+        const pair = await tokens.issue(
+          {
+            sub: userId,
+            username:
+              typeof claims.username === 'string' ? claims.username : undefined,
+            auth_time: authTime,
+            client_id: clientId,
+          },
+          // Tokens stored before sessions (V1) start one, derived from the
+          // token so that concurrent rotations land in the same session.
+          stored.sessionId || stored.accessTokenId,
+          provider
         )
-      }
+        // A token reused within the interval keeps its first use date: the
+        // interval cannot be extended by presenting it again.
+        if (!stored.isUsed) {
+          await provider.markRefreshTokenAsUsed(refreshTokenHash, new Date())
+        }
+        return pair
+      })
 
       return { userId, user, ...issued }
     },
 
-    async revokeSession(refreshToken, { scope = 'current' } = {}) {
-      const { dataProvider } = settings
-      const stored = await dataProvider.findRefreshToken(
+    async revokeSession(
+      refreshToken,
+      { scope = 'current' } = {},
+      context = {}
+    ) {
+      const stored = await settings.dataProvider.findRefreshToken(
         await sha256(refreshToken)
       )
       if (!stored) return undefined
       const sessionId = stored.sessionId || undefined
 
-      if (scope === 'all') {
-        // Logging out every device requires a token that still works.
-        if (
-          stored.revokedAt ||
+      // Logging out every device requires a token that still works.
+      if (
+        scope === 'all' &&
+        (stored.revokedAt ||
           stored.isUsed ||
-          stored.expiresAt.getTime() <= Date.now()
-        ) {
-          return undefined
-        }
-        await dataProvider.revokeUserTokens(stored.userId)
-      } else if (sessionId) {
-        await dataProvider.revokeSessionTokens(sessionId)
-      } else {
-        // Token stored before sessions (V1): its session cannot be singled out.
-        await dataProvider.revokeUserTokens(stored.userId)
+          stored.expiresAt.getTime() <= Date.now())
+      ) {
+        return undefined
       }
 
+      await run(context, (provider, record) =>
+        revokeSessionOf(
+          provider,
+          record,
+          {
+            userId: stored.userId,
+            sessionId: scope === 'all' ? undefined : sessionId,
+          },
+          'logout'
+        )
+      )
       return { userId: stored.userId, sessionId }
     },
   }

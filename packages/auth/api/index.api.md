@@ -88,6 +88,18 @@ export type AuthErrorCode =
   | 'REFRESH_TOKEN_REUSED'
   | 'SESSION_REVOKED'
 
+export type AuthEvent =
+  | LoginSucceededEvent
+  | LoginFailureEvent
+  | LoginLockedEvent
+  | PasswordRehashedEvent
+  | SessionCreatedEvent
+  | SessionRevokedEvent
+  | SessionRevokedAllEvent
+  | SessionTokenReuseDetectedEvent
+
+export type AuthMethod = 'password' | 'token'
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -108,6 +120,7 @@ export interface AuthOptions {
   usernameClaim?: boolean
   refreshTokenReuseInterval?: Duration
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
+  onEvent?: (event: AuthEvent) => void | Promise<void>
   getUserRoles?: (user: AuthUser) => readonly string[]
 }
 
@@ -180,6 +193,8 @@ export interface DataProvider {
   findUserIdentifiers(username: string): Promise<UserIdentifiers | undefined>
   isSessionRevoked?(sessionId: string): Promise<boolean>
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
+  recordEvent?(event: AuthEvent): Promise<void>
 }
 
 export interface HashPasswordOptions {
@@ -209,10 +224,33 @@ export interface LoginFailedEvent {
   ipAddress: string
 }
 
+export interface LoginFailureEvent extends EventBase {
+  type: 'login.failed'
+  method: AuthMethod
+  reason: LoginFailureReason
+  identifierHash: string
+}
+
+export type LoginFailureReason =
+  'unknown_user' | 'invalid_password' | 'invalid_role' | 'locked'
+
+export interface LoginLockedEvent extends EventBase {
+  type: 'login.locked'
+  identifierHash: string
+}
+
 export interface LoginRateLimits {
   usernameAndIp?: RateLimits
   username?: RateLimits
   ip?: RateLimits
+}
+
+export interface LoginSucceededEvent extends EventBase {
+  type: 'login.succeeded'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  clientId: string | undefined
 }
 
 export interface LoginSuccessEvent {
@@ -266,6 +304,13 @@ export interface PasswordPolicyOptions {
   maxLength?: number
   forbidIdentifier?: boolean
   isCompromised?: (password: string) => boolean | Promise<boolean>
+}
+
+export interface PasswordRehashedEvent extends EventBase {
+  type: 'password.rehashed'
+  userId: string
+  fromHasher: string
+  toHasher: string
 }
 
 export type PasswordRule =
@@ -332,9 +377,38 @@ export interface SecretsOptions {
   keys: readonly [SecretKey, ...SecretKey[]]
 }
 
+export interface SessionCreatedEvent extends EventBase {
+  type: 'session.created'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  expiresAt?: Date
+}
+
 export interface SessionOptions {
   idleTimeout?: Duration
   absoluteTimeout?: Duration | undefined
+}
+
+export type SessionRevocationReason = 'logout' | 'revoked' | 'user_not_found'
+
+export interface SessionRevokedAllEvent extends EventBase {
+  type: 'session.revoked_all'
+  userId: string
+  reason: SessionRevocationReason
+}
+
+export interface SessionRevokedEvent extends EventBase {
+  type: 'session.revoked'
+  userId: string
+  sessionId: string
+  reason: SessionRevocationReason
+}
+
+export interface SessionTokenReuseDetectedEvent extends EventBase {
+  type: 'session.token_reuse_detected'
+  userId: string
+  accessTokenId: string
 }
 
 export interface TokenPair {
@@ -392,4 +466,17 @@ export declare const requireClient: (
 export declare const requireRole: (
   ...roles: [string, ...string[]]
 ) => _dotpress_core.Middleware<AuthenticatedContext>
+```
+
+## Not exported
+
+Declarations that the exports refer to, without exporting them.
+
+```ts
+interface EventBase {
+  occurredAt: Date
+  userId?: string
+  sessionId?: string
+  meta?: RequestMeta
+}
 ```

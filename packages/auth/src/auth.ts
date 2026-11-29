@@ -5,10 +5,20 @@ import type {
 } from '@dotpress/core'
 import type { JWK } from 'jose'
 import { ALGORITHM, importKeys, type ImportedKeys } from './core/keys.js'
-import { createRefreshService } from './core/refresh.js'
+import {
+  createRefreshService,
+  revokeSessionOf,
+  type RefreshService,
+} from './core/refresh.js'
 import { createSessionPolicy } from './core/sessions.js'
 import { createTokenService } from './core/tokens.js'
 import { createSecretBox, type SecretBox } from './core/secrets.js'
+import {
+  createStepRunner,
+  type AuthMethod,
+  type RecordEvent,
+  type RunStep,
+} from './core/events.js'
 import { isCookieAuthenticationAllowed } from './csrf.js'
 import { resolveCookies } from './options/cookies.js'
 import { resolveSettings } from './options/resolve.js'
@@ -29,6 +39,7 @@ import type {
   RevokedSession,
   TokenPair,
   TokenSubject,
+  DataProvider,
 } from './types.js'
 
 export interface Auth {
@@ -127,6 +138,17 @@ export interface AuthInternals {
   readonly passwords: InternalPasswordService
   /** Encryption and keyed hashes, with the `secrets` setting. */
   readonly secrets: SecretBox | undefined
+  /** Runs a step: one transaction for its writes and its events. */
+  readonly run: RunStep
+  /** Starts a session in a step, and records `session.created`. */
+  startSession(
+    subject: TokenSubject,
+    method: AuthMethod,
+    provider: DataProvider,
+    record: RecordEvent
+  ): Promise<{ tokens: IssuedTokens; sessionId: string }>
+  /** `refreshTokens()` and `revokeSession()`, with the request of the step. */
+  readonly refresh: RefreshService
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -170,8 +192,31 @@ export const createAuth = (input: AuthOptions): Auth => {
   const sessions = createSessionPolicy(settings)
   const passwords = createPasswordService(settings.password)
   const secrets = settings.secrets && createSecretBox(settings.secrets)
+  const run = createStepRunner(settings)
   const tokens = createTokenService(settings, getKeys, sessions)
-  const refresh = createRefreshService(settings, getKeys, sessions, tokens)
+  const refresh = createRefreshService(settings, getKeys, sessions, tokens, run)
+
+  const startSession: AuthInternals['startSession'] = async (
+    subject,
+    method,
+    provider,
+    record
+  ) => {
+    const sessionId = crypto.randomUUID()
+    const issued = await tokens.issue(
+      sessions.start(subject),
+      sessionId,
+      provider
+    )
+    await record({
+      type: 'session.created',
+      userId: subject.userId,
+      sessionId,
+      method,
+      ...(issued.sessionExpiresAt && { expiresAt: issued.sessionExpiresAt }),
+    })
+    return { tokens: issued, sessionId }
+  }
 
   let routesPath: string | undefined
   let cors: PluginCors | undefined
@@ -218,7 +263,10 @@ export const createAuth = (input: AuthOptions): Auth => {
       isCookieAuthenticationAllowed(req, isTrustedOrigin(req)),
 
     async generateTokensForUser(subject) {
-      return tokens.issue(sessions.start(subject), crypto.randomUUID())
+      const { tokens: issued } = await run({}, (provider, record) =>
+        startSession(subject, 'token', provider, record)
+      )
+      return issued
     },
 
     refreshTokens: (pair) => refresh.refreshTokens(pair),
@@ -234,7 +282,14 @@ export const createAuth = (input: AuthOptions): Auth => {
           'revokeUserSessions(): userId must be a non-empty string.'
         )
       }
-      await settings.dataProvider.revokeUserTokens(userId)
+      await run({}, (provider, record) =>
+        revokeSessionOf(
+          provider,
+          record,
+          { userId, sessionId: undefined },
+          'revoked'
+        )
+      )
     },
 
     async getJwks() {
@@ -310,6 +365,9 @@ export const createAuth = (input: AuthOptions): Auth => {
     features,
     passwords,
     secrets,
+    run,
+    startSession,
+    refresh,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

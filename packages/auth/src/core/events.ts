@@ -1,0 +1,159 @@
+import type { Logger } from '@dotpress/core'
+import type {
+  DataProvider,
+  RequestMeta,
+  ResolvedAuthOptions,
+} from '../types.js'
+
+/** Fields of every event. Events never carry a secret, a token or a code. */
+interface EventBase {
+  occurredAt: Date
+  userId?: string
+  /** Session (`sid` claim of the tokens). */
+  sessionId?: string
+  /** Request that triggered the event; missing for service calls. */
+  meta?: RequestMeta
+}
+
+/** Proof that started a session or a login. */
+export type AuthMethod = 'password' | 'token'
+
+export interface LoginSucceededEvent extends EventBase {
+  type: 'login.succeeded'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  /** `clientId` sent at login, if any. */
+  clientId: string | undefined
+}
+
+export type LoginFailureReason =
+  'unknown_user' | 'invalid_password' | 'invalid_role' | 'locked'
+
+export interface LoginFailureEvent extends EventBase {
+  type: 'login.failed'
+  method: AuthMethod
+  reason: LoginFailureReason
+  /** SHA-256 of the normalized username: correlates without storing it. */
+  identifierHash: string
+}
+
+/** A login rate limit counter crossed its limit. */
+export interface LoginLockedEvent extends EventBase {
+  type: 'login.locked'
+  identifierHash: string
+}
+
+/** A password hash upgraded at login. */
+export interface PasswordRehashedEvent extends EventBase {
+  type: 'password.rehashed'
+  userId: string
+  fromHasher: string
+  toHasher: string
+}
+
+export interface SessionCreatedEvent extends EventBase {
+  type: 'session.created'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  /** Absolute end of the session, when a timeout applies. */
+  expiresAt?: Date
+}
+
+export type SessionRevocationReason =
+  /** Logout of the session, or of every session. */
+  | 'logout'
+  /** `revokeUserSessions()`. */
+  | 'revoked'
+  /** `findUserById()` no longer returns the user at a refresh. */
+  | 'user_not_found'
+
+export interface SessionRevokedEvent extends EventBase {
+  type: 'session.revoked'
+  userId: string
+  sessionId: string
+  reason: SessionRevocationReason
+}
+
+/** Every session of a user revoked. */
+export interface SessionRevokedAllEvent extends EventBase {
+  type: 'session.revoked_all'
+  userId: string
+  reason: SessionRevocationReason
+}
+
+/** A used refresh token presented again: its session is revoked. */
+export interface SessionTokenReuseDetectedEvent extends EventBase {
+  type: 'session.token_reuse_detected'
+  userId: string
+  /** `jti` of the access token the reused refresh token was issued with. */
+  accessTokenId: string
+}
+
+export type AuthEvent =
+  | LoginSucceededEvent
+  | LoginFailureEvent
+  | LoginLockedEvent
+  | PasswordRehashedEvent
+  | SessionCreatedEvent
+  | SessionRevokedEvent
+  | SessionRevokedAllEvent
+  | SessionTokenReuseDetectedEvent
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never
+
+/** An event before its common fields are set. */
+export type AuthEventInput = DistributiveOmit<AuthEvent, 'occurredAt' | 'meta'>
+
+/** Request of a step: its metadata and its logger, when there is one. */
+export interface StepContext {
+  meta?: RequestMeta
+  logger?: Logger
+}
+
+export type RecordEvent = (event: AuthEventInput) => Promise<void>
+
+/**
+ * Runs a step: its writes and its events go through one transaction when
+ * `dataProvider.transaction()` is defined. `onEvent` is called after it,
+ * once committed.
+ */
+export type RunStep = <T>(
+  context: StepContext,
+  step: (provider: DataProvider, record: RecordEvent) => Promise<T>
+) => Promise<T>
+
+export const createStepRunner = (settings: ResolvedAuthOptions): RunStep => {
+  const notify = async (event: AuthEvent, logger: Logger | undefined) => {
+    try {
+      await settings.onEvent?.(event)
+    } catch (error) {
+      // Best effort: the step is committed.
+      logger?.warn({ err: error, event: event.type }, 'auth: onEvent failed')
+    }
+  }
+
+  return async (context, step) => {
+    const events: AuthEvent[] = []
+    const body = (provider: DataProvider) =>
+      step(provider, async (input) => {
+        const event = {
+          ...input,
+          occurredAt: new Date(),
+          ...(context.meta && { meta: context.meta }),
+        } as AuthEvent
+        await provider.recordEvent?.(event)
+        events.push(event)
+      })
+
+    const { dataProvider } = settings
+    const result = dataProvider.transaction
+      ? await dataProvider.transaction(body)
+      : await body(dataProvider)
+    for (const event of events) await notify(event, context.logger)
+    return result
+  }
+}

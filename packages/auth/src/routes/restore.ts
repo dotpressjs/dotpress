@@ -6,13 +6,14 @@ import {
   expiration,
   issuedExpiration,
   refreshErrorResponse,
+  requestMeta,
   type RouteContext,
 } from './shared.js'
 
 /** `POST /restore`: session restored from the auth cookies. */
 export const registerRestoreRoute = (
   group: RouteGroup,
-  { auth, settings }: RouteContext
+  { auth, settings, internal }: RouteContext
 ) => {
   const { cookies, dataProvider } = settings
 
@@ -38,7 +39,7 @@ export const registerRestoreRoute = (
         user: z.unknown(),
       }),
     }),
-    handler: async ({ req, res }) => {
+    handler: async ({ req, res, logger, requestId }) => {
       if (!cookies.enabled) return authRouteError('COOKIES_NOT_ENABLED')
       if (!cookies.accessTokenInCookie) {
         return authRouteError('ACCESS_TOKEN_NOT_IN_COOKIE')
@@ -73,10 +74,11 @@ export const registerRestoreRoute = (
       }
 
       try {
-        const { userId, user, ...tokens } = await auth.refreshTokens({
-          accessToken,
-          refreshToken,
-        })
+        const { userId, user, ...tokens } =
+          await internal.refresh.refreshTokens(
+            { accessToken, refreshToken },
+            { meta: requestMeta(req, requestId), logger }
+          )
         auth.setAuthCookies(res, tokens)
 
         return { userId, ...issuedExpiration(tokens), user }

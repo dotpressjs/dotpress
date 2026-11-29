@@ -33,6 +33,7 @@ const OPTIONS = [
   'usernameClaim',
   'refreshTokenReuseInterval',
   'onRefreshTokenReuse',
+  'onEvent',
   'getUserRoles',
 ] satisfies (keyof AuthOptions)[]
 
@@ -211,6 +212,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     usernameClaim: settings.usernameClaim ?? false,
     refreshTokenReuseInterval: optional('refreshTokenReuseInterval', 10, 0),
     onRefreshTokenReuse: settings.onRefreshTokenReuse,
+    onEvent: settings.onEvent,
     getUserRoles: settings.getUserRoles ?? defaultUserRoles,
   }
 }

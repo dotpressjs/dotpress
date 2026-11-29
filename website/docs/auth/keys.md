@@ -49,6 +49,28 @@ Each token carries a `kid` header, the thumbprint of its public key (RFC 7638), 
 
 Configure the new pair alone, without `additionalPublicKeys`: every token of the old key, including the forged ones, is rejected at once. Every user logs in again; that is the price of a leaked key.
 
+## The secrets keys
+
+The `secrets` setting holds the keys of the secrets that Dotpress encrypts or hashes before they reach the data provider: the TOTP secrets and the recovery codes of [MFA](./mfa), the provider tokens of the [social login](./oauth#provider-tokens), and the state cookies of the OAuth and SSO flows. `mfa.totp`, `mfa.recoveryCodes`, `oauth` and `sso` require it.
+
+```sh
+openssl rand -base64 32 # a key: 32 random bytes, base64 encoded
+```
+
+```ts
+secrets: {
+  keys: [
+    { id: '2030-06', key: env.SECRET_KEY }, // encrypts and hashes the new values
+    { id: '2030-01', key: env.PREVIOUS_SECRET_KEY }, // still decrypts and verifies
+  ],
+}
+```
+
+- The first key encrypts and hashes the new values; every key decrypts and verifies: put a new key first, and keep the previous ones.
+- The `id` is stored with the values a key protects: letters, digits, `-` and `_`, never reused for another key.
+- Removing a key makes the values it protects unreadable: TOTP factors to enroll again, recovery codes to regenerate.
+- Store the keys like the private key, in a secret manager.
+
 ## Publish the public keys
 
 Other services can verify the tokens of your API themselves:

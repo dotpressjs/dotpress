@@ -1,6 +1,6 @@
 # Magic link
 
-`magicLink` lets users log in with a link sent by email, without a password. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `markEmailVerified`) and `tokens` [stores](./data-provider#the-stores).
+`magicLink` lets users log in with a link sent by email, without a password. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `markEmailVerified`, and `create` with `signUp`) and `tokens` [stores](./data-provider#the-stores).
 
 ```ts
 createAuth({
@@ -23,7 +23,7 @@ createAuth({
 2. The link opens the app page `/magic-link?token=…` (see [Links](./messages#links)), which posts the token to `POST /auth/magic-link/verify`. An email scanner that opens the link logs nobody in.
 3. The token is used once. The session uses the method `magic_link`, with `amr: ['email']`. The link proves the address: an unverified address becomes verified (`users.markEmailVerified()`), and `emailVerification.required` does not block it.
 
-The login goes through the account gate (`403 ACCOUNT_SUSPENDED`, `403 ACCOUNT_DISABLED`) and `beforeSession`, and records `login.succeeded` or `login.failed` with `method: 'magic_link'`. An unknown, expired or used link answers `400 INVALID_TOKEN`, `10` checks per 15 minutes per IP address (`rateLimits.tokenChecks`).
+The login goes through the account gate (`403 ACCOUNT_SUSPENDED`, `403 ACCOUNT_DISABLED`), `beforeSession` and [MFA](./mfa), and records `login.succeeded` or `login.failed` with `method: 'magic_link'`. An unknown, expired or used link answers `400 INVALID_TOKEN`, `10` checks per 15 minutes per IP address (`rateLimits.tokenChecks`). An address of a domain that logs in with its IdP ([SSO enforcement](./sso#discovery-and-enforcement)) gets no link: `POST /auth/magic-link` answers `403 SSO_REQUIRED`, with `data.connectionId`.
 
 A password reset invalidates the pending links of the account.
 
@@ -63,9 +63,11 @@ The redirect flows (OAuth, SSO) end on a page of the app, outside the API client
 ```ts
 createAuth({
   // …
-  handoff: { ttl: '60s', pkce: 'required' },
+  handoff: { ttl: '60s', pkce: 'required' }, // or pkce: 'optional'
 })
 ```
+
+`handoff` needs the `tokens` store and `users.findAccount()`.
 
 | Route | Body | Answer |
 | --- | --- | --- |

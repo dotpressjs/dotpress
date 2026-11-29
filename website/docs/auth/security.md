@@ -9,6 +9,7 @@
 - [ ] The keys are rotated on a schedule, and you know how to rotate them after a leak. [Rotation](./keys#rotate-them)
 - [ ] `accessTokenTTL` stays short: 15 minutes by default. [Access tokens](./sessions#access-tokens)
 - [ ] The username is not written in the tokens, unless needed (`usernameClaim`). [Access tokens](./sessions#access-tokens)
+- [ ] The `secrets` keys are stored like the private key, and a key is removed only once nothing it protects is needed. [The secrets keys](./keys#the-secrets-keys)
 
 ## Browsers
 
@@ -25,15 +26,41 @@
 - [ ] Privileged applications (backoffice) have an absolute session timeout. [Session lifetimes](./sessions#session-lifetimes)
 - [ ] Sensitive applications reject the tokens of a revoked session at once, with `isSessionRevoked`. [Revocation](./sessions#immediate-revocation)
 - [ ] `onRefreshTokenReuse` raises an alert: a reused refresh token means a stolen session. [Rotation](./sessions#refresh-token-rotation)
+- [ ] With the `sessions` store, users see their sessions and end the ones they do not recognize. [The sessions store](./sessions#the-sessions-store)
+- [ ] Sensitive routes require a recent authentication or a recent second factor (`requireRecentAuth()`, `requireMfa({ maxAge })`), and refuse impersonations (`forbidImpersonation`). [Guards](./protecting-routes#guards)
 
 ## Passwords and logins
 
 - [ ] Passwords are long (12 characters or more), without composition rules, and checked against known leaks. [Policy](./passwords#password-policy)
-- [ ] The schemas of sign-up and password change reject passwords over 72 bytes (`isPasswordTooLong`). [72-byte limit](./passwords#the-72-byte-limit-of-bcrypt)
+- [ ] The schemas of your own sign-up and password change routes reject passwords over 72 bytes (`isPasswordTooLong`); the routes of the auth apply the policy. [72-byte limit](./passwords#the-72-byte-limit-of-bcrypt)
 - [ ] The cost of the hasher (`password.hasher`) is measured on your servers, and matches your stored hashes. [Hashers](./passwords#hashers)
 - [ ] With several instances, the rate limits use a shared store. [Shared store](./passwords#a-shared-store)
 - [ ] Behind a proxy, the server trusts the proxy headers, so that each client has its own IP address. [Proxy](./passwords#brute-force-protection)
-- [ ] Sign-up and password reset answer the same way whether the account exists or not. [Enumeration](./passwords#account-enumeration)
+- [ ] Your own sign-up and password reset routes answer the same way whether the account exists or not, as the routes of the auth do. [Enumeration](./passwords#account-enumeration)
+
+## Accounts and links
+
+- [ ] `redirects.allowed` lists the pages of your apps only. [Redirects](./messages#redirects)
+- [ ] Password logins of unverified accounts are refused when the app relies on the address (`emailVerification.required`). [Verification](./email-verification#verification)
+- [ ] Magic links requested from a client that can keep a secret are bound to it with PKCE (`codeChallenge`). [Binding the link to a device](./magic-link#binding-the-link-to-a-device)
+- [ ] `handoff.pkce` stays `'required'`. [Handoff codes](./magic-link#handoff-codes)
+- [ ] With `messages.timing: 'after_commit'`, the failures of `messages.send` are monitored: the routes that answer the same for every address only log them. [Timing](./messages#timing)
+
+## Multi-factor authentication
+
+- [ ] Privileged users must pass a second factor (`mfa.required: 'always'`, or a function). [MFA](./mfa)
+- [ ] Recovery codes are on (`mfa.recoveryCodes`), so that a lost device does not lock a user out. [Factors](./mfa#factors)
+- [ ] The lifetime of the trusted devices (`mfa.trustedDevices.ttl`) suits the risk of the app. [Trusted devices](./mfa#trusted-devices)
+
+## Passkeys
+
+- [ ] `rpId` and `origins` name your domains only, and `userVerification` stays `'required'`, so that a passkey counts as two factors. [Passkeys](./passkeys)
+- [ ] The `passkey.counter_invalid` event raises an alert: a cloned passkey. [Cloned passkeys](./passkeys#cloned-passkeys)
+
+## Social login
+
+- [ ] `linking` stays `'explicit'` unless every provider verifies the addresses it gives. [Linking](./oauth#linking)
+- [ ] The tokens of the providers are kept (`storeTokens`) only when the app calls their APIs. [Provider tokens](./oauth#provider-tokens)
 
 ## Enterprise SSO
 

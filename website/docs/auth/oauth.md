@@ -90,7 +90,7 @@ A link to the start route begins the flow:
 - `?linked=<provider>`: a [link](#linking) succeeded;
 - `?error=<CODE>`: the flow failed, like `?error=ACCOUNT_LINK_REQUIRED`. An invalid or expired state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
 
-`mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. In body mode, the client exchanges the code for the tokens, with its PKCE verifier as `handoff.pkce` requires:
+`mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. Without either, the start route is not registered. In body mode, the client exchanges the code for the tokens, with its PKCE verifier as `handoff.pkce` requires:
 
 ```ts
 const verifier = randomVerifier()

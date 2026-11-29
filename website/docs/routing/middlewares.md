@@ -89,7 +89,7 @@ A middleware that checks credentials can declare the security scheme it accepts.
 const requireApiKey = defineMiddleware(checkApiKey, { security: ['apiKey'] })
 ```
 
-`requireAuth` and `requireRole()` of `@dotpress/auth` declare `bearerAuth`.
+The guards of `@dotpress/auth` (`requireAuth`, `requireRole()`, `requireClient()`, `requireRecentAuth()`, `requireMfa()`, `requireAuthMethod()`, `forbidImpersonation`) declare `bearerAuth`.
 
 ## Native middlewares of your server
 

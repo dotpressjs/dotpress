@@ -33,7 +33,7 @@ curl -X POST localhost:3000/auth/email/verify -H 'content-type: application/json
   -d '{"token":"<token of the link>"}'
 curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
   -d '{"username":"alice@example.com","password":"correct horse battery staple"}'
-# { "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }
+# { "status": "authenticated", "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }
 curl localhost:3000/notes -H 'authorization: Bearer <accessToken>'
 ```
 
@@ -63,7 +63,7 @@ openssl pkey -in private.pem -pubout -out public.pem
 
 Keep the private key in the secrets of your platform, never in the repository. Replace the console provider of the mailer, in `src/server.ts`, with the provider of your email service.
 
-The users, the refresh tokens, the links sent by email and the notes are kept in memory, and the login throttle counts the attempts in memory: they are lost at restart, and not shared between instances. Replace `src/store.ts` and `src/notes.ts` with your database, and give the login throttle a shared store when you run several instances.
+The users, the refresh tokens, the links sent by email and the notes are kept in memory, and the rate limits count the attempts in memory: they are lost at restart, and not shared between instances. Replace `src/store.ts` and `src/notes.ts` with your database, and give the rate limits a shared store (`rateLimits.store`) when you run several instances.
 
 ## Body or cookies
 

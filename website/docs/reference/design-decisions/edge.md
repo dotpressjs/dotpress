@@ -9,7 +9,7 @@ Supporting a runtime is more than code that happens to run on it. Each one has i
 ## Decision
 
 - **Dotpress 2.0 supports Node.js and AWS Lambda.** CI runs every package on Node.js 22, 24 and 26, and the conformance suite on every adapter, including the three Lambda triggers. Both have deployment guides.
-- **The core stays portable.** `@dotpress/core` and the service packages only use Web-standard APIs, checked by an ESLint rule (see [A transport-agnostic core](./agnostic-core)). The main entry of `@dotpress/adapter-hono` only relies on Hono and Web standards, and `adapter.fetch` handles a Web `Request`.
+- **The core stays portable.** `@dotpress/core` and the service packages only use Web-standard APIs, checked by an ESLint rule (see [A transport-agnostic core](./agnostic-core)). The main entry of `@dotpress/adapter-hono` only relies on Hono and Web standards, and `adapter.fetch` handles a Web `Request`. The `argon2` and `saml` entries of `@dotpress/auth` need Node.js.
 - **Other runtimes are not officially supported yet**: they may work, but are not tested.
 
 ## Alternatives considered

@@ -1,6 +1,6 @@
 # Multi-factor authentication
 
-`mfa` adds a second step to the logins: a code of an authenticator app (TOTP), a code sent by email or SMS, a [passkey](./passkeys#second-factor), or a recovery code. It needs the `mfa` and `tokens` [stores](./data-provider#the-stores), `users.findAccount()`, the `sessions` store for the [step-up](./step-up), `secrets.keys` for TOTP and the recovery codes, and [messages](./messages) for email and SMS. With `passkeys`, the passkeys can be its only factor: `totp`, `email` and `sms` are then optional.
+`mfa` adds a second step to the logins: a code of an authenticator app (TOTP), a code sent by email or SMS, a [passkey](./passkeys#second-factor), or a recovery code. It needs the `mfa`, `tokens` (with `recordFailedAttempt()` and `update()`) and `sessions` [stores](./data-provider#the-stores), `users.findAccount()`, `secrets.keys` for TOTP and the recovery codes, and [messages](./messages) for email and SMS. With `passkeys`, the passkeys can be its only factor: `totp`, `email` and `sms` are then optional. `createAuth()` throws without one factor at least.
 
 ```ts
 createAuth({
@@ -24,7 +24,7 @@ createAuth({
 
 ## Login
 
-Every login (password, [magic link, handoff code](./magic-link)) that needs a second factor answers `200` without session:
+Every login (password, [magic link, handoff code](./magic-link), [passkey](./passkeys), [social login](./oauth), [SSO](./sso)) that needs a second factor answers `200` without session (the redirect flows redirect with `?challenge=<challengeToken>`):
 
 ```json
 {
@@ -47,7 +47,7 @@ Every login (password, [magic link, handoff code](./magic-link)) that needs a se
 
 The challenge lives 10 minutes and accepts 5 wrong codes (`400 INVALID_CODE`), then answers `401 INVALID_MFA_CHALLENGE`. The account gate and `beforeSession` run again before the session. Its `amr` gets the method (`otp` for TOTP and the recovery codes, `email`, `sms`, `hwk` or `swk` for a passkey) and `mfa`: [`requireMfa()`](./protecting-routes) accepts it.
 
-A TOTP code is accepted once, in its period or the previous one (`window: 1`). The TOTP secrets are encrypted with `secrets.keys`, the recovery codes stored as keyed hashes: each works once, even with two parallel logins.
+A TOTP code is accepted once, in its period or the adjacent ones (`window: 1`, from 0 to 3). The TOTP secrets are encrypted with `secrets.keys`, the recovery codes stored as keyed hashes: each works once, even with two parallel logins.
 
 ## Factors
 

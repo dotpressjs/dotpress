@@ -56,7 +56,7 @@ A failing check returns a `500`, and the platform stops sending traffic to the i
 
 In production, a load balancer or a reverse proxy usually sits in front of the app, and terminates HTTPS:
 
-- **Client IP addresses**: configure the server to trust the proxy headers, or every client shares the address of the proxy, including in the login throttling. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
+- **Client IP addresses**: configure the server to trust the proxy headers, or every client shares the address of the proxy, including in the rate limits of the authentication. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
 - **Sub-path**: when the app is served under a prefix (`/api`), use `basePath` or `publicBasePath`. See [Base path](/routing/http-options#base-path).
 - **Request IDs**: to keep the ID set by the proxy, use `generateRequestId`. See [Request IDs](/routing/logging#request-ids).
 - **Timeouts**: the proxy closes slow requests (often after 60 seconds), and idle connections. Server-Sent Events send a heartbeat every 15 seconds to stay open.
@@ -80,10 +80,11 @@ With several instances behind a load balancer, keep every state in shared servic
 | State | In memory, per instance | Shared |
 | --- | --- | --- |
 | Sessions | — | the refresh tokens, in your database |
-| Login throttling | the default store | a [shared store](/auth/passwords#a-shared-store) (Redis, Postgres) |
+| Authentication rate limits | the default store | a [shared store](/auth/passwords#a-shared-store) (Redis, Postgres) |
 | Cache | `createMemoryStore()` | `createRedisStore()`: an invalidation must reach every instance |
 | Event queue | `createMemoryTransport()` | BullMQ, SQS, pg-boss… |
-| Revoked sessions | — | `isSessionRevoked`, on the database or Redis |
+| Revoked sessions | — | `isSessionRevoked()` or the `sessions` store of the data provider, on the database or Redis |
+| SAML assertions already used ([SSO](/auth/sso)) | the store of the rate limits | a shared store: the rate limits one, or `createSso({ replayStore })` |
 
 ## Containers
 

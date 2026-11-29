@@ -18,8 +18,10 @@ passwordReset: {
 | `POST /auth/password/reset` | `{ token, password, mode? }` | `200 { status: 'password_reset' }`, plus the tokens with `autoLogin` |
 
 - `/auth/password/forgot` sends a `password_reset` link to the address of an account, and answers the same, in a comparable time, for an unknown address. A new link invalidates the previous ones. `3` requests per hour per address and `10` per IP address (`rateLimits.emailRequests`).
-- `/auth/password/reset` checks the password policy first: `400 WEAK_PASSWORD` leaves the link usable. Then it consumes the link, sets the hash (`users.setPasswordHash()`), revokes every session of the user (`password_reset`), and sends `password_changed`.
-- An unknown, expired or used link answers `400 INVALID_TOKEN`.
+- `/auth/password/reset` checks the password policy first: `400 WEAK_PASSWORD` leaves the link usable. Then it consumes the link, sets the hash (`users.setPasswordHash()`), revokes every session of the user (`password_reset`, with `revokeSessions`, the default), and sends `password_changed`.
+- An unknown, expired or used link answers `400 INVALID_TOKEN`; `10` checks per 15 minutes per IP address (`rateLimits.tokenChecks`).
+- `/auth/password/forgot` answers `403 SSO_REQUIRED`, with `data.connectionId`, for an address of a domain that logs in with its IdP ([SSO enforcement](./sso#discovery-and-enforcement)).
+- A reset invalidates the pending reset and [magic links](./magic-link) of the account.
 - Events: `password.reset_requested` (existing accounts only), `password.reset` and `password.changed` (`via: 'reset'`).
 
 ## Change

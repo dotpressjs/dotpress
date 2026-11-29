@@ -6,7 +6,7 @@
 
 | Method | Required | Called |
 | --- | --- | --- |
-| `findUserIdentifiers(username)` | ✓ | At login: `{ userId, passwordHash, role? }`, or `undefined` for an unknown username. `passwordHash` is `null` for an account without password (SSO). |
+| `findUserIdentifiers(username)` | ✓ | At login: `{ userId, passwordHash, role?, status? }`, or `undefined` for an unknown username. `passwordHash` is `null` for an account without password (SSO). `status` (`active` by default, `unverified`, `suspended`, `disabled`) feeds the [account gate](./sessions#account-status) when `users.findAccount()` is not defined. |
 | `findUserById(userId)` | ✓ | On every authenticated request and every refresh: the user, which becomes `ctx.user` |
 | `storeRefreshToken(payload)` | ✓ | At login and at each refresh: `{ tokenHash, userId, accessTokenId, sessionId, expiresAt }`. The token itself is never given: only its SHA-256 hash. |
 | `findRefreshToken(tokenHash)` | ✓ | At each refresh and logout: `{ userId, accessTokenId, sessionId, expiresAt, isUsed, usedAt, revokedAt }`, or `undefined`. `isUsed` can be derived from `usedAt`. |

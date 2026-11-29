@@ -7,9 +7,10 @@ import { PackageManagerTabs } from '@rspress/core/theme'
 What it gives you:
 
 - **the routes**: login, token refresh, current user, cookie session restore, logout;
-- **`ctx.user` and `ctx.auth`**, typed, in every handler, and guards: `requireAuth`, `requireRole()`, `requireClient()`;
+- **the features you turn on**: sign-up, email verification and change, password reset and change, magic links, session management, multi-factor authentication, passkeys, social login and enterprise SSO, with their routes;
+- **`ctx.user` and `ctx.auth`**, typed, in every handler, and guards: `requireAuth`, `requireRole()`, `requireClient()`, `requireRecentAuth()`, `requireMfa()`;
 - **sessions for browsers** in `httpOnly` cookies, protected against cross-site request forgery;
-- **security by default**: refresh token rotation with reuse detection, login throttling, constant-time login failures, bcrypt hashing, RFC 9068 access tokens checked on every request.
+- **security by default**: refresh token rotation with reuse detection, login throttling, constant-time login failures, bcrypt hashing (argon2id as an option), RFC 9068 access tokens checked on every request.
 
 ## How it works
 
@@ -73,15 +74,17 @@ See [Data provider](./data-provider) to connect your database, and [Keys and rot
 
 | Route | Description |
 | --- | --- |
-| `POST /auth/login` | `{ username, password, clientId?, mode? }`: logs in. `mode: 'cookie'` sets the tokens as cookies. |
+| `POST /auth/login` | `{ username, password, clientId?, mode?, trustedDeviceToken? }`: logs in. `mode: 'cookie'` sets the tokens as cookies. |
 | `POST /auth/refresh` | Exchanges a refresh token for a new pair. |
 | `GET /auth/me` | The authenticated user. |
 | `POST /auth/restore` | Restores a cookie session: the user and the expiration of the session. |
 | `POST /auth/logout` | `{ refreshToken?, scope? }`: revokes the current session, or every session with `scope: 'all'`. |
 
-Each route answers with `userId`, `expiresIn` and `expiresAt` (the expiration of the access token), so that the client knows when to refresh. The tokens are in the body, or in cookies (see below).
+Each route answers with `userId`, `expiresIn` and `expiresAt` (the expiration of the access token), so that the client knows when to refresh. The tokens are in the body, or in cookies (see below). A login that needs a second factor answers `{ status: 'mfa_required', challengeToken, … }` instead: see [Multi-factor authentication](./mfa).
 
-`authPlugin(auth, { prefix: '/api/auth' })` changes the prefix; `{ routes: false }` keeps only the authentication of the requests, for an API that only verifies tokens.
+The features you turn on add their routes under the same prefix: see their pages.
+
+`authPlugin(auth, { prefix: '/api/auth' })` changes the prefix; `{ routes: false }` keeps only the authentication of the requests, for an API that only verifies tokens; `{ routes: { login: false } }` turns off one route, to replace it with a route of your app, and keeps the others. `{ jwks: true }` publishes the public keys: see [Keys and rotation](./keys#publish-the-public-keys).
 
 ## Browsers or other clients
 
@@ -119,12 +122,13 @@ const session = await auth.verifyAccessToken(accessToken)
 - [Cookie mode and CSRF](./cookies): sessions for browsers.
 - [Clients](./clients): several applications on one API.
 - [Passwords and brute force](./passwords).
-- [Keys and rotation](./keys).
+- [Events](./events): audit log, alerts, outbox.
+- [Keys and rotation](./keys): signing keys and `secrets` keys.
 - [Security checklist](./security): what to check before going to production.
 - [Auth reference](/reference/auth): every setting, route, error and contract.
 
 The [Auth example](/examples/auth) puts it all together: sign-up, both modes, rotation, logout of one or every device, password change, roles.
 
 :::tip Coming from v1
-`configurePlugin()` is replaced by `createAuth()` and `authPlugin(auth)`. Access tokens follow RFC 9068, `issuer` is required, logout revokes the current session only, login attempts are throttled, and tokens set as cookies are no longer returned in the body. See [Migrate from v1](/reference/migrate-from-v1).
+`createAuth()` and `authPlugin(auth)` replace `configurePlugin()`. Access tokens follow RFC 9068, `issuer` is required, logout revokes the current session only, login attempts are throttled, and tokens set as cookies are not returned in the body. See [Migrate from v1](/reference/migrate-from-v1).
 :::

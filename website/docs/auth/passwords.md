@@ -70,7 +70,7 @@ const result = await auth.passwords.check(password, { email })
 if (!result.valid) return badRequestError('WEAK_PASSWORD', { rule: result.rule })
 ```
 
-`rule` is `min_length`, `max_length` (also over the 72 bytes of bcrypt), `contains_identifier` or `compromised`. For `isCompromised`, the k-anonymity API of [Have I Been Pwned](https://haveibeenpwned.com/API/v3#PwnedPasswords) only receives the first 5 characters of the SHA-1 of the password.
+`rule` is `min_length`, `max_length` (also over the 72 bytes of bcrypt), `contains_identifier` or `compromised`; a [password change](./password-reset#change) also answers `same_as_current`. The routes of sign-up, password reset and password change apply the policy themselves, with `400 WEAK_PASSWORD` and `data.rule`. For `isCompromised`, the k-anonymity API of [Have I Been Pwned](https://haveibeenpwned.com/API/v3#PwnedPasswords) only receives the first 5 characters of the SHA-1 of the password.
 
 ### Upgrading the hashes
 
@@ -144,7 +144,18 @@ The IP address comes from the HTTP server. Behind a load balancer or a reverse p
 
 ### Other routes
 
-The same store counts the other routes, with their own groups: `signUp.ip` (5 sign-ups per hour), `emailRequests.email` and `emailRequests.ip` (3 and 10 emails per hour: verification resend, forgotten password, email change), `tokenChecks.ip` (10 link checks per 15 minutes), and `stepUp.user` (10 wrong current passwords per 15 minutes, counting failures only). They answer `429 TOO_MANY_REQUESTS` with `Retry-After`.
+The same store counts the other routes, with their own groups. They answer `429 TOO_MANY_REQUESTS` with `Retry-After`.
+
+| Group | Default | Counts |
+| --- | --- | --- |
+| `signUp.ip` | 5 per hour | sign-ups |
+| `emailRequests.email`, `emailRequests.ip` | 3 and 10 per hour | the requests that send a link: verification resend, forgotten password, email change, magic link |
+| `tokenChecks.ip` | 10 per 15 minutes | the checks of a link or a code: email verification, password reset, email change confirmation, magic link, handoff code, MFA challenge, passkey login |
+| `stepUp.user` | 10 failures per 15 minutes | wrong current passwords and codes: password change, email change, [step-up](./step-up) |
+| `mfa.sendCode` | 5 per 15 minutes per user | codes sent by email or SMS: [MFA](./mfa), step-up, enrollment |
+| `passkeys.ip` | 30 per 15 minutes | [passkey](./passkeys) login challenges |
+| `oauth.ip` | 30 per 15 minutes | [social login](./oauth) flows started |
+| `sso.ip` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries |
 
 ### A shared store
 

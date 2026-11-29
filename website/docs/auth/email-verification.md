@@ -28,7 +28,7 @@ The status comes from `users.findAccount()`, or from the `status` returned by `f
 
 ## Email change
 
-`emailChange` lets a user change their address, confirmed by a link sent to the new one. It needs the `users` (`findAccount`, `findByEmail`, `setEmail`) and `tokens` stores.
+`emailChange` lets a user change their address, confirmed by a link sent to the new one. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `setEmail`) and `tokens` stores.
 
 ```ts
 emailChange: { ttl: '1h', notifyOldAddress: true, revokeSessions: true },

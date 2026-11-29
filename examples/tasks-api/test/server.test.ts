@@ -1,4 +1,5 @@
 import { fastifyAdapter } from '@dotpress/adapter-fastify'
+import { createBcryptHasher } from '@dotpress/auth'
 import { createMemoryStore } from '@dotpress/cache'
 import { createFakeEventBus } from '@dotpress/events'
 import { createMemoryLogger } from '@dotpress/testing'
@@ -15,7 +16,7 @@ let close: () => Promise<void>
 
 beforeAll(async () => {
   const db = openDatabase(':memory:')
-  await seedDemo(db, 4)
+  await seedDemo(db, createBcryptHasher({ rounds: 4 }))
   const adapter = fastifyAdapter()
   const app = await createTasksApp({
     adapter,

@@ -1,4 +1,8 @@
-import { authPlugin, type KeyPairOptions } from '@dotpress/auth'
+import {
+  authPlugin,
+  type KeyPairOptions,
+  type PasswordHasher,
+} from '@dotpress/auth'
 import { createCache, type CacheStore } from '@dotpress/cache'
 import { cachePlugin } from '@dotpress/cache/plugin'
 import { createApp, type HttpAdapter, type Logger } from '@dotpress/core'
@@ -20,8 +24,8 @@ export interface TasksAppOptions<TAdapter extends HttpAdapter> {
   cacheStore: CacheStore
   /** The event bus of `services/bus.ts`, or a fake bus in tests. */
   events: EventBus
-  /** bcrypt cost: lower in the tests. Defaults to 12. */
-  passwordHashRounds?: number
+  /** Password hasher: a lower bcrypt cost in the tests. Defaults to bcrypt, cost 12. */
+  passwordHasher?: PasswordHasher
   logger?: Logger
 }
 
@@ -39,7 +43,7 @@ export const createTasksApp = <TAdapter extends HttpAdapter>(
     users: repositories.users,
     keys: options.keys,
     issuer: options.publicUrl,
-    passwordHashRounds: options.passwordHashRounds,
+    passwordHasher: options.passwordHasher,
   })
   const cache = createCache({
     store: options.cacheStore,

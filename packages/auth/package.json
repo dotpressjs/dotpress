@@ -23,6 +23,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./argon2": {
+      "types": "./dist/argon2.d.ts",
+      "default": "./dist/argon2.js"
     }
   },
   "engines": {

@@ -89,8 +89,8 @@ export const createStore = () => {
         }
       )
     },
-    // Optional: upgrades the hashes at login after a change of
-    // passwordHashRounds.
+    // Optional: upgrades the hashes at login, after a change of the
+    // password hasher or of its cost.
     updatePasswordHash: async (userId, passwordHash) => {
       const user = users.get(userId)
       if (user) user.passwordHash = passwordHash

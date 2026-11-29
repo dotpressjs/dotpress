@@ -1,4 +1,4 @@
-import { generatePasswordHash } from '@dotpress/auth'
+import { createBcryptHasher, hashPassword } from '@dotpress/auth'
 import { createMemoryLogger, memoryAdapter } from '@dotpress/testing'
 import { createNotesApp } from '../src/app.ts'
 import { generateKeys } from '../src/keys.ts'
@@ -8,7 +8,7 @@ import { createStore, type Role } from '../src/store.ts'
 const keys = generateKeys()
 
 /** Low bcrypt cost: fast tests. Production keeps the default, 12. */
-const HASH_ROUNDS = 4
+const passwordHasher = createBcryptHasher({ rounds: 4 })
 
 export const PASSWORD = 'correct horse battery staple'
 
@@ -37,7 +37,7 @@ export const startApp = async () => {
     keys,
     store,
     issuer: 'https://api.example.com',
-    passwordHashRounds: HASH_ROUNDS,
+    passwordHasher,
     logger: createMemoryLogger(),
   })
 
@@ -60,9 +60,7 @@ export const startApp = async () => {
     store.users.create({
       username,
       role,
-      passwordHash: await generatePasswordHash(PASSWORD, {
-        rounds: HASH_ROUNDS,
-      }),
+      passwordHash: await hashPassword(PASSWORD, { hasher: passwordHasher }),
     })
 
   const login = (username: string, options: Record<string, unknown> = {}) =>

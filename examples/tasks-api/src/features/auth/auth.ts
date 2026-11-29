@@ -1,4 +1,8 @@
-import { createAuth, type KeyPairOptions } from '@dotpress/auth'
+import {
+  createAuth,
+  type KeyPairOptions,
+  type PasswordHasher,
+} from '@dotpress/auth'
 import type { Database } from '../../db/database.ts'
 import type { User, UserRepository } from '../users/repository.ts'
 import { createDataProvider } from './data-provider.ts'
@@ -20,8 +24,8 @@ export interface AuthOptions {
   keys: KeyPairOptions
   /** `iss` claim: the public URL of the API. */
   issuer: string
-  /** bcrypt cost. Defaults to 12 (about 200 ms per login). */
-  passwordHashRounds?: number | undefined
+  /** Password hasher. Defaults to bcrypt, cost 12 (about 200 ms per login). */
+  passwordHasher?: PasswordHasher | undefined
 }
 
 /** The authentication service: tokens in the body, refresh token rotation. */
@@ -30,11 +34,13 @@ export const createAuthService = ({
   users,
   keys,
   issuer,
-  passwordHashRounds,
+  passwordHasher,
 }: AuthOptions) =>
   createAuth({
     keys,
     issuer,
     dataProvider: createDataProvider(db, users),
-    ...(passwordHashRounds !== undefined && { passwordHashRounds }),
+    ...(passwordHasher !== undefined && {
+      password: { hasher: passwordHasher },
+    }),
   })

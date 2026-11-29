@@ -5,6 +5,9 @@ import type {
   PluginCors,
   RateLimitStore,
 } from '@dotpress/core'
+import type { PasswordHasher } from './password/hasher.js'
+import type { PasswordPolicyOptions } from './password/policy.js'
+import type { ResolvedPasswordOptions } from './password/service.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -296,9 +299,9 @@ export interface DataProvider {
   isSessionRevoked?(sessionId: string): Promise<boolean>
   /**
    * Optional. Stores a new hash of the password of a user, computed at
-   * login when the stored hash has another cost than `passwordHashRounds`
-   * (for example after raising it). Errors are logged, and do not fail
-   * the login.
+   * login when the stored hash comes from a legacy hasher, or from the
+   * active one with other parameters (for example a raised bcrypt cost).
+   * Errors are logged, and do not fail the login.
    */
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
 }
@@ -394,13 +397,8 @@ export interface AuthOptions {
   beforeLogin?: (
     event: BeforeLoginEvent
   ) => Promise<HttpError | void> | HttpError | void
-  /**
-   * bcrypt cost of `hashPassword()`, and of the dummy hash compared when
-   * the user is unknown or has no password, so that every login takes the
-   * same time. Hashes with another cost are upgraded at login when
-   * `DataProvider.updatePasswordHash()` is defined. Defaults to 12.
-   */
-  passwordHashRounds?: number
+  /** Password hashing and policy. */
+  password?: PasswordOptions
   /**
    * Writes the `username` claim in the access tokens. Defaults to `false`:
    * a username is often an email address, readable by anyone holding the
@@ -446,6 +444,7 @@ export interface AuthInitOptions {
 export interface ResolvedAuthOptions extends Required<
   Omit<
     AuthOptions,
+    | 'password'
     | 'cookies'
     | 'clients'
     | 'session'
@@ -472,6 +471,27 @@ export interface ResolvedAuthOptions extends Required<
   loginThrottle: ResolvedLoginThrottleOptions | undefined
   beforeLogin: AuthOptions['beforeLogin']
   onRefreshTokenReuse: AuthOptions['onRefreshTokenReuse']
+  password: ResolvedPasswordOptions
+}
+
+export interface PasswordOptions {
+  /**
+   * Hasher of new passwords, and of the dummy hash compared when the user
+   * is unknown or has no password, so that every login takes the same
+   * time. Defaults to `createBcryptHasher()` (cost 12); prefer
+   * `createArgon2idHasher()` of `@dotpress/auth/argon2` on Node.js 24.7 or
+   * later.
+   */
+  hasher?: PasswordHasher
+  /**
+   * Hashers accepted to verify existing hashes only, for example
+   * `createBcryptHasher()` after moving to argon2id. A successful login
+   * hashes the password again with `hasher` when
+   * `DataProvider.updatePasswordHash()` is defined.
+   */
+  legacyHashers?: readonly PasswordHasher[]
+  /** Rules of `auth.passwords.check()`. */
+  policy?: PasswordPolicyOptions
 }
 
 export interface TokenPair {

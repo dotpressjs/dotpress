@@ -5,8 +5,19 @@ import {
 } from '@dotpress/core'
 import { createTestApp } from '@dotpress/testing'
 import { describe, expect, it, vi } from 'vitest'
-import { authPlugin, createAuth, type AuthOptions } from '../src/index.js'
-import { createStore, keys, postJson, TEST_HASH_ROUNDS } from './support.js'
+import {
+  authPlugin,
+  createAuth,
+  createBcryptHasher,
+  type AuthOptions,
+} from '../src/index.js'
+import {
+  createStore,
+  keys,
+  postJson,
+  TEST_HASH_ROUNDS,
+  TEST_PASSWORD,
+} from './support.js'
 
 /** Apps sharing one auth service (and its throttle store), per IP address. */
 const setup = async (settings: Partial<AuthOptions> = {}) => {
@@ -15,7 +26,7 @@ const setup = async (settings: Partial<AuthOptions> = {}) => {
     keys,
     dataProvider: store.provider,
     issuer: 'https://api.example.com',
-    passwordHashRounds: TEST_HASH_ROUNDS,
+    password: TEST_PASSWORD,
     ...settings,
   })
   const from = async (ip: string) =>
@@ -180,8 +191,9 @@ describe('beforeLogin', () => {
     const beforeLogin = vi.fn(({ ipAddress }: { ipAddress: string }) =>
       ipAddress === '198.51.100.1' ? forbiddenError('LOGIN_BLOCKED') : undefined
     )
-    const { auth, from } = await setup({ beforeLogin })
-    const verifyPassword = vi.spyOn(auth, 'verifyPassword')
+    const hasher = createBcryptHasher({ rounds: TEST_HASH_ROUNDS })
+    const verifyPassword = vi.spyOn(hasher, 'verify')
+    const { from } = await setup({ beforeLogin, password: { hasher } })
 
     const blocked = await attempt(await from('198.51.100.1'), 'ada', 'secret')
     expect(blocked.status).toBe(403)

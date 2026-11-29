@@ -43,6 +43,10 @@
     "./passkeys": {
       "types": "./dist/passkeys.d.ts",
       "default": "./dist/passkeys.js"
+    },
+    "./oauth": {
+      "types": "./dist/oauth.d.ts",
+      "default": "./dist/oauth.js"
     }
   },
   "engines": {
@@ -59,6 +63,7 @@
     "@dotpress/core": "workspace:^",
     "@dotpress/mailer": "workspace:^",
     "@simplewebauthn/server": "^14.1.0",
+    "oauth4webapi": "^3.8.9",
     "vitest": "^5.0.0",
     "zod": "^4.6.0"
   },
@@ -73,6 +78,7 @@
     "@simplewebauthn/server": "^14.1.0",
     "@types/jsonwebtoken": "^9.0.10",
     "jsonwebtoken": "^9.0.3",
+    "oauth4webapi": "^3.8.9",
     "zod": "^4.6.7"
   },
   "keywords": [
@@ -88,6 +94,9 @@
       "optional": true
     },
     "@simplewebauthn/server": {
+      "optional": true
+    },
+    "oauth4webapi": {
       "optional": true
     },
     "vitest": {

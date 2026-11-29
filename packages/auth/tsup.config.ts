@@ -8,6 +8,7 @@ export default defineConfig({
     conformance: 'src/conformance/index.ts',
     messages: 'src/messages/index.ts',
     passkeys: 'src/passkeys/index.ts',
+    oauth: 'src/oauth/index.ts',
   },
   format: ['esm'],
   target: 'es2022',

@@ -1,0 +1,391 @@
+import type { HandoffService } from '../accounts/handoff.js'
+import { completeLogin, type LoginResult } from '../accounts/login.js'
+import {
+  allowedRedirect,
+  normalizeEmail,
+  NO_REQUEST,
+  type AccountsKit,
+} from '../accounts/shared.js'
+import { AuthError } from '../core/errors.js'
+import type { RecordEvent } from '../core/events.js'
+import { keepsLoginMethod } from '../core/login-methods.js'
+import type { SecretBox } from '../core/secrets.js'
+import type { DataProvider, RequestMeta } from '../types.js'
+import type {
+  OAuthFeature,
+  OAuthFlowSecrets,
+  OAuthProfile,
+  StoredIdentity,
+} from './types.js'
+
+/** Lifetime of a flow, between its start and its callback. */
+export const OAUTH_STATE_TTL = 10 * 60
+
+/** Where a flow ends: tokens in cookies, or a handoff code for the client. */
+export type OAuthMode = 'cookie' | 'body'
+
+/** A provider account linked to a user, as the API shows it. */
+export interface IdentityInfo {
+  id: string
+  provider: string
+  email: string | null
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+/** The end of a callback. */
+export type OAuthCallbackResult =
+  | { intent: 'login'; mode: 'cookie'; redirectTo: string; result: LoginResult }
+  | { intent: 'login'; mode: 'body'; redirectTo: string; code: string }
+  | { intent: 'link'; redirectTo: string; identityId: string }
+
+export interface OAuthService {
+  /**
+   * Starts a flow: the authorization URL of the provider, and the sealed
+   * `state` to keep in a cookie until the callback. `redirectTo` must be
+   * accepted by `redirects.allowed` (else the first allowed URL).
+   */
+  start(input: {
+    provider: string
+    mode: OAuthMode
+    redirectTo?: string
+    /** PKCE `codeChallenge` of the handoff code (`mode: 'body'`). */
+    codeChallenge?: string
+    /** Links the provider account to this user, instead of a login. */
+    linkUserId?: string
+  }): Promise<{ url: URL; state: string }>
+  /**
+   * Ends a flow with the callback parameters and the sealed `state`.
+   * Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or an
+   * `OAuthCallbackError` carrying the `redirectTo` of the flow.
+   */
+  callback(input: {
+    provider: string
+    parameters: URLSearchParams
+    state: string | undefined
+    meta?: RequestMeta
+    /** Skips the second factor while valid (`mfa.trustedDevices`). */
+    trustedDeviceToken?: string
+  }): Promise<OAuthCallbackResult>
+  readonly identities: {
+    /** Provider accounts of a user, oldest first. */
+    list(userId: string): Promise<IdentityInfo[]>
+    /**
+     * Unlinks a provider account. Throws `IDENTITY_NOT_FOUND`, or
+     * `LAST_LOGIN_METHOD` for the last way to log in of the account.
+     */
+    unlink(input: {
+      userId: string
+      identityId: string
+      meta?: RequestMeta
+    }): Promise<void>
+  }
+}
+
+/** An error of a callback, after its state was read. */
+export class OAuthCallbackError extends Error {
+  constructor(
+    readonly error: AuthError,
+    readonly redirectTo: string
+  ) {
+    super(error.message)
+    this.name = 'OAuthCallbackError'
+  }
+}
+
+export interface OAuthKit {
+  readonly accounts: AccountsKit
+  readonly feature: OAuthFeature
+  readonly secrets: SecretBox
+  readonly handoff: HandoffService | undefined
+}
+
+/** What the state cookie keeps. */
+interface FlowState {
+  provider: string
+  mode: OAuthMode
+  redirectTo: string
+  codeChallenge: string | undefined
+  linkUserId: string | undefined
+  secrets: OAuthFlowSecrets
+  /** Seconds since the epoch. */
+  expiresAt: number
+}
+
+const infoOf = (identity: StoredIdentity): IdentityInfo => ({
+  id: identity.id,
+  provider: identity.provider,
+  email: identity.email,
+  createdAt: identity.createdAt,
+  lastUsedAt: identity.lastUsedAt,
+})
+
+const isFlowState = (value: unknown): value is FlowState => {
+  if (typeof value !== 'object' || value === null) return false
+  const state = value as Record<string, unknown>
+  const secrets = state.secrets as Record<string, unknown> | undefined
+  return (
+    typeof state.provider === 'string' &&
+    (state.mode === 'cookie' || state.mode === 'body') &&
+    typeof state.redirectTo === 'string' &&
+    typeof state.expiresAt === 'number' &&
+    typeof secrets === 'object' &&
+    secrets !== null &&
+    typeof secrets.state === 'string' &&
+    typeof secrets.nonce === 'string' &&
+    typeof secrets.codeVerifier === 'string'
+  )
+}
+
+export const createOAuthService = (kit: OAuthKit): OAuthService => {
+  const { accounts, feature, secrets, handoff } = kit
+  const { settings, run } = accounts
+  const options = feature.options
+  const providerIds = new Set(feature.providers.map((item) => item.id))
+
+  const redirectUri = (provider: string) =>
+    `${options.redirectBaseUrl}/oauth/${provider}/callback`
+
+  const assertProvider = (provider: string) => {
+    if (!providerIds.has(provider)) {
+      throw new TypeError(`auth.oauth: unknown provider "${provider}".`)
+    }
+  }
+
+  const readState = async (sealed: string | undefined, provider: string) => {
+    const opened = sealed === undefined ? undefined : await secrets.open(sealed)
+    let state: unknown
+    try {
+      state = opened === undefined ? undefined : JSON.parse(opened)
+    } catch {
+      state = undefined
+    }
+    if (
+      !isFlowState(state) ||
+      state.provider !== provider ||
+      state.expiresAt <= Date.now() / 1000
+    ) {
+      throw new AuthError('OAUTH_STATE_INVALID')
+    }
+    return state
+  }
+
+  const sealTokens = async (profile: OAuthProfile) =>
+    options.storeTokens
+      ? await secrets.seal(JSON.stringify(profile.tokens))
+      : undefined
+
+  /** Links a provider account to a user. */
+  const link = async (
+    provider: DataProvider,
+    record: RecordEvent,
+    input: { userId: string; provider: string; profile: OAuthProfile }
+  ) => {
+    const created = await provider.identities!.create({
+      userId: input.userId,
+      provider: input.provider,
+      subject: input.profile.subject,
+      email: input.profile.email ?? null,
+      tokens: (await sealTokens(input.profile)) ?? null,
+    })
+    if (created === 'taken') throw new AuthError('IDENTITY_ALREADY_LINKED')
+    await record({
+      type: 'identity.linked',
+      userId: input.userId,
+      identityId: created.id,
+      provider: input.provider,
+    })
+    return created.id
+  }
+
+  /** The user of a login: linked, linked by email, or signed up. */
+  const userOf = async (
+    providerId: string,
+    profile: OAuthProfile,
+    meta: RequestMeta
+  ) => {
+    const tokens = await sealTokens(profile)
+    return run({ meta }, async (provider, record) => {
+      const identity = await provider.identities!.find({
+        provider: providerId,
+        subject: profile.subject,
+      })
+      if (identity) {
+        await provider.identities!.update(identity.id, {
+          lastUsedAt: new Date(),
+          email: profile.email ?? null,
+          ...(tokens !== undefined && { tokens }),
+        })
+        return identity.userId
+      }
+      if (!profile.email || !profile.emailVerified) {
+        throw new AuthError('OAUTH_EMAIL_NOT_VERIFIED')
+      }
+      const account = await provider.users!.findByEmail!(profile.email)
+      if (account) {
+        if (options.linking !== 'verified_email') {
+          throw new AuthError('ACCOUNT_LINK_REQUIRED')
+        }
+        await link(provider, record, {
+          userId: account.userId,
+          provider: providerId,
+          profile,
+        })
+        return account.userId
+      }
+      if (!options.signUp || settings.signUp?.mode === 'closed') {
+        throw new AuthError('SIGN_UP_DISABLED')
+      }
+      const created = await provider.users!.create!(
+        {
+          email: profile.email,
+          passwordHash: null,
+          emailVerified: true,
+          method: 'oauth',
+          extra: {},
+        },
+        meta
+      )
+      await record({
+        type: 'user.signed_up',
+        userId: created.userId,
+        method: 'oauth',
+        provider: providerId,
+      })
+      await link(provider, record, {
+        userId: created.userId,
+        provider: providerId,
+        profile,
+      })
+      return created.userId
+    })
+  }
+
+  return {
+    async start(input) {
+      assertProvider(input.provider)
+      if (input.mode === 'body' && !handoff) {
+        throw new TypeError(
+          'auth.oauth.start(): mode "body" requires handoff (the handoff code of the callback).'
+        )
+      }
+      const redirectTo =
+        allowedRedirect(settings.redirects, input.redirectTo) ??
+        settings.redirects[0]!.href
+      const flow = feature.createSecrets()
+      const state: FlowState = {
+        provider: input.provider,
+        mode: input.mode,
+        redirectTo,
+        codeChallenge: input.codeChallenge,
+        linkUserId: input.linkUserId,
+        secrets: flow,
+        expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL,
+      }
+      const url = await feature.authorizationUrl({
+        provider: input.provider,
+        redirectUri: redirectUri(input.provider),
+        secrets: flow,
+      })
+      return { url, state: await secrets.seal(JSON.stringify(state)) }
+    },
+
+    async callback(input) {
+      assertProvider(input.provider)
+      const state = await readState(input.state, input.provider)
+      const meta = input.meta ?? NO_REQUEST
+      try {
+        const profile = await feature.callback({
+          provider: input.provider,
+          redirectUri: redirectUri(input.provider),
+          parameters: input.parameters,
+          secrets: state.secrets,
+        })
+
+        if (state.linkUserId !== undefined) {
+          const userId = state.linkUserId
+          const identityId = await run({ meta }, async (provider, record) => {
+            const existing = await provider.identities!.find({
+              provider: input.provider,
+              subject: profile.subject,
+            })
+            if (existing && existing.userId !== userId) {
+              throw new AuthError('IDENTITY_ALREADY_LINKED')
+            }
+            if (existing) return existing.id
+            return link(provider, record, {
+              userId,
+              provider: input.provider,
+              profile,
+            })
+          })
+          return { intent: 'link', redirectTo: state.redirectTo, identityId }
+        }
+
+        const userId = await userOf(input.provider, profile, meta)
+        const factor = {
+          userId,
+          clientId: meta.clientId,
+          method: 'oauth' as const,
+          amr: ['fed' as const],
+        }
+        const identifier = normalizeEmail(profile.email ?? userId)
+        if (state.mode === 'body') {
+          const issued = await handoff!.issue({
+            ...factor,
+            identifier,
+            codeChallenge: state.codeChallenge,
+          })
+          return {
+            intent: 'login',
+            mode: 'body',
+            redirectTo: state.redirectTo,
+            code: issued.code,
+          }
+        }
+        const result = await completeLogin(accounts, factor, {
+          identifier,
+          meta,
+          trustedDeviceToken: input.trustedDeviceToken,
+        })
+        return {
+          intent: 'login',
+          mode: 'cookie',
+          redirectTo: state.redirectTo,
+          result,
+        }
+      } catch (error) {
+        if (error instanceof AuthError) {
+          throw new OAuthCallbackError(error, state.redirectTo)
+        }
+        throw error
+      }
+    },
+
+    identities: {
+      list: async (userId) =>
+        (await settings.dataProvider.identities!.listByUser(userId)).map(
+          infoOf
+        ),
+
+      async unlink({ userId, identityId, meta }) {
+        await run({ meta }, async (provider, record) => {
+          const identity = (await provider.identities!.listByUser(userId)).find(
+            (item) => item.id === identityId
+          )
+          if (!identity) throw new AuthError('IDENTITY_NOT_FOUND')
+          if (!(await keepsLoginMethod(provider, userId, { identityId }))) {
+            throw new AuthError('LAST_LOGIN_METHOD')
+          }
+          await provider.identities!.delete(identityId)
+          await record({
+            type: 'identity.unlinked',
+            userId,
+            identityId,
+            provider: identity.provider,
+          })
+        })
+      },
+    },
+  }
+}

@@ -158,8 +158,7 @@ Access tokens follow RFC 9068: `typ: at+jwt`, RS256, and the `iss`, `aud`, `sub`
 ```ts
 interface DataProvider {
   storeRefreshToken(payload: {
-    token: string
-    tokenHash: string // SHA-256 of the token: store this one only
+    tokenHash: string // SHA-256 of the token: the token itself is never given
     userId: string
     accessTokenId: string // the access token issued with it
     sessionId: string // the session
@@ -169,7 +168,7 @@ interface DataProvider {
     | {
         userId: string
         accessTokenId: string
-        sessionId?: string | null
+        sessionId?: string | null // missing for tokens stored by Dotpress 1
         expiresAt: Date
         isUsed: boolean
         usedAt?: Date | null
@@ -186,7 +185,13 @@ interface DataProvider {
   >
   isSessionRevoked?(sessionId: string): Promise<boolean> // optional: immediate revocation
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void> // optional: hash upgrade
+  transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T> // optional: atomic steps
+  recordEvent?(event: AuthEvent): Promise<void> // optional: audit log, outbox
 }
 ```
 
 `isUsed` can be derived from `usedAt`. Refresh tokens are 128 random bytes; only their hash is stored. See [Data provider](/auth/data-provider).
+
+`sessionId` is always given to `storeRefreshToken()`. It can be missing from a token returned by `findRefreshToken()` only for tokens stored by Dotpress 1, before sessions: such a token is accepted, and its rotation starts a session. A logout or a reuse with it revokes every session of the user, since its own session cannot be singled out.
+
+`transaction(fn)` runs `fn` in a database transaction, with a data provider bound to it: Dotpress runs the steps that write several records (login, refresh token rotation, logout, revocations) through it, and makes every call of the step, `recordEvent()` included, on the provider it receives. `recordEvent(event)` stores an [event](/auth/events) in that transaction; an error fails the step.

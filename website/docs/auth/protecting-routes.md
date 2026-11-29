@@ -37,6 +37,22 @@ admin.defineRoute({
 | `requireAuth` | `401` | — |
 | `requireRole(...roles)` | `401` | `403` without one of the roles |
 | `requireClient(...clientIds)` | `401` | `403` when the token was issued for another client, see [Clients](./clients) |
+| `requireRecentAuth({ maxAge })` | `401` | `403 REAUTHENTICATION_REQUIRED` when the session authenticated more than `maxAge` ago, with `data: { maxAgeSeconds, methods }` |
+| `requireMfa({ maxAge? })` | `401` | `403 MFA_REQUIRED` when the session did not satisfy MFA (`mfa` in `amr`, or `mfaVerifiedAt` of its record), within `maxAge` when given |
+| `requireAuthMethod(...methods)` | `401` | `403` when the session started with another method (`password`, `token`, `impersonation`…) |
+| `forbidImpersonation` | `401` | `403 IMPERSONATION_FORBIDDEN` for an [impersonation](./sessions#impersonation) session |
+
+```ts
+// Sensitive actions: a recent login, and never on behalf of the user.
+defineRoute({
+  method: 'delete',
+  path: '/account',
+  middlewares: [requireAuth, requireRecentAuth({ maxAge: '10m' }), forbidImpersonation],
+  handler: async ({ user }) => deleteAccount(user.id),
+})
+```
+
+The last authentication of a session is its login (`auth_time`), or a later one recorded with `auth.sessions.markReauthenticated(sessionId, { amr })`, which needs the [sessions store](./sessions#the-sessions-store).
 
 A `401` carries a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invalid_token"` when the request sent an expired, revoked or invalid token: the client knows it must refresh. Every `401` of the app gets this header, unless it already has one.
 

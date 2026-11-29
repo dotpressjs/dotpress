@@ -76,7 +76,7 @@ describe('createMemoryDataProvider()', () => {
       })
     ).rejects.toThrow('fails')
 
-    expect(dataProvider.users.get('u1')?.passwordHash).toBe('old')
+    expect(dataProvider.tables.users.get('u1')?.passwordHash).toBe('old')
     expect(dataProvider.events).toEqual([])
   })
 

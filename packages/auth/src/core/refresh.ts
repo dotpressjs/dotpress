@@ -1,24 +1,25 @@
 import { compactVerify } from 'jose'
 import type {
-  DataProvider,
   AuthUser,
+  DataProvider,
   IssuedTokens,
   LogoutScope,
   RefreshTokenData,
   ResolvedAuthOptions,
   RevokedSession,
+  SessionRevocationReason,
   TokenPair,
 } from '../types.js'
 import { AuthError } from './errors.js'
-import type {
-  RecordEvent,
-  RunStep,
-  SessionRevocationReason,
-  StepContext,
-} from './events.js'
+import type { RecordEvent, RunStep, StepContext } from './events.js'
 import { ALGORITHM, verifyWithKeys, type ImportedKeys } from './keys.js'
 import { sha256 } from './secrets.js'
-import { nowInSeconds, type SessionPolicy } from './sessions.js'
+import type { SessionService } from './session-service.js'
+import {
+  nowInSeconds,
+  sessionClaimsOf,
+  type SessionPolicy,
+} from './sessions.js'
 import { ACCESS_TOKEN_TYPE, type TokenService } from './tokens.js'
 
 export interface RefreshService {
@@ -33,32 +34,33 @@ export interface RefreshService {
   ): Promise<RevokedSession | undefined>
 }
 
-/**
- * Revokes a session, or every session of its user without `sessionId`
- * (tokens stored before sessions, V1), and records it.
- */
-export const revokeSessionOf = async (
-  provider: DataProvider,
-  record: RecordEvent,
-  { userId, sessionId }: { userId: string; sessionId: string | undefined },
-  reason: SessionRevocationReason
-) => {
-  if (sessionId) {
-    await provider.revokeSessionTokens(sessionId)
-    await record({ type: 'session.revoked', userId, sessionId, reason })
-  } else {
-    await provider.revokeUserTokens(userId)
-    await record({ type: 'session.revoked_all', userId, reason })
-  }
-}
-
 export const createRefreshService = (
   settings: ResolvedAuthOptions,
   getKeys: () => Promise<ImportedKeys>,
   sessions: SessionPolicy,
   tokens: TokenService,
+  service: SessionService,
   run: RunStep
 ): RefreshService => {
+  /**
+   * Revokes the session of a stored token, or every session of its user
+   * for tokens stored before sessions (V1).
+   */
+  const revokeOf = (
+    provider: DataProvider,
+    record: RecordEvent,
+    stored: RefreshTokenData,
+    reason: SessionRevocationReason
+  ) =>
+    stored.sessionId
+      ? service.revoke(
+          provider,
+          record,
+          { sessionId: stored.sessionId, userId: stored.userId },
+          reason
+        )
+      : service.revokeAll(provider, record, stored.userId, reason)
+
   /**
    * Handles a used refresh token presented again. Within the reuse
    * interval (counted from its first use), it is a concurrent refresh or a
@@ -81,6 +83,7 @@ export const createRefreshService = (
     const sessionId = stored.sessionId ?? undefined
     await run(context, async (provider, record) => {
       if (sessionId) {
+        await provider.sessions?.revoke(sessionId, 'token_reuse', new Date())
         await provider.revokeSessionTokens(sessionId)
       } else {
         // Tokens stored before sessions (V1): revoke every session of the user.
@@ -172,8 +175,12 @@ export const createRefreshService = (
       ) {
         throw new AuthError('EXPIRED_REFRESH_TOKEN')
       }
-      const authTime = claimedAuthTime ?? nowInSeconds()
-      const end = sessions.end(authTime, clientId)
+      const session = sessionClaimsOf(claims, {
+        sub: userId,
+        auth_time: claimedAuthTime ?? nowInSeconds(),
+        client_id: clientId,
+      })
+      const end = sessions.end(session)
 
       // Inactivity timeout (refresh token expiry) and absolute timeout.
       if (
@@ -187,25 +194,14 @@ export const createRefreshService = (
       const user = await settings.dataProvider.findUserById(userId)
       if (!user) {
         await run(context, (provider, record) =>
-          revokeSessionOf(
-            provider,
-            record,
-            { userId, sessionId: stored.sessionId || undefined },
-            'user_not_found'
-          )
+          revokeOf(provider, record, stored, 'account_disabled')
         )
         throw new AuthError('INVALID_REFRESH_TOKEN')
       }
 
       const issued = await run(context, async (provider) => {
         const pair = await tokens.issue(
-          {
-            sub: userId,
-            username:
-              typeof claims.username === 'string' ? claims.username : undefined,
-            auth_time: authTime,
-            client_id: clientId,
-          },
+          session,
           // Tokens stored before sessions (V1) start one, derived from the
           // token so that concurrent rotations land in the same session.
           stored.sessionId || stored.accessTokenId,
@@ -244,15 +240,9 @@ export const createRefreshService = (
       }
 
       await run(context, (provider, record) =>
-        revokeSessionOf(
-          provider,
-          record,
-          {
-            userId: stored.userId,
-            sessionId: scope === 'all' ? undefined : sessionId,
-          },
-          'logout'
-        )
+        scope === 'all'
+          ? service.revokeAll(provider, record, stored.userId, 'logout_all')
+          : revokeOf(provider, record, stored, 'logout')
       )
       return { userId: stored.userId, sessionId }
     },

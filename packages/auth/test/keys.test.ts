@@ -88,7 +88,7 @@ describe('key identifiers', () => {
     const auth = authWith(oldKeys)
     const kid = await thumbprintOf(oldKeys.publicKey)
     const sign = (privateKey: string, keyid: string) =>
-      jwt.sign({ username: 'ada', sid: 's1' }, privateKey, {
+      jwt.sign({ sid: 's1', auth_time: (Date.now() / 1000) | 0 }, privateKey, {
         algorithm: 'RS256',
         subject: 'u1',
         issuer: 'https://api.example.com',

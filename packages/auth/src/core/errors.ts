@@ -1,4 +1,5 @@
 import { HttpError } from '@dotpress/core'
+import type { AuthMethod } from '../types.js'
 
 export type AuthErrorCode =
   | 'INVALID_ACCESS_TOKEN'
@@ -48,10 +49,29 @@ export type AuthRouteErrorCode =
   | 'NO_ACCESS_TOKEN'
   /** A cookie request from an untrusted origin. */
   | 'CROSS_ORIGIN_REQUEST'
+  /** Valid password, suspended account (account gate). */
+  | 'ACCOUNT_SUSPENDED'
+  /** Valid password, disabled account (account gate). */
+  | 'ACCOUNT_DISABLED'
+  /** A route forbidden to impersonation sessions (`forbidImpersonation`). */
+  | 'IMPERSONATION_FORBIDDEN'
+  /** The session must authenticate again (`requireRecentAuth()`). */
+  | 'REAUTHENTICATION_REQUIRED'
+  /** The session must satisfy multi-factor authentication (`requireMfa()`). */
+  | 'MFA_REQUIRED'
+  /** `DELETE /auth/sessions/:sessionId` of an unknown or foreign session. */
+  | 'SESSION_NOT_FOUND'
 
 /** Details of the codes that carry some, in the `data` field. */
 export interface AuthRouteErrorData {
   TOO_MANY_LOGIN_ATTEMPTS: { retryAfterSeconds: number }
+  REAUTHENTICATION_REQUIRED: {
+    maxAgeSeconds: number
+    /** Methods that reauthenticate the session. */
+    methods: readonly AuthMethod[]
+  }
+  /** `maxAgeSeconds` when an age applies. */
+  MFA_REQUIRED: { maxAgeSeconds?: number }
 }
 
 /** Status and message of each route error code. */
@@ -89,6 +109,21 @@ const CATALOG: Readonly<
     status: 403,
     message: 'Cross-origin request from an untrusted origin.',
   },
+  ACCOUNT_SUSPENDED: { status: 403, message: 'This account is suspended.' },
+  ACCOUNT_DISABLED: { status: 403, message: 'This account is disabled.' },
+  IMPERSONATION_FORBIDDEN: {
+    status: 403,
+    message: 'Not allowed while impersonating a user.',
+  },
+  REAUTHENTICATION_REQUIRED: {
+    status: 403,
+    message: 'Authenticate again to continue.',
+  },
+  MFA_REQUIRED: {
+    status: 403,
+    message: 'Multi-factor authentication is required.',
+  },
+  SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
 }
 
 /**

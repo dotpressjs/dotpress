@@ -5,11 +5,20 @@
 ## Exports
 
 ```ts
-import type { AuthEvent, DataProvider, RefreshTokenData } from '@dotpress/auth'
+import type {
+  AccountStatus,
+  AuthEvent,
+  DataProvider,
+  RefreshTokenData,
+  SessionStore,
+  StoredSession,
+  UserStore,
+} from '@dotpress/auth'
 
 export interface MemoryDataProvider extends DataProvider {
-  readonly users: Map<string, MemoryUser>
-  readonly refreshTokens: Map<string, RefreshTokenData>
+  users: Required<UserStore>
+  sessions: SessionStore
+  readonly tables: MemoryTables
   readonly events: AuthEvent[]
 }
 
@@ -17,11 +26,20 @@ export interface MemoryDataProviderOptions {
   users?: readonly MemoryUser[]
 }
 
+export interface MemoryTables {
+  users: Map<string, MemoryUser>
+  refreshTokens: Map<string, RefreshTokenData>
+  sessions: Map<string, StoredSession>
+}
+
 export interface MemoryUser {
   id: string
   username: string
   passwordHash?: string | null
   role?: string
+  status?: AccountStatus
+  email?: string
+  emailVerified?: boolean
   [field: string]: unknown
 }
 

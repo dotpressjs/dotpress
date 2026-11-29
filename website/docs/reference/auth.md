@@ -19,12 +19,17 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `accessTokenTTL` | `'15m'` | Lifetime of the access tokens. |
 | `session.idleTimeout` | `'14d'` | The session ends when it is not refreshed during this delay. |
 | `session.absoluteTimeout` | none | The session ends this delay after login, even when active. |
+| `session.resolve` | — | `({ userId, clientId, method }) => ({ idleTimeout?, absoluteTimeout? })`: lifetimes of a new session, kept by its rotations. |
+| `session.touchInterval` | `'5m'` | With the sessions store: the least delay between two writes of `lastActiveAt`. |
+| `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
+| `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
+| `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => HttpError \| void`, after the credentials and the account status check: returning an error rejects the session. |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
 | `rateLimits` | enabled, in memory | `{ store?, login? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off), each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
-| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role` or `too_many_attempts`. |
+| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended` or `account_disabled`. |
 | `password.hasher` | `createBcryptHasher()` (cost 12) | Hashes new passwords, and the dummy hash compared for unknown users. See [Hashers](/auth/passwords#hashers). |
 | `password.legacyHashers` | `[]` | Hashers that only verify existing hashes, upgraded at login. |
 | `password.policy` | `{ minLength: 8, maxLength: 128, forbidIdentifier: true }` | Rules of `auth.passwords.check()`, plus an optional `isCompromised(password)`. See [Password policy](/auth/passwords#password-policy). |
@@ -74,11 +79,14 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 
 | Route | Body | Response |
 | --- | --- | --- |
-| `POST /auth/login` | `{ username, password, clientId?, mode? }` | The tokens (see below), `userId`, `expiresIn`, `expiresAt`, `sessionExpiresAt?` |
+| `POST /auth/login` | `{ username, password, clientId?, mode? }` | `status: 'authenticated'`, the tokens (see below), `userId`, `expiresIn`, `expiresAt`, `sessionExpiresAt?` |
 | `POST /auth/refresh` | `{ accessToken, refreshToken }`, or cookies | A new pair, same fields |
 | `GET /auth/me` | — | The user (`AuthUser`) |
 | `POST /auth/restore` | — (cookies) | `userId`, `user`, `expiresIn`, `expiresAt`, `sessionExpiresAt?`. Requires `cookies.accessTokenInCookie`. |
 | `POST /auth/logout` | `{ refreshToken?, scope? }` | `200`, and the cookies cleared |
+| `GET /auth/sessions` | — | The active sessions of the user. With the sessions store. |
+| `DELETE /auth/sessions/:sessionId` | — | `{ success }`. With the sessions store. |
+| `POST /auth/sessions/revoke-others` | — | `{ success }`. With the sessions store. |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -108,6 +116,11 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `401` | `NO_REFRESH_TOKEN`, `NO_ACCESS_TOKEN` | `/auth/restore` without one of the cookies |
 | `403` | `CROSS_ORIGIN_REQUEST` | A cookie request from an untrusted origin, on `/auth/refresh`, `/auth/restore` or `/auth/logout` |
 | `401` | `UNAUTHORIZED` | `/auth/logout` with `scope: 'all'`, without a valid access token or an active refresh token |
+| `403` | `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED` | Valid credentials, account suspended, or disabled |
+| `403` | `REAUTHENTICATION_REQUIRED` | `requireRecentAuth()`, with `data: { maxAgeSeconds, methods }` |
+| `403` | `MFA_REQUIRED` | `requireMfa()`, with `data.maxAgeSeconds` when given |
+| `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation` |
+| `404` | `SESSION_NOT_FOUND` | `DELETE /auth/sessions/:sessionId` of an unknown session, or of another user |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -118,6 +131,10 @@ Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_A
 | `requireAuth` | `401` without user | `ctx.user: AuthUser`, `ctx.auth: AuthSession` |
 | `requireRole(...roles)` | `401` without user, `403` without one of the roles | the same |
 | `requireClient(...clientIds)` | `401` without user, `403` for a token of another client | the same |
+| `requireRecentAuth({ maxAge })` | `403 REAUTHENTICATION_REQUIRED` beyond `maxAge` since the last authentication | the same |
+| `requireMfa({ maxAge? })` | `403 MFA_REQUIRED` without MFA | the same |
+| `requireAuthMethod(...methods)` | `403` for a session of another method | the same |
+| `forbidImpersonation` | `403 IMPERSONATION_FORBIDDEN` for an impersonation | the same |
 
 A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invalid_token"` when the request carried an expired, revoked or invalid token. See [Protecting routes](/auth/protecting-routes).
 
@@ -125,11 +142,14 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 
 | Method | Description |
 | --- | --- |
-| `generateTokensForUser({ userId, username?, clientId? })` | Generates and stores a token pair, starting a session. |
+| `generateTokensForUser({ userId, username?, clientId?, method?, amr?, meta? })` | Generates and stores a token pair, starting a session. Returns the tokens and `sessionId`. |
 | `refreshTokens({ accessToken, refreshToken })` | Rotates a pair. Returns the new pair, `userId` and `user`. |
-| `verifyAccessToken(accessToken)` | Verifies a valid access token, and returns its `AuthSession`. |
+| `verifyAccessToken(accessToken)` | Verifies a valid access token and its session (record or `isSessionRevoked`), and returns its `AuthSession`. |
 | `revokeSession(refreshToken, { scope? })` | Revokes the session of a refresh token, or every session of the user with `scope: 'all'`. Returns `{ userId, sessionId }`, or `undefined` when nothing was revoked. |
-| `revokeUserSessions(userId)` | Revokes every session of a user, on every device: after a password change, or when an account is disabled. |
+| `revokeUserSessions(userId)` | Revokes every session of a user, on every device (reason `admin`): after a password change, or when an account is disabled. |
+| `sessions.list(userId)`, `sessions.revoke(sessionId, reason?)`, `sessions.revokeAll(userId, reason?, { exceptSessionId? })` | The sessions of a user, and their revocation. `list` and `exceptSessionId` need the sessions store. |
+| `sessions.markReauthenticated(sessionId, { amr })` | Records an authentication in a session, for `requireRecentAuth()` and `requireMfa()`. |
+| `sessions.impersonate({ actorId, userId, absoluteTimeout, clientId?, meta? })`, `sessions.endImpersonation(sessionId)` | Impersonation sessions. See [Impersonation](/auth/sessions#impersonation). |
 | `passwords.hash(password)` | Hash with the active hasher. The bcrypt hasher throws beyond 72 bytes. |
 | `passwords.verify(password, hash)` | Verifies with the hasher that owns the hash; a missing hash (unknown user, account without password) is compared with a dummy one, in the same time, and gives `false`. |
 | `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
@@ -156,6 +176,11 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `clientId` | `client_id` | The client, with the `clients` setting. |
 | `username` | `username` | With `usernameClaim: true` only. |
 | `roles` | — | The roles of the user. |
+| `method` | `auth_method` | How the session started. |
+| `amr` | `amr` | Authentication method references. |
+| `authTime` | `auth_time` | The start of the session. |
+| `actor` | `act` | The staff member of an impersonation. |
+| `session` | — | The record of the session, with the sessions store. |
 | `claims` | — | Every claim of the token. |
 
 Access tokens follow RFC 9068: `typ: at+jwt`, RS256, and the `iss`, `aud`, `sub`, `jti`, `iat`, `exp` and `auth_time` claims. `auth_time` is the start of the session.
@@ -188,12 +213,14 @@ interface DataProvider {
   revokeSessionTokens(sessionId: string): Promise<void> // one session
   findUserById(userId: string): Promise<AuthUser | undefined> // undefined for deleted or disabled accounts
   findUserIdentifiers(username: string): Promise<
-    { userId: string; passwordHash: string | null; role?: string } | undefined
+    { userId: string; passwordHash: string | null; role?: string; status?: 'active' | 'suspended' | 'disabled'; email?: string } | undefined
   >
   isSessionRevoked?(sessionId: string): Promise<boolean> // optional: immediate revocation
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void> // optional: hash upgrade
   transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T> // optional: atomic steps
   recordEvent?(event: AuthEvent): Promise<void> // optional: audit log, outbox
+  users?: { findAccount?(userId: string): Promise<AuthAccount | undefined> } // optional: account status
+  sessions?: SessionStore // optional: session records
 }
 ```
 
@@ -202,3 +229,5 @@ interface DataProvider {
 `sessionId` is always given to `storeRefreshToken()`. It can be missing from a token returned by `findRefreshToken()` only for tokens stored by Dotpress 1, before sessions: such a token is accepted, and its rotation starts a session. A logout or a reuse with it revokes every session of the user, since its own session cannot be singled out.
 
 `transaction(fn)` runs `fn` in a database transaction, with a data provider bound to it: Dotpress runs the steps that write several records (login, refresh token rotation, logout, revocations) through it, and makes every call of the step, `recordEvent()` included, on the provider it receives. `recordEvent(event)` stores an [event](/auth/events) in that transaction; an error fails the step.
+
+`sessions` stores a record per session: `create(session)`, `find(sessionId)`, `listByUser(userId)` (active ones, newest first), `update(sessionId, changes)`, `revoke(sessionId, reason, at)` (`true` when it was active) and `revokeByUser(userId, reason, at, { exceptSessionId? })` (the ids revoked). See [The sessions store](/auth/sessions#the-sessions-store).

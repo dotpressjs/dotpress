@@ -206,7 +206,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 
 `hashPassword(password, { hasher? })`, `createBcryptHasher({ rounds? })` and `isPasswordTooLong(password)` are also exported, without a service. `@dotpress/auth/argon2` exports `createArgon2idHasher()` and `hashPassword()` with argon2id by default (Node.js 24.7 or later).
 
-`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, `createMessageOutbox()`, a `messages.send` that keeps the messages, and `generateTotp(secret, at?)`, the code of an authenticator app. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract. `@dotpress/auth/mailer` exports `createMailerMessages(mailer, { templates?, sms? })`: see [Messages and links](/auth/messages#with-dotpressmailer).
+`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, `createMessageOutbox()`, a `messages.send` that keeps the messages, and `generateTotp(secret, at?)`, the code of an authenticator app. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract. `@dotpress/auth/mailer` exports `createMailerMessages(mailer, { templates? })`, for the emails: see [Messages and links](/auth/messages#with-dotpressmailer).
 
 ## AuthSession
 

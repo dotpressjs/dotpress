@@ -6,7 +6,7 @@
 createAuth({
   // …
   secrets: { keys: [{ id: '2030-01', key: process.env.SECRET_KEY! }] },
-  messages: createMailerMessages(mailer, { sms: sendSms }),
+  messages: { send }, // emails and SMS: see "Codes by email or SMS"
   mfa: {
     required: 'when_enrolled', // 'always', or ({ userId, account, status }) => boolean
     totp: { issuer: 'Notes' }, // digits: 6, period: 30, window: 1
@@ -59,6 +59,41 @@ The routes of the factors require an authentication of less than 10 minutes (`40
 | `POST /auth/mfa/recovery-codes` | — | `{ recoveryCodes }`: new codes, the previous ones stop working (`409 MFA_NOT_ENABLED` without factor) |
 
 A user has one factor of each type (one per phone number for SMS: `409 MFA_FACTOR_ALREADY_ENROLLED`), and `maxFactors` at most (`409 MFA_FACTOR_LIMIT_REACHED`). A factor not confirmed within 24 hours is ignored. The email factor needs a verified address (`403 EMAIL_NOT_VERIFIED`); phone numbers are E.164 (`+33612345678`).
+
+## Codes by email or SMS
+
+A code sent by email or SMS belongs to a **`challengeToken`**: a random token of 256 bits that the API returns when it sends the code. The client keeps it, and sends it back with the code the user types. The server stores neither the token nor the code, only their hashes: it finds the pending code by the hash of the `challengeToken`, checks that it belongs to the user (and to the factor, or to the session), then compares the code.
+
+| Flow | The code is sent by | Answer | Then |
+| --- | --- | --- | --- |
+| Login | `POST /auth/mfa/send { challengeToken }` | `{ factorId, expiresAt }` | `POST /auth/mfa/verify { challengeToken, method, code }`, with the `challengeToken` of the `mfa_required` answer |
+| Enrollment | `POST /auth/mfa/factors { type: 'sms', phoneNumber }` | `{ factorId, challengeToken }` | `POST /auth/mfa/factors/:id/confirm { code, challengeToken }` |
+| [Step-up](./step-up) | `POST /auth/step-up/send { factorId? }` | `{ challengeToken, factorId, expiresAt }` | `POST /auth/step-up { method, code, challengeToken }` |
+
+```ts
+// Enrollment of a phone number.
+const { factorId, challengeToken } = await post('/auth/mfa/factors', { type: 'sms', phoneNumber: '+33612345678' })
+const code = await askUser('The code received by SMS')
+await post(`/auth/mfa/factors/${factorId}/confirm`, { code, challengeToken })
+```
+
+The `challengeToken` alone opens nothing: the code is still needed, wrong codes are counted (`rateLimits.stepUp.user`, and 5 per login challenge), and a code works once. Sending a new code replaces the previous one. Keep the `challengeToken` in the memory of the page, like the code: no need to store it.
+
+The codes reach the user as `mfa_code` [messages](./messages), with `channel: 'email'` or `channel: 'sms'`. `createMailerMessages()` sends emails only: the app delivers the SMS with its own service, in `messages.send`:
+
+```ts
+const mails = createMailerMessages(mailer)
+
+createAuth({
+  // …
+  messages: {
+    send: (message, context) =>
+      message.type === 'mfa_code' && message.channel === 'sms'
+        ? sendSms(message.to, `Your code: ${message.code}`) // your SMS provider
+        : mails.send(message, context),
+  },
+})
+```
 
 ## Trusted devices
 

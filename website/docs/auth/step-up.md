@@ -7,7 +7,7 @@ A sensitive action asks a recent authentication ([`requireRecentAuth()`](./prote
 | `POST /auth/step-up/send` | `{ factorId? }` | `{ challengeToken, factorId, expiresAt }`: a code sent by email or SMS |
 | `POST /auth/step-up` | `{ method, password?, code?, factorId?, challengeToken?, mode? }` | A new token pair, `reauthenticatedAt`, `mfaVerifiedAt?` |
 
-`method` is `password`, `totp`, `email`, `sms` or `recovery_code`; a code by email or SMS comes with the `challengeToken` of `/auth/step-up/send`. A wrong password answers `401 INVALID_PASSWORD`, a wrong code `400 INVALID_CODE`: 10 failures per 15 minutes per user (`rateLimits.stepUp.user`), then `429 TOO_MANY_REQUESTS`.
+`method` is `password`, `totp`, `email`, `sms` or `recovery_code`. A code by email or SMS comes with the `challengeToken` of `/auth/step-up/send`, sent back with the code: see [Codes by email or SMS](./mfa#codes-by-email-or-sms). A wrong password answers `401 INVALID_PASSWORD`, a wrong code `400 INVALID_CODE`: 10 failures per 15 minutes per user (`rateLimits.stepUp.user`), then `429 TOO_MANY_REQUESTS`.
 
 The session records `reauthenticatedAt`, and `mfaVerifiedAt` for a second factor. The answer holds a new token pair of the same session, whose `amr` adds the method (`pwd`, `otp`, `email`, `sms`) and `mfa` for a second factor: an API that checks the tokens without the sessions store sees it. `auth_time` stays the start of the session. In cookie mode (`mode: 'cookie'`), the pair replaces the cookies. The previous refresh token keeps working, with its `amr`.
 

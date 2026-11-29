@@ -14,7 +14,7 @@ let api: TestApi
 
 beforeEach(async () => {
   api = await startApp()
-  await api.createUser('alice')
+  await api.createUser('alice@example.com')
 })
 
 afterEach(async () => {
@@ -24,7 +24,7 @@ afterEach(async () => {
 
 /** Logs in in cookie mode, and returns the cookies the browser keeps. */
 const loginWithCookies = async () =>
-  cookiesOf(await api.login('alice', { mode: 'cookie' }))
+  cookiesOf(await api.login('alice@example.com', { mode: 'cookie' }))
 
 /** Headers a browser sends for a request of the page itself. */
 const sameOrigin = (cookies: Record<string, { value: string }>) => ({
@@ -33,7 +33,7 @@ const sameOrigin = (cookies: Record<string, { value: string }>) => ({
 })
 
 it('sets the tokens as cookies, and never returns them in the body', async () => {
-  const res = await api.login('alice', { mode: 'cookie' })
+  const res = await api.login('alice@example.com', { mode: 'cookie' })
   expect(res.status).toBe(200)
 
   const body = await res.json()
@@ -57,7 +57,7 @@ it('authenticates the requests of the page with the cookies', async () => {
   const cookies = await loginWithCookies()
 
   const me = await api.request('/auth/me', { headers: sameOrigin(cookies) })
-  expect(await me.json()).toMatchObject({ username: 'alice' })
+  expect(await me.json()).toMatchObject({ email: 'alice@example.com' })
 
   const created = await api.post(
     '/notes',
@@ -107,7 +107,7 @@ it('restores the session when the page loads, even after the access token expire
   const restored = await api.post('/auth/restore', {}, sameOrigin(cookies))
   expect(restored.status).toBe(200)
   expect(await restored.json()).toMatchObject({
-    user: { username: 'alice' },
+    user: { email: 'alice@example.com' },
   })
 
   // New cookies replace the expired access token.

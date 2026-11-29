@@ -439,6 +439,50 @@ describe('step-up', () => {
     expect(change.res.status).toBe(200)
   })
 
+  it('accepts a code by SMS with the challengeToken of its send, once', async () => {
+    const { fetch, outbox } = await setup()
+    const { accessToken } = (await login(fetch)).body
+    const enrolled = (
+      await post(
+        fetch,
+        '/auth/mfa/factors',
+        { type: 'sms', phoneNumber: '+33612345678' },
+        accessToken
+      )
+    ).body
+    await post(
+      fetch,
+      `/auth/mfa/factors/${enrolled.factorId}/confirm`,
+      {
+        code: outbox.last('mfa_code', '+33612345678')!.code,
+        challengeToken: enrolled.challengeToken,
+      },
+      accessToken
+    )
+
+    const sent = await post(fetch, '/auth/step-up/send', {}, accessToken)
+    expect(sent.body).toMatchObject({ factorId: enrolled.factorId })
+    const message = outbox.last('mfa_code', '+33612345678')!
+    expect(message).toMatchObject({ channel: 'sms', purpose: 'step_up' })
+    const stepUp = (challengeToken?: string) =>
+      post(
+        fetch,
+        '/auth/step-up',
+        { method: 'sms', code: message.code, challengeToken },
+        accessToken
+      )
+
+    expect((await stepUp()).body.error).toBe('INVALID_CODE')
+    const stepped = await stepUp(sent.body.challengeToken)
+    expect(stepped.res.status).toBe(200)
+    expect(decodeJwt(stepped.body.accessToken).amr).toEqual(
+      expect.arrayContaining(['pwd', 'sms', 'mfa'])
+    )
+    expect((await stepUp(sent.body.challengeToken)).body.error).toBe(
+      'INVALID_CODE'
+    )
+  })
+
   it('limits the codes sent per user', async () => {
     const { fetch } = await setup({
       rateLimits: { mfa: { sendCode: { max: 2, window: '15m' } } },

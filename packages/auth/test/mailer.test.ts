@@ -71,6 +71,15 @@ const MESSAGES: AuthMessage[] = [
     token: 'mno',
     expiresAt,
   },
+  {
+    type: 'mfa_code',
+    channel: 'email',
+    to: 'ada@example.com',
+    userId: 'u1',
+    code: '482913',
+    purpose: 'login',
+    expiresAt,
+  },
 ]
 
 describe('createMailerMessages()', () => {
@@ -88,6 +97,7 @@ describe('createMailerMessages()', () => {
         'url' in message && message.url,
         'resetUrl' in message && message.resetUrl,
         'newEmail' in message && message.newEmail,
+        'code' in message && message.code,
       ]) {
         if (value) expect(sent.html).toContain(value.replaceAll('&', '&amp;'))
       }
@@ -122,5 +132,24 @@ describe('createMailerMessages()', () => {
     ).toThrow(
       'createMailerMessages(): unknown message type "templates.welcome".'
     )
+  })
+
+  it('refuses the SMS codes, which are not emails', async () => {
+    const { outbox, mailer } = setup()
+    await expect(
+      createMailerMessages(mailer).send(
+        {
+          type: 'mfa_code',
+          channel: 'sms',
+          to: '+33612345678',
+          userId: 'u1',
+          code: '123456',
+          purpose: 'login',
+          expiresAt,
+        },
+        context
+      )
+    ).rejects.toThrow('createMailerMessages(): it delivers emails only')
+    expect(outbox.last()).toBeUndefined()
   })
 })

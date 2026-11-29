@@ -9,6 +9,7 @@ import type { PasswordHasher } from './password/hasher.js'
 import type { PasswordPolicyOptions } from './password/policy.js'
 import type { ResolvedPasswordOptions } from './password/service.js'
 import type { SecretKeyMaterial } from './core/secrets.js'
+import type { AuthEvent } from './core/events.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -324,6 +325,19 @@ export interface DataProvider {
    * Errors are logged, and do not fail the login.
    */
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  /**
+   * Optional. Runs `fn` in a transaction of the database, with a data
+   * provider bound to it. Dotpress runs each step that writes several
+   * records (refresh token rotation, logout, events) through it, and makes
+   * every call of the step on the provider it receives. Without it, each
+   * method must be atomic on its own.
+   */
+  transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
+  /**
+   * Optional. Stores an event (audit log, outbox), inside the transaction
+   * of its step: an error fails the step.
+   */
+  recordEvent?(event: AuthEvent): Promise<void>
 }
 
 /**
@@ -446,6 +460,12 @@ export interface AuthOptions {
    */
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
   /**
+   * Called with each event, after its step is committed: logs, metrics.
+   * Best effort: errors are logged and ignored. Use
+   * `dataProvider.recordEvent()` for durable records.
+   */
+  onEvent?: (event: AuthEvent) => void | Promise<void>
+  /**
    * Roles of a user, checked by `requireRole()`. Defaults to its `roles`
    * array, or to its `role` string.
    */
@@ -480,6 +500,7 @@ export interface ResolvedAuthOptions extends Required<
     | 'rateLimits'
     | 'beforeLogin'
     | 'onRefreshTokenReuse'
+    | 'onEvent'
     | 'accessTokenTTL'
     | 'refreshTokenReuseInterval'
   >
@@ -498,6 +519,7 @@ export interface ResolvedAuthOptions extends Required<
   rateLimits: ResolvedRateLimits | undefined
   beforeLogin: AuthOptions['beforeLogin']
   onRefreshTokenReuse: AuthOptions['onRefreshTokenReuse']
+  onEvent: AuthOptions['onEvent']
   password: ResolvedPasswordOptions
   /** Decoded keys of the `secrets` setting, when set. */
   secrets: readonly SecretKeyMaterial[] | undefined

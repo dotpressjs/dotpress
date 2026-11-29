@@ -8,6 +8,7 @@ import {
   bodyTokens,
   issuedExpiration,
   refreshErrorResponse,
+  requestMeta,
   type RouteContext,
 } from './shared.js'
 
@@ -41,7 +42,7 @@ const extractTokens = (
 /** `POST /refresh`: rotation of a token pair. */
 export const registerRefreshRoute = (
   group: RouteGroup,
-  { auth, settings }: RouteContext
+  { auth, settings, internal }: RouteContext
 ) => {
   const { cookies } = settings
 
@@ -72,7 +73,7 @@ export const registerRefreshRoute = (
         sessionExpiresAt: z.string().optional(),
       }),
     }),
-    handler: async ({ req, res }) => {
+    handler: async ({ req, res, logger, requestId }) => {
       const extracted = extractTokens(req, req.body, cookies)
       if (!extracted) return authRouteError('NO_TOKENS_PROVIDED')
       if (
@@ -83,7 +84,10 @@ export const registerRefreshRoute = (
       }
 
       try {
-        const { userId, ...tokens } = await auth.refreshTokens(extracted)
+        const { userId, ...tokens } = await internal.refresh.refreshTokens(
+          extracted,
+          { meta: requestMeta(req, requestId), logger }
+        )
         const inCookies = extracted.mode === 'cookie' && cookies.enabled
         if (inCookies) auth.setAuthCookies(res, tokens)
         return {

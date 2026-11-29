@@ -1,9 +1,9 @@
 import { internalError, type DotpressRequest } from '@dotpress/core'
-import type { Auth } from '../auth.js'
+import type { Auth, AuthInternals } from '../auth.js'
 import { AuthError, authRouteError } from '../core/errors.js'
-import type { InternalPasswordService } from '../password/service.js'
 import type {
   IssuedTokens,
+  RequestMeta,
   ResolvedAuthOptions,
   ResolvedCookieOptions,
   TokenPair,
@@ -14,7 +14,7 @@ export interface RouteContext {
   auth: Auth
   /** Read after the setup of the service (cookie path bound). */
   settings: ResolvedAuthOptions
-  passwords: InternalPasswordService
+  internal: AuthInternals
 }
 
 export const ROUTE_META = { tags: ['auth'] }
@@ -34,6 +34,18 @@ const LOCAL_IPS = new Set([
 /** Client IP address for login events (empty for local requests). */
 export const clientIp = (req: DotpressRequest) =>
   req.ip && !LOCAL_IPS.has(req.ip) ? req.ip : ''
+
+/** The request of an event. */
+export const requestMeta = (
+  req: DotpressRequest,
+  requestId: string,
+  clientId?: string
+): RequestMeta => ({
+  ipAddress: clientIp(req),
+  userAgent: req.header('user-agent') ?? '',
+  requestId,
+  clientId,
+})
 
 export const bodyField = (body: unknown, key: string): string | undefined => {
   if (typeof body !== 'object' || body === null) return undefined

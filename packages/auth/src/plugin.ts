@@ -211,7 +211,7 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
 
       if (routes.length > 0) {
         const group = api.createGroup(prefix)
-        const context = { auth, settings, passwords: internal.passwords }
+        const context = { auth, settings, internal }
         for (const [, register] of routes) register(group, context)
       }
     },

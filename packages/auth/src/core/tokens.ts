@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from 'jose'
 import type {
+  DataProvider,
   AuthSession,
   CreatedAccessToken,
   CreatedRefreshToken,
@@ -46,9 +47,14 @@ export interface TokenService {
   /**
    * Signs an access token and stores a new refresh token. The refresh
    * token expires after the inactivity timeout, or at the end of the
-   * session.
+   * session. The refresh token is stored through `provider`, the one of
+   * the running step.
    */
-  issue(claims: SessionClaims, sessionId: string): Promise<IssuedTokens>
+  issue(
+    claims: SessionClaims,
+    sessionId: string,
+    provider: DataProvider
+  ): Promise<IssuedTokens>
   verifyAccessToken(accessToken: string): Promise<AuthSession>
 }
 
@@ -99,7 +105,7 @@ export const createTokenService = (
   }
 
   return {
-    async issue(claims, sessionId) {
+    async issue(claims, sessionId, provider) {
       // Every token of a session shares its identifier (`sid`).
       const access = await signAccessToken({ ...claims, sid: sessionId })
       const refreshToken = await generateRefreshToken()
@@ -111,7 +117,7 @@ export const createTokenService = (
         )
       )
 
-      await settings.dataProvider.storeRefreshToken({
+      await provider.storeRefreshToken({
         tokenHash: refreshToken.tokenHash,
         userId: claims.sub,
         accessTokenId: access.accessTokenId,

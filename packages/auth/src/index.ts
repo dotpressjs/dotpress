@@ -8,6 +8,21 @@ export {
   type AuthRouteErrorCode,
 } from './core/errors.js'
 
+export type {
+  AuthEvent,
+  AuthMethod,
+  LoginFailureEvent,
+  LoginFailureReason,
+  LoginLockedEvent,
+  LoginSucceededEvent,
+  PasswordRehashedEvent,
+  SessionCreatedEvent,
+  SessionRevocationReason,
+  SessionRevokedAllEvent,
+  SessionRevokedEvent,
+  SessionTokenReuseDetectedEvent,
+} from './core/events.js'
+
 export {
   createBcryptHasher,
   hashPassword,

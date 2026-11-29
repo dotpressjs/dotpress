@@ -28,42 +28,48 @@ export const countersOf = async (
 /**
  * Counts an attempt: increments the `attempts` counters (atomic, so that
  * parallel attempts cannot pass), reads the `failures` ones. Returns the
- * seconds to wait when a limit is reached, else 0.
+ * seconds to wait when a limit is reached (else 0), and whether this
+ * attempt crossed a limit.
  */
 export const countAttempt = async (
   store: RateLimitStore,
   counters: readonly Counter[]
-): Promise<number> => {
+): Promise<{ retryAfter: number; crossed: boolean }> => {
   let retryAfter = 0
+  let crossed = false
   for (const { key, limit } of counters) {
-    const state =
-      limit.count === 'failures'
-        ? await store.peek!(key)
-        : await store.increment(key, limit.window)
-    const blocked =
-      state !== undefined &&
-      (limit.count === 'failures'
-        ? state.count >= limit.max
-        : state.count > limit.max)
-    if (blocked) {
+    const failures = limit.count === 'failures'
+    const state = failures
+      ? await store.peek!(key)
+      : await store.increment(key, limit.window)
+    if (state === undefined) continue
+    if (failures ? state.count >= limit.max : state.count > limit.max) {
       retryAfter = Math.max(
         retryAfter,
         Math.ceil((state.resetAt.getTime() - Date.now()) / 1000),
         1
       )
     }
+    if (!failures && state.count === limit.max + 1) crossed = true
   }
-  return retryAfter
+  return { retryAfter, crossed }
 }
 
-/** Counts a failed attempt in the `failures` counters. */
+/**
+ * Counts a failed attempt in the `failures` counters. Returns whether it
+ * reached a limit.
+ */
 export const countFailure = async (
   store: RateLimitStore,
   counters: readonly Counter[]
-) => {
+): Promise<boolean> => {
+  let crossed = false
   for (const { key, limit } of counters) {
-    if (limit.count === 'failures') await store.increment(key, limit.window)
+    if (limit.count !== 'failures') continue
+    const state = await store.increment(key, limit.window)
+    if (state.count === limit.max) crossed = true
   }
+  return crossed
 }
 
 export const resetCounters = async (

@@ -66,6 +66,7 @@ const guides: SidebarGroup[] = [
         link: '/auth/email-verification',
       },
       { text: 'Password reset and change', link: '/auth/password-reset' },
+      { text: 'Magic link', link: '/auth/magic-link' },
       { text: 'Messages and links', link: '/auth/messages' },
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },

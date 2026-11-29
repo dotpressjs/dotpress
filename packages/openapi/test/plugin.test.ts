@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { authPlugin, createAuth, requireRole } from '@dotpress/auth'
+import { createMemoryDataProvider } from '@dotpress/auth/testing'
 import { arrayOf, createRouter, forbiddenError } from '@dotpress/core'
 import { createTestApp, type TestAppOptions } from '@dotpress/testing'
 import { describe, expect, it } from 'vitest'
@@ -327,7 +328,7 @@ describe('openapiPlugin()', () => {
     const auth = createAuth({
       keys,
       issuer: 'https://api.example.com',
-      dataProvider: {} as never,
+      dataProvider: createMemoryDataProvider(),
     })
     const Member = z
       .object({

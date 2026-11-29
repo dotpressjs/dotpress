@@ -1,6 +1,6 @@
 {
   "name": "@dotpress/sms",
-  "version": "2.0.0-beta.0",
+  "version": "2.0.0-beta.1",
   "description": "SMS with interchangeable providers over fetch: Twilio, Telnyx, Vonage, OVHcloud, Brevo, Amazon SNS",
   "author": "Renaud Guyon",
   "license": "MIT",

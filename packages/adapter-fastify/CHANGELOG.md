@@ -1,5 +1,12 @@
 # @dotpress/adapter-fastify
 
+## 2.0.0-beta.1
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @dotpress/core@2.0.0-beta.1
+
 ## 2.0.0-beta.0
 
 ### Patch Changes

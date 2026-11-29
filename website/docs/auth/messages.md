@@ -1,0 +1,88 @@
+# Messages and links
+
+The account features (sign-up, email verification, password reset, email change) reach the users by email. Dotpress never sends anything itself: it produces messages, and `messages.send` delivers them.
+
+```ts
+import { createAuth } from '@dotpress/auth'
+
+const auth = createAuth({
+  // …
+  messages: { send: (message, { locale }) => deliver(message, locale) },
+  links: { baseUrl: 'https://app.example.com' },
+  redirects: { allowed: ['https://app.example.com'] },
+  passwordReset: true,
+})
+```
+
+## The messages
+
+| `type` | To | Fields |
+| --- | --- | --- |
+| `email_verification` | the address to verify | `url`, `token`, `expiresAt` |
+| `sign_up_existing_account` | an address that signs up again | `resetUrl` (with `passwordReset`) |
+| `password_reset` | the address of the account | `url`, `token`, `expiresAt` |
+| `password_changed` | the address of the account | — |
+| `email_change` | the new address | `url`, `token`, `expiresAt` |
+| `email_changed` | the old address | `newEmail` |
+
+Every message has `type`, `to` and `userId`. `send(message, { provider, locale, meta })` also receives the locale of the request (first language of `Accept-Language`), the request (`meta`), and the data provider of the step.
+
+## Timing
+
+| `messages.timing` | `send` is called | A failure |
+| --- | --- | --- |
+| `'after_commit'` (default) | after the step is committed | is logged; `POST /auth/email/change` answers `503 PROVIDER_UNAVAILABLE` |
+| `'in_transaction'` | inside the transaction of the step, with its `provider` | fails the step: nothing is written, the route answers `503 PROVIDER_UNAVAILABLE` |
+
+`'in_transaction'` fits the outbox pattern: `send` writes a row in the same transaction as the account, and a worker sends the emails. Nothing is sent for a step that fails, and nothing is lost for a step that succeeds.
+
+The routes that answer the same for every address (`/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot`) do not wait for the delivery in `'after_commit'` mode: a request for an existing account would take longer than for an unknown one, and reveal it. Their failures are logged, not reported.
+
+## Links
+
+A link opens a page of the app, with the token in its query string. The page posts the token to the API: a link opened by an email scanner changes nothing.
+
+| Type | Default path | API route |
+| --- | --- | --- |
+| `email_verification` | `/verify-email?token=…` | `POST /auth/email/verify` |
+| `password_reset` | `/reset-password?token=…` | `POST /auth/password/reset` |
+| `email_change` | `/confirm-email-change?token=…` | `POST /auth/email/change/confirm` |
+
+`links.paths` changes the paths; `links.build({ type, token, redirectTo })` replaces the builder, for a mobile deep link for example.
+
+Tokens are 256 random bits, stored as their SHA-256 hash in the [`tokens` store](./data-provider#the-stores), and used once. A new token invalidates the previous ones of the same purpose.
+
+## Redirects
+
+`redirectTo`, sent to `/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot` and `/auth/email/change`, is added to the link when `redirects.allowed` accepts it: the same origin, and the same path or a path below it. Other values are dropped, so that a link of your emails never redirects to another site.
+
+## With @dotpress/mailer
+
+`@dotpress/auth/mailer` sends the messages with a [mailer](/services/mailer), with a default template, in English, for each type:
+
+```ts
+import { createMailerMessages } from '@dotpress/auth/mailer'
+
+createAuth({
+  // …
+  messages: createMailerMessages(mailer, {
+    templates: { password_reset: resetTemplate }, // your own, translated
+  }),
+})
+```
+
+A template of the app receives the data of `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, or nothing. It is rendered in the locale of the request.
+
+## In tests
+
+`createMessageOutbox()` of `@dotpress/auth/testing` keeps the messages: a test reads the token a user would receive.
+
+```ts
+import { createMemoryDataProvider, createMessageOutbox } from '@dotpress/auth/testing'
+
+const outbox = createMessageOutbox()
+const auth = createAuth({ /* … */ messages: { send: outbox.send }, passwordReset: true })
+
+await fetch('/auth/password/forgot', postJson({ email: 'ada@example.com' }))
+const { token } = outbox.last('password_reset', 'ada@example.com')!
+```

@@ -24,12 +24,19 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
 | `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
 | `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => HttpError \| void`, after the credentials and the account status check: returning an error rejects the session. |
+| `messages` | — | `{ send(message, { provider, locale, meta }), timing? }`: delivery of the messages of the account features. See [Messages and links](/auth/messages). |
+| `links` | — | `{ baseUrl, paths?, build? }`: the URLs of the links of the messages. |
+| `redirects` | — | `{ allowed }`: the URLs accepted for `redirectTo`. |
+| `signUp` | off | `true`, or `{ mode?, schema?, autoLogin? }`. See [Sign-up](/auth/sign-up). |
+| `emailVerification` | off | `true`, or `{ required?, ttl?, autoLogin? }`. See [Email verification](/auth/email-verification). |
+| `passwordReset` | off | `true`, or `{ ttl?, revokeSessions?, autoLogin? }`. See [Password reset](/auth/password-reset). |
+| `emailChange` | off | `true`, or `{ ttl?, notifyOldAddress?, revokeSessions? }`. See [Email change](/auth/email-verification#email-change). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `rateLimits` | enabled, in memory | `{ store?, login? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off), each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
-| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended` or `account_disabled`. |
+| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled` or `email_not_verified`. |
 | `password.hasher` | `createBcryptHasher()` (cost 12) | Hashes new passwords, and the dummy hash compared for unknown users. See [Hashers](/auth/passwords#hashers). |
 | `password.legacyHashers` | `[]` | Hashers that only verify existing hashes, upgraded at login. |
 | `password.policy` | `{ minLength: 8, maxLength: 128, forbidIdentifier: true }` | Rules of `auth.passwords.check()`, plus an optional `isCompromised(password)`. See [Password policy](/auth/passwords#password-policy). |
@@ -87,6 +94,11 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 | `GET /auth/sessions` | — | The active sessions of the user. With the sessions store. |
 | `DELETE /auth/sessions/:sessionId` | — | `{ success }`. With the sessions store. |
 | `POST /auth/sessions/revoke-others` | — | `{ success }`. With the sessions store. |
+| `POST /auth/sign-up` | `{ email, password, ...schema, redirectTo?, mode? }` | `202 { status }`, or a session with `signUp.autoLogin`. See [Sign-up](/auth/sign-up). |
+| `POST /auth/email/verify`, `POST /auth/email/resend` | `{ token, mode? }`, `{ email, redirectTo? }` | See [Email verification](/auth/email-verification). |
+| `POST /auth/password/forgot`, `POST /auth/password/reset` | `{ email, redirectTo? }`, `{ token, password, mode? }` | See [Password reset](/auth/password-reset). |
+| `POST /auth/password/change` | `{ currentPassword, newPassword }` | With `users.setPasswordHash()`. See [Password change](/auth/password-reset#change). |
+| `POST /auth/email/change`, `POST /auth/email/change/confirm` | `{ newEmail, currentPassword?, redirectTo? }`, `{ token }` | See [Email change](/auth/email-verification#email-change). |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -121,6 +133,16 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `MFA_REQUIRED` | `requireMfa()`, with `data.maxAgeSeconds` when given |
 | `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation` |
 | `404` | `SESSION_NOT_FOUND` | `DELETE /auth/sessions/:sessionId` of an unknown session, or of another user |
+| `403` | `EMAIL_NOT_VERIFIED` | Valid password, unverified account, with `emailVerification.required` |
+| `400` | `WEAK_PASSWORD` | A new password against the policy, with `data.rule` |
+| `403` | `SIGN_UP_DISABLED` | `signUp.mode: 'closed'` |
+| `400` | `SIGN_UP_REJECTED` | `signUpRejected(reason)` thrown by `users.create()`, with `data.reason` |
+| `400` | `INVALID_TOKEN` | An unknown, expired or used link |
+| `401` | `INVALID_PASSWORD` | Wrong current password (password or email change) |
+| `409` | `PASSWORD_NOT_SET` | Password change of an account without password |
+| `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
+| `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
+| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change) |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -154,6 +176,8 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `passwords.verify(password, hash)` | Verifies with the hasher that owns the hash; a missing hash (unknown user, account without password) is compared with a dummy one, in the same time, and gives `false`. |
 | `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
 | `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
+| `passwords.change({ userId, currentPassword, newPassword, sessionId? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
+| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError` with the code of the route error. |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |
@@ -162,7 +186,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 
 `hashPassword(password, { hasher? })`, `createBcryptHasher({ rounds? })` and `isPasswordTooLong(password)` are also exported, without a service. `@dotpress/auth/argon2` exports `createArgon2idHasher()` and `hashPassword()` with argon2id by default (Node.js 24.7 or later).
 
-`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract.
+`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, and `createMessageOutbox()`, a `messages.send` that keeps the messages. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract. `@dotpress/auth/mailer` exports `createMailerMessages(mailer, { templates? })`: see [Messages and links](/auth/messages#with-dotpressmailer).
 
 ## AuthSession
 
@@ -219,8 +243,9 @@ interface DataProvider {
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void> // optional: hash upgrade
   transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T> // optional: atomic steps
   recordEvent?(event: AuthEvent): Promise<void> // optional: audit log, outbox
-  users?: { findAccount?(userId: string): Promise<AuthAccount | undefined> } // optional: account status
+  users?: UserStore // optional: accounts, see the stores
   sessions?: SessionStore // optional: session records
+  tokens?: VerificationTokenStore // optional: single-use tokens of the links
 }
 ```
 
@@ -231,3 +256,5 @@ interface DataProvider {
 `transaction(fn)` runs `fn` in a database transaction, with a data provider bound to it: Dotpress runs the steps that write several records (login, refresh token rotation, logout, revocations) through it, and makes every call of the step, `recordEvent()` included, on the provider it receives. `recordEvent(event)` stores an [event](/auth/events) in that transaction; an error fails the step.
 
 `sessions` stores a record per session: `create(session)`, `find(sessionId)`, `listByUser(userId)` (active ones, newest first), `update(sessionId, changes)`, `revoke(sessionId, reason, at)` (`true` when it was active) and `revokeByUser(userId, reason, at, { exceptSessionId? })` (the ids revoked). See [The sessions store](/auth/sessions#the-sessions-store).
+
+`users` and `tokens`: see [The stores](/auth/data-provider#the-stores).

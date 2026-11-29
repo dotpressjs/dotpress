@@ -60,6 +60,13 @@ const guides: SidebarGroup[] = [
       { text: 'Data provider', link: '/auth/data-provider' },
       { text: 'Protecting routes', link: '/auth/protecting-routes' },
       { text: 'Sessions and tokens', link: '/auth/sessions' },
+      { text: 'Sign-up', link: '/auth/sign-up' },
+      {
+        text: 'Email verification and change',
+        link: '/auth/email-verification',
+      },
+      { text: 'Password reset and change', link: '/auth/password-reset' },
+      { text: 'Messages and links', link: '/auth/messages' },
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },
       { text: 'Passwords and brute force', link: '/auth/passwords' },

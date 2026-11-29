@@ -18,16 +18,7 @@
 | `transaction(fn)` | | Runs the steps that write several records in one transaction, see [Events](./events#transactions) |
 | `recordEvent(event)` | | Stores each [event](./events) in the transaction of its step: audit log, outbox |
 
-`createMemoryDataProvider()` of `@dotpress/auth/testing` implements every method in memory, for tests. `describeDataProvider()` of `@dotpress/auth/conformance` checks your implementation against the real database, in a Vitest file:
-
-```ts
-import { describeDataProvider } from '@dotpress/auth/conformance'
-
-describeDataProvider({
-  create: () => createDataProvider(db),
-  reset: () => db.deleteFrom('refresh_tokens').execute(),
-})
-```
+`createMemoryDataProvider()` of `@dotpress/auth/testing` implements every method in memory, for tests. `describeDataProvider()` of `@dotpress/auth/conformance` checks your implementation against the real database, in a Vitest file: see [Conformance](#conformance).
 
 :::warning findUserById decides who is logged in
 `findUserById()` must return `undefined` for a deleted, disabled or banned account. It is called on every request: the user is logged out at once, and their sessions are revoked at the next refresh.
@@ -94,7 +85,39 @@ The `passkeys` store keeps the passkeys by their credential ID, unique: `create(
 
 The `identities` store keeps the provider accounts by their `provider` and `subject`, unique: `create()` returns `'taken'` for a provider account already linked. See [The identities store](./oauth#the-identities-store).
 
-`describeDataProvider()` checks the stores the data provider defines.
+`describeDataProvider()` checks the stores of the data provider: see [Conformance](#conformance).
+
+## Conformance
+
+`describeDataProvider()` of `@dotpress/auth/conformance` is a Vitest suite of the contract of each store: single use under parallel calls, invalidation of previous tokens, attempt counting, revocation, unique constraints (addresses, credential IDs, identities) and ordering. Run it against the real database:
+
+```ts
+import { describeDataProvider } from '@dotpress/auth/conformance'
+
+describeDataProvider({
+  name: 'Prisma provider',
+  create: () => createPrismaAuthProvider(prisma),
+  reset: () => truncateAuthTables(prisma),
+  features: {
+    sessions: true,
+    tokens: true,
+    users: true,
+    mfa: true,
+    trustedDevices: true,
+    passkeys: true,
+    identities: true,
+  },
+  seedUser: (input) => createTestUser(prisma, input),
+})
+```
+
+| Option | Description |
+| --- | --- |
+| `create` | The data provider under test. Called before each test. |
+| `reset` | Empties the tables of the auth, before each test. |
+| `name` | Name of the suite. Defaults to `DataProvider conformance`. |
+| `features` | The stores and methods the provider implements: `sessions`, `users`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`, `transaction`, `recordEvent`, `isSessionRevoked`. `true`: their tests run, and a missing store fails. `false`: their tests are skipped. Omitted: they run when the provider defines them, and show as skipped otherwise. |
+| `seedUser` | `({ email }) => Promise<{ userId }>`: creates a user row, for the tables with a foreign key to the users. Without it, the suite uses random user IDs. |
 
 ## The refresh tokens table
 

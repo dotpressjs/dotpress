@@ -33,7 +33,10 @@ export interface PasskeyStore {
   /** Passkeys of a user, oldest first. */
   list(userId: string): Promise<StoredPasskey[]>
   findByCredentialId(credentialId: string): Promise<StoredPasskey | undefined>
-  /** Stores a passkey; `'taken'` for a credential ID already stored (unique constraint). */
+  /**
+   * Stores a passkey. Atomic: `'taken'` for a credential ID already stored
+   * (unique constraint).
+   */
   create(input: NewPasskey): Promise<{ id: string } | 'taken'>
   /** Records a login with the passkey. */
   updateUsage(

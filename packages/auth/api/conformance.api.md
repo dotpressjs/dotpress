@@ -7,10 +7,27 @@
 ```ts
 import type { DataProvider } from '@dotpress/auth'
 
+export interface ConformanceFeatures {
+  sessions?: boolean
+  users?: boolean
+  tokens?: boolean
+  mfa?: boolean
+  trustedDevices?: boolean
+  passkeys?: boolean
+  identities?: boolean
+  transaction?: boolean
+  recordEvent?: boolean
+  isSessionRevoked?: boolean
+}
+
 export interface DescribeDataProviderOptions {
   name?: string
   create: () => DataProvider | Promise<DataProvider>
   reset?: () => void | Promise<void>
+  features?: ConformanceFeatures
+  seedUser?: (input: { email: string }) => Promise<{
+    userId: string
+  }>
 }
 
 export declare const describeDataProvider: (

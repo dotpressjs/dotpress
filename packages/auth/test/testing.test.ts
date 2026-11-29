@@ -3,11 +3,87 @@ import { describe, expect, it } from 'vitest'
 import { describeDataProvider } from '../src/conformance/index.js'
 import { authPlugin, createAuth, hashPassword } from '../src/index.js'
 import { createMemoryDataProvider } from '../src/testing/index.js'
+import type { MemoryDataProvider } from '../src/testing/index.js'
 import { keys, plainHasher, postJson } from './support.js'
 
 describeDataProvider({
   name: 'createMemoryDataProvider() conformance',
   create: () => createMemoryDataProvider(),
+})
+
+let memory: MemoryDataProvider
+describeDataProvider({
+  name: 'createMemoryDataProvider() conformance, every feature',
+  create: () => (memory = createMemoryDataProvider()),
+  features: {
+    sessions: true,
+    users: true,
+    tokens: true,
+    mfa: true,
+    trustedDevices: true,
+    passkeys: true,
+    identities: true,
+    transaction: true,
+    recordEvent: true,
+    isSessionRevoked: true,
+  },
+  seedUser: ({ email }) =>
+    memory.users.create(
+      {
+        email,
+        passwordHash: null,
+        emailVerified: true,
+        method: 'password',
+        extra: {},
+      },
+      { ipAddress: '', userAgent: '', requestId: 'seed', clientId: undefined }
+    ),
+})
+
+describe('describeDataProvider()', () => {
+  const create = () => createMemoryDataProvider()
+
+  it('rejects an unknown feature', () => {
+    expect(() =>
+      describeDataProvider({ create, features: { session: true } as never })
+    ).toThrow(
+      new TypeError('describeDataProvider(): unknown feature "session".')
+    )
+  })
+
+  it('rejects a feature that is not a boolean', () => {
+    expect(() =>
+      describeDataProvider({ create, features: { mfa: 'yes' } as never })
+    ).toThrow(
+      new TypeError('describeDataProvider(): features.mfa must be a boolean.')
+    )
+  })
+
+  it('rejects features that are not an object', () => {
+    expect(() =>
+      describeDataProvider({ create, features: true as never })
+    ).toThrow(
+      new TypeError(
+        'describeDataProvider(): features must be an object of booleans.'
+      )
+    )
+  })
+
+  it('rejects a seedUser that is not a function', () => {
+    expect(() =>
+      describeDataProvider({ create, seedUser: 'ada' as never })
+    ).toThrow(
+      new TypeError('describeDataProvider(): seedUser must be a function.')
+    )
+  })
+
+  it('rejects unknown options', () => {
+    expect(() =>
+      describeDataProvider({ create, feature: {} } as never)
+    ).toThrow(
+      new TypeError('describeDataProvider(): unknown option "feature".')
+    )
+  })
 })
 
 describe('createMemoryDataProvider()', () => {

@@ -99,6 +99,12 @@ For older browsers without `Sec-Fetch-Site`, the `Origin` is compared with the `
 
 A route of your app that reads the auth cookies itself applies the same check with `await auth.isCookieAuthenticationAllowed(ctx.req)`: it returns a promise, so never test it without `await`.
 
+## Redirect flows
+
+The flows that end on a page of the app after a redirect (OAuth, SSO) cannot return tokens in a body. In cookie mode, the API sets the cookies before it redirects. In body mode (mobile apps, SPAs without cookies), it redirects with a one-time [handoff code](./magic-link#handoff-codes), bound to the client by PKCE, which the client exchanges at `POST /auth/token`.
+
+The [magic link](./magic-link) needs neither: its page posts the token to the API, with `mode: 'cookie'` for the cookies.
+
 ## An application on another site
 
 The defaults suit an application served from the same site as the API (`app.example.com` and `api.example.com`). For an application on another site (`example.app` for `api.example.com`), the cookies need `sameSite: 'none'`: they are then sent with cross-site requests, and the CSRF protection above is what keeps them safe. Prefer serving the application and the API from the same site when you can.

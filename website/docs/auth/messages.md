@@ -24,6 +24,7 @@ const auth = createAuth({
 | `password_changed` | the address of the account | — |
 | `email_change` | the new address | `url`, `token`, `expiresAt` |
 | `email_changed` | the old address | `newEmail` |
+| `magic_link` | the address to log in | `url`, `token`, `expiresAt`; `userId: null` for an address without account (`magicLink.signUp`) |
 
 Every message has `type`, `to` and `userId`. `send(message, { provider, locale, meta })` also receives the locale of the request (first language of `Accept-Language`), the request (`meta`), and the data provider of the step.
 
@@ -47,6 +48,7 @@ A link opens a page of the app, with the token in its query string. The page pos
 | `email_verification` | `/verify-email?token=…` | `POST /auth/email/verify` |
 | `password_reset` | `/reset-password?token=…` | `POST /auth/password/reset` |
 | `email_change` | `/confirm-email-change?token=…` | `POST /auth/email/change/confirm` |
+| `magic_link` | `/magic-link?token=…` | `POST /auth/magic-link/verify` |
 
 `links.paths` changes the paths; `links.build({ type, token, redirectTo })` replaces the builder, for a mobile deep link for example.
 

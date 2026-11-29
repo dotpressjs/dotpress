@@ -471,6 +471,55 @@ importers:
         specifier: ^5.1.0
         version: 5.1.0(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(@vitest/ui@5.1.0)(vite@8.3.6(@types/node@22.20.5)(esbuild@0.28.2)(yaml@2.9.1))
 
+  examples/saas-auth:
+    dependencies:
+      '@dotpress/adapter-hono':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/adapter-hono
+      '@dotpress/auth':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/auth
+      '@dotpress/core':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/core
+      '@dotpress/mailer':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/mailer
+      '@hono/node-server':
+        specifier: ^2.1.6
+        version: 2.1.6(hono@4.13.17)
+      '@node-saml/node-saml':
+        specifier: ^5.2.0
+        version: 5.2.0
+      '@simplewebauthn/server':
+        specifier: ^14.1.0
+        version: 14.1.0
+      hono:
+        specifier: ^4.13.17
+        version: 4.13.17
+      oauth4webapi:
+        specifier: ^3.8.9
+        version: 3.8.9
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@dotpress/testing':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: ^22.20.5
+        version: 22.20.5
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: ^5.1.0
+        version: 5.1.0(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(@vitest/ui@5.1.0)(vite@8.3.6(@types/node@22.20.5)(esbuild@0.28.2)(yaml@2.9.1))
+      xml-crypto:
+        specifier: ^6.4.0
+        version: 6.4.0
+
   examples/tasks-api:
     dependencies:
       '@dotpress/adapter-fastify':

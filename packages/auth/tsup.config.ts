@@ -1,7 +1,10 @@
 import { defineConfig } from 'tsup'
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: {
+    index: 'src/index.ts',
+    argon2: 'src/argon2/index.ts',
+  },
   format: ['esm'],
   target: 'es2022',
   platform: 'neutral',

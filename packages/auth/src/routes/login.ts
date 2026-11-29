@@ -40,7 +40,7 @@ const loginThrottleKeys = async (
 /** `POST /login`: password login. */
 export const registerLoginRoute = (
   group: RouteGroup,
-  { auth, settings }: RouteContext
+  { auth, settings, passwords }: RouteContext
 ) => {
   const { dataProvider, cookies, clients } = settings
 
@@ -129,10 +129,7 @@ export const registerLoginRoute = (
       const user = await dataProvider.findUserIdentifiers(username)
       // The password is checked even for unknown users, against a dummy
       // hash: both failures take the same time.
-      const passwordValid = await auth.verifyPassword(
-        password,
-        user?.passwordHash
-      )
+      const passwordValid = await passwords.verify(password, user?.passwordHash)
       if (!user) {
         return loginFailed({ ...event, errorType: 'invalid_username' })
       }
@@ -169,17 +166,13 @@ export const registerLoginRoute = (
 
       await settings.onLoginSuccess?.({ ...event, userId: user.userId })
 
-      // Upgrades a hash with another cost (passwordHashRounds raised).
-      if (
-        dataProvider.updatePasswordHash &&
-        user.passwordHash &&
-        auth.passwordNeedsRehash(user.passwordHash)
-      ) {
+      // Upgrades a hash of a legacy hasher, or with other parameters.
+      if (dataProvider.updatePasswordHash && user.passwordHash) {
         try {
-          await dataProvider.updatePasswordHash(
-            user.userId,
-            await auth.rehashPassword(password)
-          )
+          const upgrade = await passwords.rehash(password, user.passwordHash)
+          if (upgrade) {
+            await dataProvider.updatePasswordHash(user.userId, upgrade.hash)
+          }
         } catch (error) {
           logger.warn(
             error instanceof Error ? error : { error },

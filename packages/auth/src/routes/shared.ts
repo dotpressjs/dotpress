@@ -1,6 +1,7 @@
 import { internalError, type DotpressRequest } from '@dotpress/core'
 import type { Auth } from '../auth.js'
 import { AuthError, authRouteError } from '../core/errors.js'
+import type { InternalPasswordService } from '../password/service.js'
 import type {
   IssuedTokens,
   ResolvedAuthOptions,
@@ -13,6 +14,7 @@ export interface RouteContext {
   auth: Auth
   /** Read after the setup of the service (cookie path bound). */
   settings: ResolvedAuthOptions
+  passwords: InternalPasswordService
 }
 
 export const ROUTE_META = { tags: ['auth'] }

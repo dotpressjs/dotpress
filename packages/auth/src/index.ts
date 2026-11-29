@@ -9,10 +9,22 @@ export {
 } from './core/errors.js'
 
 export {
-  generatePasswordHash,
+  createBcryptHasher,
+  hashPassword,
   isPasswordTooLong,
-  type PasswordHashOptions,
+  type BcryptHasherOptions,
+  type HashPasswordOptions,
+  type PasswordHasher,
 } from './password/hasher.js'
+
+export type {
+  PasswordCheck,
+  PasswordIdentifiers,
+  PasswordPolicyOptions,
+  PasswordRule,
+} from './password/policy.js'
+
+export type { PasswordService } from './password/service.js'
 
 export {
   requireAuth,
@@ -45,6 +57,7 @@ export type {
   LoginThrottleOptions,
   LogoutScope,
   NewRefreshToken,
+  PasswordOptions,
   RateLimit,
   RefreshTokenData,
   RefreshTokenReuseEvent,

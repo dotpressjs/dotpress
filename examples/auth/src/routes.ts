@@ -79,7 +79,7 @@ export const usersRouter = (auth: Auth, store: Store) => {
       }
       const user = await store.users.create({
         username: req.body.username,
-        passwordHash: await auth.hashPassword(req.body.password),
+        passwordHash: await auth.passwords.hash(req.body.password),
       })
       return toPublicUser(user)
     },
@@ -102,7 +102,7 @@ export const usersRouter = (auth: Auth, store: Store) => {
     handler: async ({ req, user }) => {
       const stored = await store.users.get(user.id)
       if (
-        !(await auth.verifyPassword(
+        !(await auth.passwords.verify(
           req.body.currentPassword,
           stored?.passwordHash
         ))
@@ -111,7 +111,7 @@ export const usersRouter = (auth: Auth, store: Store) => {
       }
       await store.users.setPasswordHash(
         user.id,
-        await auth.hashPassword(req.body.newPassword)
+        await auth.passwords.hash(req.body.newPassword)
       )
       // A stolen session must not survive a password change.
       await auth.revokeUserSessions(user.id)

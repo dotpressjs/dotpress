@@ -1,4 +1,5 @@
 import { expressAdapter } from '@dotpress/adapter-express'
+import { createBcryptHasher } from '@dotpress/auth'
 import { createMemoryLogger } from '@dotpress/testing'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createNotesApp } from '../src/app.ts'
@@ -23,7 +24,7 @@ beforeAll(async () => {
     keys: generateKeys(),
     store: createStore(),
     issuer: 'https://api.example.com',
-    passwordHashRounds: 4,
+    passwordHasher: createBcryptHasher({ rounds: 4 }),
     logger: createMemoryLogger(),
   })
   const { port } = await app.listen(0, '127.0.0.1')

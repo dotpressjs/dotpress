@@ -3,17 +3,19 @@ import type {
   DotpressResponse,
   PluginCors,
 } from '@dotpress/core'
-import bcrypt from 'bcryptjs'
 import type { JWK } from 'jose'
 import { ALGORITHM, importKeys, type ImportedKeys } from './core/keys.js'
 import { createRefreshService } from './core/refresh.js'
-import { toHex } from './core/secrets.js'
 import { createSessionPolicy } from './core/sessions.js'
 import { createTokenService } from './core/tokens.js'
 import { isCookieAuthenticationAllowed } from './csrf.js'
 import { resolveCookies } from './options/cookies.js'
 import { resolveSettings } from './options/resolve.js'
-import { BCRYPT_HASH, generatePasswordHash } from './password/hasher.js'
+import {
+  createPasswordService,
+  type InternalPasswordService,
+  type PasswordService,
+} from './password/service.js'
 import { resolveFeatures, type EnabledFeature } from './features/registry.js'
 import type {
   AuthInitOptions,
@@ -109,29 +111,10 @@ export interface Auth {
    */
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
   /**
-   * Hashes a password with bcrypt, with `passwordHashRounds`. Throws a
-   * `RangeError` for passwords longer than 72 bytes (see
-   * `isPasswordTooLong()`).
+   * Password hashing, verification and policy, with the `password`
+   * setting.
    */
-  hashPassword(password: string): Promise<string>
-  /** Whether a bcrypt hash has another cost than `passwordHashRounds`. */
-  passwordNeedsRehash(passwordHash: string): boolean
-  /**
-   * Hashes a verified password with `passwordHashRounds`, to upgrade its
-   * stored hash. Unlike `hashPassword()`, it accepts passwords longer than
-   * 72 bytes, created before the check.
-   */
-  rehashPassword(password: string): Promise<string>
-  /**
-   * Verifies a password against its bcrypt hash. Without valid hash
-   * (unknown user, account without password), it compares the password
-   * with a dummy hash and returns `false`: the answer takes the same time,
-   * and does not reveal whether the account exists.
-   */
-  verifyPassword(
-    password: string,
-    passwordHash: string | null | undefined
-  ): Promise<boolean>
+  readonly passwords: PasswordService
 }
 
 /** What `authPlugin()` needs of an auth service, besides its methods. */
@@ -139,6 +122,8 @@ export interface AuthInternals {
   readonly settings: ResolvedAuthOptions
   /** Features enabled by the options: `authPlugin()` registers their routes. */
   readonly features: readonly EnabledFeature[]
+  /** Password service, with the login upgrade of the hashes. */
+  readonly passwords: InternalPasswordService
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -179,17 +164,8 @@ export const createAuth = (input: AuthOptions): Auth => {
     return keys
   }
 
-  let dummyHash: Promise<string> | undefined
-  /** Hash of a random password, with the configured cost. */
-  const getDummyHash = () => {
-    dummyHash ??= bcrypt.hash(
-      toHex(crypto.getRandomValues(new Uint8Array(16))),
-      settings.passwordHashRounds
-    )
-    return dummyHash
-  }
-
   const sessions = createSessionPolicy(settings)
+  const passwords = createPasswordService(settings.password)
   const tokens = createTokenService(settings, getKeys, sessions)
   const refresh = createRefreshService(settings, getKeys, sessions, tokens)
 
@@ -317,36 +293,24 @@ export const createAuth = (input: AuthOptions): Auth => {
       }
     },
 
-    hashPassword: (password) =>
-      generatePasswordHash(password, { rounds: settings.passwordHashRounds }),
-
-    passwordNeedsRehash: (passwordHash) =>
-      BCRYPT_HASH.test(passwordHash) &&
-      bcrypt.getRounds(passwordHash) !== settings.passwordHashRounds,
-
-    // No length check: the password was verified, and a longer V1 password
-    // is truncated the same way.
-    rehashPassword: (password) =>
-      bcrypt.hash(password, settings.passwordHashRounds),
-
-    async verifyPassword(password, passwordHash) {
-      if (typeof passwordHash === 'string' && BCRYPT_HASH.test(passwordHash)) {
-        return bcrypt.compare(password, passwordHash)
-      }
-      await bcrypt.compare(password, await getDummyHash())
-      return false
+    passwords: {
+      hash: (password) => passwords.hash(password),
+      verify: (password, hash) => passwords.verify(password, hash),
+      needsRehash: (hash) => passwords.needsRehash(hash),
+      check: (password, identifiers) => passwords.check(password, identifiers),
     },
   }
 
   internals.set(auth, {
     settings,
     features,
+    passwords,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors
       // The dummy hash is computed now: otherwise, the first login of an
       // unknown user would take longer.
-      await Promise.all([getKeys(), getDummyHash()])
+      await Promise.all([getKeys(), passwords.prepare()])
     },
   })
   return auth

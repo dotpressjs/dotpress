@@ -1,5 +1,5 @@
 import { expressAdapter } from '@dotpress/adapter-express'
-import { generatePasswordHash } from '@dotpress/auth'
+import { hashPassword } from '@dotpress/auth'
 import { createNotesApp } from './app.ts'
 import { loadKeys } from './keys.ts'
 import { createStore } from './store.ts'
@@ -18,7 +18,7 @@ const store = createStore()
 if (process.env.ADMIN_PASSWORD) {
   await store.users.create({
     username: process.env.ADMIN_USERNAME ?? 'admin',
-    passwordHash: await generatePasswordHash(process.env.ADMIN_PASSWORD),
+    passwordHash: await hashPassword(process.env.ADMIN_PASSWORD),
     role: 'admin',
   })
 }

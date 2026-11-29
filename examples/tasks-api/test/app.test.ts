@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createBcryptHasher } from '@dotpress/auth'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadKeys } from '../src/features/auth/keys.ts'
 import { loadConfig, requireInProduction } from '../src/config.ts'
@@ -95,8 +96,9 @@ describe('files', () => {
 
   it('seeds the demo data once', async () => {
     const db = openDatabase(join(dir, 'tasks.db'))
-    expect(await seedDemo(db, 4)).toMatchObject({ created: true })
-    expect(await seedDemo(db, 4)).toEqual({ created: false })
+    const hasher = createBcryptHasher({ rounds: 4 })
+    expect(await seedDemo(db, hasher)).toMatchObject({ created: true })
+    expect(await seedDemo(db, hasher)).toEqual({ created: false })
     const tasks = db.prepare('SELECT COUNT(*) AS count FROM tasks').get()
     expect(tasks).toEqual({ count: 3 })
     db.close()

@@ -58,13 +58,7 @@ export interface Auth {
   ): void
   clearAuthCookies(res: DotpressResponse): void
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
-  hashPassword(password: string): Promise<string>
-  passwordNeedsRehash(passwordHash: string): boolean
-  rehashPassword(password: string): Promise<string>
-  verifyPassword(
-    password: string,
-    passwordHash: string | null | undefined
-  ): Promise<boolean>
+  readonly passwords: PasswordService
 }
 
 export interface AuthCookieOptions {
@@ -109,7 +103,7 @@ export interface AuthOptions {
   beforeLogin?: (
     event: BeforeLoginEvent
   ) => Promise<HttpError | void> | HttpError | void
-  passwordHashRounds?: number
+  password?: PasswordOptions
   usernameClaim?: boolean
   refreshTokenReuseInterval?: Duration
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
@@ -153,6 +147,10 @@ export interface AuthenticatedContext {
   auth: AuthSession
 }
 
+export interface BcryptHasherOptions {
+  rounds?: number
+}
+
 export interface BeforeLoginEvent {
   username: string
   clientId: string
@@ -181,6 +179,10 @@ export interface DataProvider {
   findUserIdentifiers(username: string): Promise<UserIdentifiers | undefined>
   isSessionRevoked?(sessionId: string): Promise<boolean>
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+}
+
+export interface HashPasswordOptions {
+  hasher?: PasswordHasher
 }
 
 export interface IssuedTokens extends TokenPair {
@@ -231,8 +233,53 @@ export interface NewRefreshToken {
   expiresAt: Date
 }
 
-export interface PasswordHashOptions {
-  rounds?: number
+export type PasswordCheck =
+  | {
+      valid: true
+    }
+  | {
+      valid: false
+      rule: PasswordRule
+    }
+
+export interface PasswordHasher {
+  readonly id: string
+  hash(password: string): Promise<string>
+  verify(password: string, hash: string): Promise<boolean>
+  owns(hash: string): boolean
+  needsRehash(hash: string): boolean
+  readonly maxBytes?: number
+}
+
+export interface PasswordIdentifiers {
+  email?: string | undefined
+  username?: string | undefined
+}
+
+export interface PasswordOptions {
+  hasher?: PasswordHasher
+  legacyHashers?: readonly PasswordHasher[]
+  policy?: PasswordPolicyOptions
+}
+
+export interface PasswordPolicyOptions {
+  minLength?: number
+  maxLength?: number
+  forbidIdentifier?: boolean
+  isCompromised?: (password: string) => boolean | Promise<boolean>
+}
+
+export type PasswordRule =
+  'min_length' | 'max_length' | 'contains_identifier' | 'compromised'
+
+export interface PasswordService {
+  hash(password: string): Promise<string>
+  verify(password: string, hash: string | null | undefined): Promise<boolean>
+  needsRehash(hash: string): boolean
+  check(
+    password: string,
+    identifiers?: PasswordIdentifiers
+  ): Promise<PasswordCheck>
 }
 
 export interface RateLimit {
@@ -301,9 +348,13 @@ export declare const authPlugin: (
 
 export declare const createAuth: (input: AuthOptions) => Auth
 
-export declare const generatePasswordHash: (
+export declare const createBcryptHasher: (
+  options?: BcryptHasherOptions
+) => PasswordHasher
+
+export declare const hashPassword: (
   password: string,
-  options?: PasswordHashOptions
+  options?: HashPasswordOptions
 ) => Promise<string>
 
 export declare const isPasswordTooLong: (password: string) => boolean

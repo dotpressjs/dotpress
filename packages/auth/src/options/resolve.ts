@@ -14,6 +14,7 @@ import type {
 } from '../types.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
+import { resolvePassword } from './password.js'
 
 const DEFAULT_IDLE_TIMEOUT = 14 * 24 * 60 * 60
 
@@ -30,7 +31,7 @@ const OPTIONS = [
   'onLoginSuccess',
   'loginThrottle',
   'beforeLogin',
-  'passwordHashRounds',
+  'password',
   'usernameClaim',
   'refreshTokenReuseInterval',
   'onRefreshTokenReuse',
@@ -153,6 +154,11 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
       'createAuth(): refreshTokenTTLInDays is replaced by session.idleTimeout.'
     )
   }
+  if ('passwordHashRounds' in settings) {
+    throw new TypeError(
+      'createAuth(): passwordHashRounds is replaced by password.hasher: createBcryptHasher({ rounds }).'
+    )
+  }
   if (
     typeof settings.keys === 'object' &&
     settings.keys !== null &&
@@ -208,15 +214,6 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
       'createAuth(): clients.allowed must be a non-empty list of client identifiers.'
     )
   }
-  const rounds = settings.passwordHashRounds
-  if (
-    rounds !== undefined &&
-    (!Number.isInteger(rounds) || rounds < 4 || rounds > 31)
-  ) {
-    throw new RangeError(
-      'createAuth(): passwordHashRounds must be an integer between 4 and 31.'
-    )
-  }
   for (const origin of settings.cookies?.trustedOrigins ?? []) {
     let valid = false
     try {
@@ -269,7 +266,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     onLoginSuccess: settings.onLoginSuccess,
     loginThrottle: resolveLoginThrottle(settings.loginThrottle),
     beforeLogin: settings.beforeLogin,
-    passwordHashRounds: settings.passwordHashRounds ?? 12,
+    password: resolvePassword(settings.password),
     usernameClaim: settings.usernameClaim ?? false,
     refreshTokenReuseInterval: optional('refreshTokenReuseInterval', 10, 0),
     onRefreshTokenReuse: settings.onRefreshTokenReuse,

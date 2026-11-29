@@ -1,4 +1,8 @@
-import { createAuth, type KeyPairOptions } from '@dotpress/auth'
+import {
+  createAuth,
+  type KeyPairOptions,
+  type PasswordHasher,
+} from '@dotpress/auth'
 import type { Store } from './store.ts'
 
 // Type of ctx.user: what dataProvider.findUserById() returns.
@@ -15,21 +19,23 @@ export interface AuthOptions {
   store: Store
   /** `iss` claim of the tokens: the URL of the API, per environment. */
   issuer: string
-  /** bcrypt cost. Defaults to 12 (about 200 ms per login). */
-  passwordHashRounds?: number
+  /** Password hasher. Defaults to bcrypt, cost 12 (about 200 ms per login). */
+  passwordHasher?: PasswordHasher
 }
 
 export const createAuthService = ({
   keys,
   store,
   issuer,
-  passwordHashRounds,
+  passwordHasher,
 }: AuthOptions) =>
   createAuth({
     keys,
     issuer,
     dataProvider: store.dataProvider,
-    ...(passwordHashRounds !== undefined && { passwordHashRounds }),
+    ...(passwordHasher !== undefined && {
+      password: { hasher: passwordHasher },
+    }),
     // Clients choose at login: { mode: 'cookie' } for browsers (both tokens
     // in httpOnly cookies, out of reach of the JavaScript of the page), the
     // body otherwise (mobile apps, other services).

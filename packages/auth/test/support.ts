@@ -7,8 +7,10 @@ import { sha256, toHex } from '../src/core/secrets.js'
 import type { AuthInitOptions } from '../src/types.js'
 import {
   authPlugin,
+  createBcryptHasher,
   createAuth,
   type AuthPluginOptions,
+  type PasswordHasher,
   type Auth,
   type AuthOptions,
   type DataProvider,
@@ -66,6 +68,23 @@ export const ACCESS_COOKIE = '__Host-dotpress_access_token'
 export const REFRESH_COOKIE = '__Secure-dotpress_refresh_token'
 
 export const TEST_HASH_ROUNDS = 4
+
+/** Password settings of the test services: bcrypt with a low cost. */
+export const TEST_PASSWORD = {
+  hasher: createBcryptHasher({ rounds: TEST_HASH_ROUNDS }),
+}
+
+/**
+ * A hasher that stores passwords in clear (`plain:<password>`), to tell its
+ * hashes from the bcrypt ones in the tests.
+ */
+export const plainHasher: PasswordHasher = {
+  id: 'plain',
+  hash: async (password) => `plain:${password}`,
+  verify: async (password, hash) => hash === `plain:${password}`,
+  owns: (hash) => hash.startsWith('plain:'),
+  needsRehash: () => false,
+}
 
 interface StoredUser {
   id: string
@@ -184,7 +203,7 @@ export const createAuthApp = async (options: AuthAppOptions = {}) => {
     keys,
     dataProvider: store.provider,
     issuer: 'https://api.example.com',
-    passwordHashRounds: TEST_HASH_ROUNDS,
+    password: TEST_PASSWORD,
     ...options.settings,
   })
 

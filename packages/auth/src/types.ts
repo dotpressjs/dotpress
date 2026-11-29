@@ -38,6 +38,7 @@ import type {
 } from './mfa/types.js'
 import type { PasskeysFeature, PasskeyStore } from './passkeys/types.js'
 import type { IdentityStore, OAuthFeature } from './oauth/types.js'
+import type { SsoFeature } from './sso/types.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -334,6 +335,8 @@ export type LoginErrorType =
   | 'account_suspended'
   | 'account_disabled'
   | 'email_not_verified'
+  /** Valid password, the address logs in with SSO (`SSO_REQUIRED`). */
+  | 'sso_required'
 
 export interface LoginFailedEvent {
   username: string
@@ -426,6 +429,8 @@ export interface RateLimitsOptions {
   passkeys?: { ip?: RateLimits }
   /** OAuth flows started per IP address. Defaults to 30 per 15 minutes. */
   oauth?: { ip?: RateLimits }
+  /** SSO flows started and discoveries per IP address. Defaults to 30 per 15 minutes. */
+  sso?: { ip?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -449,6 +454,7 @@ export interface ResolvedRateLimits {
   mfa: ResolvedGroup<'sendCode'>
   passkeys: ResolvedGroup<'ip'>
   oauth: ResolvedGroup<'ip'>
+  sso: ResolvedGroup<'ip'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -846,6 +852,12 @@ export interface AuthOptions {
    * `secrets` (state cookie) and `redirects`. Off by default.
    */
   oauth?: OAuthFeature
+  /**
+   * Enterprise SSO: OIDC and SAML connections per tenant, discovery and
+   * enforcement by email domain. `createSso()` of `@dotpress/auth/sso`;
+   * needs `secrets` (state cookie) and `redirects`. Off by default.
+   */
+  sso?: SsoFeature
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -893,6 +905,7 @@ export interface ResolvedAuthOptions extends Required<
     | 'mfa'
     | 'passkeys'
     | 'oauth'
+    | 'sso'
   >
 > {
   /** In seconds. */
@@ -928,6 +941,7 @@ export interface ResolvedAuthOptions extends Required<
   mfa: ResolvedMfaOptions | undefined
   passkeys: PasskeysFeature | undefined
   oauth: OAuthFeature | undefined
+  sso: SsoFeature | undefined
 }
 
 /**

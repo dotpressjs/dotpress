@@ -76,6 +76,8 @@ export default defineConfig(
       'packages/cache/src/als.ts',
       // argon2id of node:crypto, outside the main entry.
       'packages/auth/src/argon2/**',
+      // SAML (node:crypto, @node-saml/node-saml), outside the main entry.
+      'packages/auth/src/saml/**',
     ],
     rules: {
       'no-restricted-imports': [

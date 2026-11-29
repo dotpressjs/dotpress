@@ -36,12 +36,13 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `mfa` | off | `{ required?, totp?, email?, sms?, recoveryCodes?, trustedDevices?, maxFactors?, challenge? }`. See [Multi-factor authentication](/auth/mfa). |
 | `passkeys` | off | `createPasskeys({ rpName, rpId, origins, … })` of `@dotpress/auth/passkeys`. See [Passkeys](/auth/passkeys). |
 | `oauth` | off | `createOAuth({ providers, redirectBaseUrl, signUp?, linking?, storeTokens? })` of `@dotpress/auth/oauth`; needs `secrets.keys` and `redirects.allowed`. See [Social login](/auth/oauth). |
+| `sso` | off | `createSso({ baseUrl, resolveUser, connections \| findConnection, discover?, trustIdpMfa?, replayStore?, protocols?, fetch? })` of `@dotpress/auth/sso`, with `createSamlProtocol()` of `@dotpress/auth/saml` for SAML; needs `secrets.keys`, `redirects.allowed` and a replay store (`replayStore` or `rateLimits`). See [Enterprise SSO](/auth/sso). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys?, oauth? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes); `oauth.ip` (30 flows started per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys?, oauth?, sso? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes); `oauth.ip` (30 flows started per 15 minutes); `sso.ip` (30 SSO flows started and discoveries per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
-| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled` or `email_not_verified`. |
+| `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled`, `email_not_verified` or `sso_required`. |
 | `password.hasher` | `createBcryptHasher()` (cost 12) | Hashes new passwords, and the dummy hash compared for unknown users. See [Hashers](/auth/passwords#hashers). |
 | `password.legacyHashers` | `[]` | Hashers that only verify existing hashes, upgraded at login. |
 | `password.policy` | `{ minLength: 8, maxLength: 128, forbidIdentifier: true }` | Rules of `auth.passwords.check()`, plus an optional `isCompromised(password)`. See [Password policy](/auth/passwords#password-policy). |
@@ -84,7 +85,7 @@ authPlugin(auth, { prefix: '/auth', routes: true, jwks: false })
 | Option | Default | Description |
 | --- | --- | --- |
 | `prefix` | `'/auth'` | Prefix of the routes. |
-| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal), `{ oauth: false }` (`/oauth/:provider/start`, `/callback` and `/link`), `{ identities: false }` (`GET /identities`, `DELETE /identities/:id`)… |
+| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal), `{ oauth: false }` (`/oauth/:provider/start`, `/callback` and `/link`), `{ identities: false }` (`GET /identities`, `DELETE /identities/:id`), `{ ssoDiscover: false }` (`POST /sso/discover`), `{ sso: false }` (`/sso/:connectionId/start`, the callbacks and the SAML metadata)… |
 | `jwks` | `false` | Publishes the public keys at `GET /.well-known/jwks.json`, cached 5 minutes. |
 
 The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the `bearerAuth` security scheme (`AUTH_SECURITY_SCHEMES`) for OpenAPI.
@@ -117,6 +118,8 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 | `POST /auth/passkeys/registration/options`, `POST /auth/passkeys/registration`, `GET /auth/passkeys`, `PATCH /auth/passkeys/:id`, `DELETE /auth/passkeys/:id` | —, `{ challengeToken, response, name? }`, —, `{ name }`, — | With `passkeys`. See [Managing the passkeys](/auth/passkeys#managing-the-passkeys). |
 | `GET /auth/oauth/:provider/start`, `GET`, `POST /auth/oauth/:provider/callback` | `?redirectTo&mode&codeChallenge`, the parameters of the provider | `302` to the provider, `302` to `redirectTo` with the cookies, `?challenge=`, `?code=`, `?linked=` or `?error=`. With `oauth`; `POST` for the `form_post` providers. See [Social login](/auth/oauth#login). |
 | `POST /auth/oauth/:provider/link`, `GET /auth/identities`, `DELETE /auth/identities/:id` | `{ redirectTo? }`, —, — | `{ url }`, `{ identities }`, `{ status: 'removed' }`. With `oauth`. See [Linking](/auth/oauth#linking). |
+| `POST /auth/sso/discover` | `{ email }` | `{ connectionId, enforced }` or `{ connectionId: null }`. With `sso.discover`. See [Discovery and enforcement](/auth/sso#discovery-and-enforcement). |
+| `GET /auth/sso/:connectionId/start`, `GET /auth/sso/:connectionId/oidc/callback`, `POST /auth/sso/:connectionId/saml/acs`, `GET /auth/sso/:connectionId/saml/metadata` | `?redirectTo&mode&codeChallenge`, the parameters of the IdP, the form of the IdP, — | `302` to the IdP; `302` (OIDC) or `303` (SAML) to `redirectTo` with the cookies, `?challenge=`, `?code=` or `?error=`; the SAML metadata. With `sso`. See [Enterprise SSO](/auth/sso#login). |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -160,7 +163,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `409` | `PASSWORD_NOT_SET` | Password change of an account without password |
 | `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
 | `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
-| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change), or an OAuth provider that does not answer |
+| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change), or an OAuth provider or OpenID Connect IdP that does not answer |
 | `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, with `handoff.pkce: 'required'` |
 | `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
@@ -177,6 +180,10 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `OAUTH_EMAIL_NOT_VERIFIED` | A new provider account without verified address |
 | `409` | `ACCOUNT_LINK_REQUIRED`, `IDENTITY_ALREADY_LINKED` | An account uses the address of the provider account, with `oauth.linking: 'explicit'`; the provider account is linked to another user |
 | `404` | `IDENTITY_NOT_FOUND` | An unknown identity, or an identity of another user |
+| `404` | `SSO_NOT_CONFIGURED` | An unknown or disabled SSO connection |
+| `401` | `SSO_ASSERTION_INVALID` | An invalid answer of the IdP (signature, issuer, audience, expiration, request, replay) |
+| `403` | `SSO_REJECTED` | `ssoRejected(reason)` thrown by `resolveUser`, or an IdP account linked to another user, with `data.reason` |
+| `403` | `SSO_REQUIRED` | Another way in for an address whose domain enforces SSO, with `data.connectionId` |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -215,6 +222,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.challenge.passkeyOptions()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.passkeyOptions()`, `stepUp.verify()`, `trustedDevices.list()`, `trustedDevices.revoke()`, `trustedDevices.revokeAll()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
 | `passkeys.login.options()`, `passkeys.login.verify()`, `passkeys.registration.options()`, `passkeys.registration.verify()`, `passkeys.list()`, `passkeys.rename()`, `passkeys.remove()` | With `passkeys`. See [Passkeys](/auth/passkeys#services). |
 | `oauth.start()`, `oauth.callback()`, `oauth.identities.list()`, `oauth.identities.unlink()` | With `oauth`. See [Social login](/auth/oauth#services). |
+| `sso.discover()`, `sso.start()`, `sso.finish()`, `sso.metadata()` | With `sso`. See [Enterprise SSO](/auth/sso#services). |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |
@@ -286,7 +294,7 @@ interface DataProvider {
   mfa?: MfaStore // optional: second factors and recovery codes
   trustedDevices?: TrustedDeviceStore // optional: devices that skip the second factor
   passkeys?: PasskeyStore // optional: passkeys
-  identities?: IdentityStore // optional: OAuth provider accounts
+  identities?: IdentityStore // optional: OAuth and SSO provider accounts
 }
 ```
 

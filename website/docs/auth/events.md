@@ -40,14 +40,14 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | Event | Fields |
 | --- | --- |
 | `login.succeeded` | `method`, `clientId` |
-| `login.failed` | `method`, `reason` (`unknown_user`, `invalid_password`, `invalid_role`, `locked`, `account_suspended`, `account_disabled`, `email_not_verified`), `identifierHash` |
+| `login.failed` | `method`, `reason` (`unknown_user`, `invalid_password`, `invalid_role`, `locked`, `account_suspended`, `account_disabled`, `email_not_verified`, `sso_required`), `identifierHash` |
 | `login.locked` | `identifierHash`: a login rate limit counter crossed its limit |
 | `password.rehashed` | `fromHasher`, `toHasher`: a hash upgraded at login |
 | `session.created` | `method` (`password` at login, `token` for `generateTokensForUser()`, `impersonation`), `amr`, `actorId` for an impersonation, `expiresAt` with an absolute timeout |
 | `session.revoked` | `reason` (`logout`, `user_revoked`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`…) |
 | `session.revoked_all` | `reason` (`logout_all`, `revoked_others`, `admin` by `revokeUserSessions()`, `account_disabled`…), with the sessions store `count` and `exceptSessionId` |
 | `session.token_reuse_detected` | `accessTokenId`: a used refresh token came back, its session is revoked |
-| `user.signed_up` | `method`: an account created by [sign-up](./sign-up), with `provider` for a [social login](./oauth) |
+| `user.signed_up` | `method`: an account created by [sign-up](./sign-up), with `provider` for a [social login](./oauth) or an [SSO](./sso) login (`sso:<connectionId>`) |
 | `user.email_verified` | — |
 | `password.reset_requested` | —: a reset link sent, for existing accounts only |
 | `password.reset` | — |
@@ -70,6 +70,8 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `passkey.counter_invalid` | `passkeyId`: a [cloned passkey](./passkeys#cloned-passkeys), refused |
 | `identity.linked` | `identityId`, `provider`: a provider account [linked](./oauth#linking), by a link flow or by its verified address |
 | `identity.unlinked` | `identityId`, `provider` |
+| `sso.login_succeeded` | `connectionId`: an [SSO](./sso) login |
+| `sso.login_failed` | `connectionId`, `reason`: the error code of a refused SSO login (`SSO_ASSERTION_INVALID`, `SSO_REJECTED`…) |
 
 `identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
 

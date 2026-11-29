@@ -142,6 +142,7 @@ export type AuthErrorCode =
   | MfaErrorCode
   | PasskeyErrorCode
   | OAuthErrorCode
+  | SsoErrorCode
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -176,6 +177,8 @@ export type AuthEvent =
   | PasskeyCounterInvalidEvent
   | IdentityLinkedEvent
   | IdentityUnlinkedEvent
+  | SsoLoginSucceededEvent
+  | SsoLoginFailedEvent
 
 export type AuthMessage =
   | {
@@ -288,6 +291,7 @@ export interface AuthOptions {
   mfa?: MfaOptions
   passkeys?: PasskeysFeature
   oauth?: OAuthFeature
+  sso?: SsoFeature
 }
 
 export interface AuthPasswords extends PasswordService {
@@ -326,6 +330,7 @@ export type AuthRouteErrorCode =
   | MfaErrorCode
   | PasskeyErrorCode
   | OAuthErrorCode
+  | SsoErrorCode
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
@@ -362,6 +367,8 @@ export type AuthRouteName =
   | 'passkeys'
   | 'oauth'
   | 'identities'
+  | 'ssoDiscover'
+  | 'sso'
 
 export type AuthServices<O extends AuthOptions> = Service<
   O,
@@ -381,7 +388,8 @@ export type AuthServices<O extends AuthOptions> = Service<
       }
     : unknown) &
   Service<O, 'passkeys', PasskeysService> &
-  Service<O, 'oauth', OAuthService>
+  Service<O, 'oauth', OAuthService> &
+  Service<O, 'sso', SsoService>
 
 export interface AuthSession {
   readonly userId: string
@@ -660,6 +668,7 @@ export type LoginErrorType =
   | 'account_suspended'
   | 'account_disabled'
   | 'email_not_verified'
+  | 'sso_required'
 
 export interface LoginFailedEvent {
   username: string
@@ -683,6 +692,7 @@ export type LoginFailureReason =
   | 'account_suspended'
   | 'account_disabled'
   | 'email_not_verified'
+  | 'sso_required'
 
 export interface LoginLockedEvent extends EventBase {
   type: 'login.locked'
@@ -1162,6 +1172,16 @@ export interface OAuthService {
   }
 }
 
+export interface OidcSsoConnection {
+  id: string
+  protocol: 'oidc'
+  issuer: string
+  clientId: string
+  clientSecret: string
+  scopes?: readonly string[]
+  enabled: boolean
+}
+
 export interface PasskeyChallenge {
   challengeToken: string
   expiresAt: Date
@@ -1456,6 +1476,9 @@ export interface RateLimitsOptions {
   oauth?: {
     ip?: RateLimits
   }
+  sso?: {
+    ip?: RateLimits
+  }
 }
 
 export interface RedirectsOptions {
@@ -1504,9 +1527,27 @@ export interface ResolvedPasskeysOptions {
   challengeTtl: number
 }
 
+export interface ResolvedSsoOptions {
+  trustIdpMfa: boolean
+  replayStore: RateLimitStore | undefined
+  baseUrl: string
+}
+
 export interface RevokedSession {
   userId: string
   sessionId: string | undefined
+}
+
+export interface SamlSsoConnection {
+  id: string
+  protocol: 'saml'
+  idpEntityId: string
+  idpSsoUrl: string
+  idpCertificates: readonly string[]
+  signRequests?: boolean
+  wantAssertionsSigned?: boolean
+  allowIdpInitiated?: boolean
+  enabled: boolean
 }
 
 export interface SecretKey {
@@ -1680,6 +1721,117 @@ export type SignUpResult =
 
 export interface SignUpService {
   register(input: SignUpInput, context?: ServiceContext): Promise<SignUpResult>
+}
+
+export type SsoCallbackResult =
+  | {
+      mode: 'cookie'
+      redirectTo: string
+      result: LoginResult
+    }
+  | {
+      mode: 'body'
+      redirectTo: string
+      code: string
+    }
+
+export type SsoConnection = OidcSsoConnection | SamlSsoConnection
+
+export interface SsoDiscovery {
+  connectionId: string
+  enforced: boolean
+}
+
+export type SsoErrorCode = (typeof SSO_CODES)[number]
+
+export interface SsoFeature {
+  readonly options: ResolvedSsoOptions
+  findConnection(connectionId: string): Promise<SsoConnection | undefined>
+  readonly discover:
+    ((email: string) => Promise<SsoDiscovery | undefined>) | undefined
+  resolveUser(input: SsoResolveUserInput): Promise<SsoResolvedUser>
+  protocolOf(connection: SsoConnection): SsoProtocol
+}
+
+export type SsoFlow = Readonly<Record<string, string>>
+
+export interface SsoLoginFailedEvent extends EventBase {
+  type: 'sso.login_failed'
+  connectionId: string
+  reason: string
+}
+
+export interface SsoLoginSucceededEvent extends EventBase {
+  type: 'sso.login_succeeded'
+  userId: string
+  connectionId: string
+}
+
+export type SsoMode = 'cookie' | 'body'
+
+export interface SsoProfile {
+  subject: string
+  email: string | undefined
+  emailVerified: boolean
+  name: string | undefined
+  attributes: Record<string, unknown>
+  mfa: boolean
+}
+
+export interface SsoProtocol {
+  readonly protocol: SsoConnection['protocol']
+  start(input: { connection: SsoConnection; urls: SsoUrls }): Promise<{
+    url: URL
+    flow: SsoFlow
+  }>
+  finish(input: {
+    connection: SsoConnection
+    urls: SsoUrls
+    parameters: URLSearchParams
+    flow: SsoFlow | undefined
+    remember(id: string, expiresAt: Date): Promise<boolean>
+  }): Promise<SsoProfile>
+  metadata?(input: { connection: SsoConnection; urls: SsoUrls }): string
+}
+
+export interface SsoResolveUserInput {
+  connection: SsoConnection
+  profile: SsoProfile
+  existingUserId: string | undefined
+  provider: string
+}
+
+export interface SsoResolvedUser {
+  userId: string
+  created?: boolean
+}
+
+export interface SsoService {
+  discover(email: string): Promise<SsoDiscovery | undefined>
+  start(input: {
+    connectionId: string
+    mode: SsoMode
+    redirectTo?: string
+    codeChallenge?: string
+  }): Promise<{
+    url: URL
+    state: string
+    protocol: SsoConnection['protocol']
+  }>
+  finish(input: {
+    connectionId: string
+    protocol: SsoConnection['protocol']
+    parameters: URLSearchParams
+    state: string | undefined
+    meta?: RequestMeta
+    trustedDeviceToken?: string
+  }): Promise<SsoCallbackResult>
+  metadata(connectionId: string): Promise<string>
+}
+
+export interface SsoUrls {
+  callback: string
+  entityId: string
 }
 
 export interface StepUpService {
@@ -1983,6 +2135,8 @@ export declare const requireRole: (
 ) => _dotpress_core.Middleware<AuthenticatedContext>
 
 export declare const signUpRejected: (reason: string) => AuthError
+
+export declare const ssoRejected: (reason: string) => AuthError
 ```
 
 ## Not exported
@@ -2037,6 +2191,13 @@ declare const PASSKEY_CODES: readonly [
   'PASSKEY_LIMIT_REACHED',
   'PASSKEY_NOT_FOUND',
   'LAST_LOGIN_METHOD',
+]
+
+declare const SSO_CODES: readonly [
+  'SSO_NOT_CONFIGURED',
+  'SSO_ASSERTION_INVALID',
+  'SSO_REJECTED',
+  'SSO_REQUIRED',
 ]
 
 type Service<O, Key extends string, S> =

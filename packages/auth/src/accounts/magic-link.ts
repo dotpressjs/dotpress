@@ -3,6 +3,7 @@ import type { RequestMeta } from '../types.js'
 import { completeLogin, type LoginResult } from './login.js'
 import {
   assertCodeVerifier,
+  assertNoSsoEnforcement,
   consumeLinkToken,
   dummyLinkToken,
   isCodeChallenge,
@@ -67,6 +68,7 @@ export const createMagicLinkService = (kit: AccountsKit): MagicLinkService => ({
       )
     }
     const email = normalizeEmail(input.email)
+    await assertNoSsoEnforcement(settings, email)
     const account = await settings.dataProvider.users!.findByEmail!(email)
     if (!account && !settings.magicLink!.signUp) {
       await dummyLinkToken()

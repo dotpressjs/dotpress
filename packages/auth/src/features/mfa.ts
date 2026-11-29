@@ -14,6 +14,11 @@ export const mfaFeature: AuthFeature<ResolvedMfaOptions> = {
   resolve(settings) {
     const { mfa } = settings
     if (!mfa) return undefined
+    if (!mfa.totp && !mfa.email && !mfa.sms && !settings.passkeys) {
+      throw new TypeError(
+        'createAuth(): mfa needs at least one factor: mfa.totp, mfa.email, mfa.sms or passkeys.'
+      )
+    }
     if ((mfa.email || mfa.sms) && !settings.messages) {
       throw new TypeError(
         'createAuth(): mfa.email and mfa.sms require messages (messages.send()).'

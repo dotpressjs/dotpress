@@ -45,6 +45,7 @@ export type AuthErrorCode =
   /** `data.maxAgeSeconds` and `data.methods`: authenticate again. */
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
+  | PasskeyErrorCode
 
 const MFA_CODES = [
   /** Unknown, expired or exhausted challenge (401). */
@@ -66,6 +67,23 @@ const MFA_CODES = [
 
 /** Errors of the second factors. */
 export type MfaErrorCode = (typeof MFA_CODES)[number]
+
+const PASSKEY_CODES = [
+  /** Invalid registration or authentication response, or challenge (401). */
+  'PASSKEY_VERIFICATION_FAILED',
+  /** Signature counter regression: a cloned authenticator (401). */
+  'PASSKEY_COUNTER_INVALID',
+  /** Credential ID already stored (409). */
+  'PASSKEY_ALREADY_REGISTERED',
+  /** `maxPerUser` reached (409). */
+  'PASSKEY_LIMIT_REACHED',
+  'PASSKEY_NOT_FOUND',
+  /** Removing the last way to log in of an account (409). */
+  'LAST_LOGIN_METHOD',
+] as const
+
+/** Errors of the passkeys. */
+export type PasskeyErrorCode = (typeof PASSKEY_CODES)[number]
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -150,6 +168,7 @@ export type AuthRouteErrorCode =
   /** Rejected by `beforeSession`, with `data.reason`. */
   | 'SESSION_REJECTED'
   | MfaErrorCode
+  | PasskeyErrorCode
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -271,6 +290,27 @@ const CATALOG: Readonly<
     status: 409,
     message: 'Set up a second factor first.',
   },
+  PASSKEY_VERIFICATION_FAILED: {
+    status: 401,
+    message: 'This passkey could not be verified.',
+  },
+  PASSKEY_COUNTER_INVALID: {
+    status: 401,
+    message: 'This passkey may have been cloned. Use another way to log in.',
+  },
+  PASSKEY_ALREADY_REGISTERED: {
+    status: 409,
+    message: 'This passkey is already registered.',
+  },
+  PASSKEY_LIMIT_REACHED: {
+    status: 409,
+    message: 'This account has the maximum number of passkeys.',
+  },
+  PASSKEY_NOT_FOUND: { status: 404, message: 'Passkey not found.' },
+  LAST_LOGIN_METHOD: {
+    status: 409,
+    message: 'This is the last way to log in to this account.',
+  },
   INVALID_TOKEN: {
     status: 400,
     message: 'This link is invalid or has expired.',
@@ -332,6 +372,7 @@ const ROUTE_CODES = new Set<string>([
   'MFA_REQUIRED',
   'REAUTHENTICATION_REQUIRED',
   ...MFA_CODES,
+  ...PASSKEY_CODES,
 ])
 
 /**

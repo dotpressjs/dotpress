@@ -1,9 +1,16 @@
 import { AuthError } from '../core/errors.js'
 import type { RecordEvent } from '../core/events.js'
 import type { AuthenticationFlow } from '../core/flow.js'
-import { randomRecoveryCode, randomToken, sha256 } from '../core/secrets.js'
+import {
+  randomRecoveryCode,
+  randomToken,
+  sha256,
+  type SecretBox,
+} from '../core/secrets.js'
 import { sessionClaimsOf } from '../core/sessions.js'
 import type { TokenService } from '../core/tokens.js'
+import type { PasskeyChallenge } from '../passkeys/service.js'
+import type { WebAuthnJson } from '../passkeys/types.js'
 import type { InternalPasswordService } from '../password/service.js'
 import type {
   AmrValue,
@@ -70,6 +77,14 @@ export interface MfaService {
       locale?: string
     }): Promise<{ factorId: string; expiresAt: Date }>
     /**
+     * Options for a passkey of the user of a challenge: its response goes
+     * to `verify()` with `method: 'passkey'`. Throws `INVALID_MFA_CHALLENGE`
+     * or `PASSKEY_NOT_FOUND`.
+     */
+    passkeyOptions(input: {
+      challengeToken: string
+    }): Promise<{ options: WebAuthnJson }>
+    /**
      * Starts the session of a challenge with a code: once. Throws
      * `INVALID_MFA_CHALLENGE`, `INVALID_CODE` (the attempt is counted), or
      * a rejection of the login (account gate, `beforeSession`).
@@ -78,7 +93,10 @@ export interface MfaService {
       challengeToken: string
       method: MfaMethod
       factorId?: string
-      code: string
+      /** The code, except for `method: 'passkey'`. */
+      code?: string
+      /** The passkey response, for `method: 'passkey'`. */
+      response?: unknown
       rememberDevice?: boolean
       meta?: RequestMeta
     }): Promise<MfaLoginResult>
@@ -148,6 +166,15 @@ export interface StepUpService {
     locale?: string
   }): Promise<SentCode>
   /**
+   * Options for a passkey of the user, for a step-up of a session: the
+   * response goes to `verify()` with `method: 'passkey'` and the
+   * `challengeToken`. Throws `PASSKEY_NOT_FOUND`.
+   */
+  passkeyOptions(input: {
+    session: AuthSession
+    meta?: RequestMeta
+  }): Promise<PasskeyChallenge>
+  /**
    * Authenticates a session again: password, or a second factor (with the
    * `challengeToken` of `send()` for a code by email or SMS). Records it
    * in the session (`reauthenticatedAt`, `mfaVerifiedAt`), and issues a
@@ -159,7 +186,10 @@ export interface StepUpService {
       | { method: 'password'; password: string }
       | {
           method: MfaMethod
-          code: string
+          /** The code, except for `method: 'passkey'`. */
+          code?: string
+          /** The passkey response, for `method: 'passkey'`. */
+          response?: unknown
           factorId?: string
           challengeToken?: string
         }
@@ -230,6 +260,28 @@ export interface MfaServices {
   challengeUser(challengeToken: string): Promise<string>
 }
 
+/**
+ * New recovery codes of a user, returned once: the previous ones stop
+ * working.
+ */
+export const replaceRecoveryCodes = async (
+  provider: DataProvider,
+  secrets: SecretBox,
+  count: number,
+  userId: string
+) => {
+  const codes = Array.from({ length: count }, () => randomRecoveryCode())
+  // Stored with the active key: the other keys only verify.
+  const hashes = await Promise.all(
+    codes.map(
+      async (code) =>
+        (await secrets.lookupHashes(normalizeRecoveryCode(code)))[0]!
+    )
+  )
+  await provider.mfa!.replaceRecoveryCodes(userId, hashes)
+  return codes
+}
+
 export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
   const { settings, mfa, run, engine, flow, secrets } = kit
   const store = engine.store
@@ -254,20 +306,8 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
       : undefined
   }
 
-  const newRecoveryCodes = async (provider: DataProvider, userId: string) => {
-    const codes = Array.from({ length: mfa.recoveryCodes!.count }, () =>
-      randomRecoveryCode()
-    )
-    // Stored with the active key: the other keys only verify.
-    const hashes = await Promise.all(
-      codes.map(
-        async (code) =>
-          (await secrets!.lookupHashes(normalizeRecoveryCode(code)))[0]!
-      )
-    )
-    await provider.mfa!.replaceRecoveryCodes(userId, hashes)
-    return codes
-  }
+  const newRecoveryCodes = (provider: DataProvider, userId: string) =>
+    replaceRecoveryCodes(provider, secrets!, mfa.recoveryCodes!.count, userId)
 
   const ownFactor = async (userId: string, factorId: string) => {
     const factor = (await store().listFactors(userId)).find(
@@ -318,6 +358,13 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         })
       },
 
+      async passkeyOptions(input) {
+        const stored = await engine.findChallenge(input.challengeToken)
+        return {
+          options: await engine.passkeyOptions(stored),
+        }
+      },
+
       async verify(input) {
         const stored = await engine.findChallenge(input.challengeToken)
         const { userId } = stored
@@ -328,7 +375,8 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
               userId,
               method: input.method,
               factorId: input.factorId,
-              code: input.code,
+              code: input.code ?? '',
+              response: input.response,
               token: stored,
             },
             record
@@ -726,6 +774,35 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
       return { challengeToken: token.token, ...sent }
     },
 
+    async passkeyOptions({ session, meta }) {
+      const token = await run({ meta }, async (provider, record) => {
+        const created = await createCodeToken(provider, {
+          purpose: 'mfa_challenge',
+          userId: session.userId,
+          scope: `step_up:${session.sessionId}`,
+          payload: {},
+          ttl: mfa.challenge.ttl,
+          maxAttempts: mfa.challenge.maxAttempts,
+        })
+        await record({
+          type: 'mfa.challenge_created',
+          userId: session.userId,
+          kind: 'step_up',
+        })
+        return created
+      })
+      const options = await engine.passkeyOptions({
+        id: token.id,
+        userId: session.userId,
+        payload: {},
+      })
+      return {
+        challengeToken: token.token,
+        expiresAt: token.expiresAt,
+        options,
+      }
+    },
+
     async verify(input) {
       const { session, meta } = input
       const { userId, sessionId } = session
@@ -741,9 +818,9 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         }
         added = ['pwd']
       } else {
-        const { method, code, factorId } = input
+        const { method, factorId } = input
         const token =
-          method === 'email' || method === 'sms'
+          method === 'email' || method === 'sms' || method === 'passkey'
             ? await findCodeToken(
                 input.challengeToken,
                 'mfa_challenge',
@@ -752,7 +829,17 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
               )
             : undefined
         const result = await run({ meta }, (_provider, record) =>
-          engine.checkCode({ userId, method, factorId, code, token }, record)
+          engine.checkCode(
+            {
+              userId,
+              method,
+              factorId,
+              code: input.code ?? '',
+              response: input.response,
+              token,
+            },
+            record
+          )
         )
         if (!result) {
           return wrongCode(
@@ -761,7 +848,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
           )
         }
         codeToken = token
-        added = [result.amr, 'mfa']
+        added = [...result.amr, 'mfa']
       }
 
       return run({ meta }, async (provider, record) => {

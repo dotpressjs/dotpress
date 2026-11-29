@@ -69,6 +69,7 @@ const guides: SidebarGroup[] = [
       { text: 'Magic link', link: '/auth/magic-link' },
       { text: 'Multi-factor authentication', link: '/auth/mfa' },
       { text: 'Step-up', link: '/auth/step-up' },
+      { text: 'Passkeys', link: '/auth/passkeys' },
       { text: 'Messages and links', link: '/auth/messages' },
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },

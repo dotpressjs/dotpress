@@ -1,5 +1,6 @@
 import type { Logger } from '@dotpress/core'
 import type { MfaFactorType, MfaMethod } from '../mfa/types.js'
+import type { PasskeyDeviceType } from '../passkeys/types.js'
 import type {
   AmrValue,
   AuthMethod,
@@ -230,6 +231,30 @@ export interface SessionStepUpEvent extends EventBase {
   method: 'password' | MfaMethod
 }
 
+export interface PasskeyRegisteredEvent extends EventBase {
+  type: 'passkey.registered'
+  userId: string
+  passkeyId: string
+  deviceType: PasskeyDeviceType
+  backedUp: boolean
+}
+
+export interface PasskeyRemovedEvent extends EventBase {
+  type: 'passkey.removed'
+  userId: string
+  passkeyId: string
+}
+
+/**
+ * A passkey signed with a counter lower than or equal to the stored one:
+ * a cloned authenticator. The login is refused.
+ */
+export interface PasskeyCounterInvalidEvent extends EventBase {
+  type: 'passkey.counter_invalid'
+  userId: string
+  passkeyId: string
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -258,6 +283,9 @@ export type AuthEvent =
   | TrustedDeviceCreatedEvent
   | TrustedDeviceRevokedEvent
   | SessionStepUpEvent
+  | PasskeyRegisteredEvent
+  | PasskeyRemovedEvent
+  | PasskeyCounterInvalidEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

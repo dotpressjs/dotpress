@@ -35,7 +35,11 @@ const NOT_FOUND = 'Unknown factor (`MFA_FACTOR_NOT_FOUND`).'
 const RECENT_AUTH =
   'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), or impersonation session (`IMPERSONATION_FORBIDDEN`).'
 
-const METHODS = ['totp', 'email', 'sms', 'recovery_code'] as const
+const METHODS = ['totp', 'email', 'sms', 'recovery_code', 'passkey'] as const
+
+/** A WebAuthn response of the browser (`PublicKeyCredential.toJSON()`). */
+export const passkeyResponse = (zod: typeof z) =>
+  zod.record(zod.string(), zod.unknown())
 
 const MANAGE = [
   requireAuth,
@@ -104,8 +108,8 @@ export const registerMfaChallengeRoutes = (
       ...ROUTE_META,
       summary: 'Complete a login with a second factor',
       responses: {
-        400: 'Wrong code (`INVALID_CODE`): the attempt is counted.',
-        401: INVALID_CHALLENGE,
+        400: 'Wrong code or passkey (`INVALID_CODE`): the attempt is counted.',
+        401: `${INVALID_CHALLENGE} Cloned passkey (\`PASSKEY_COUNTER_INVALID\`).`,
         403: 'Account suspended or disabled, or rejected by `beforeSession`.',
         429: TOO_MANY,
       },
@@ -115,7 +119,8 @@ export const registerMfaChallengeRoutes = (
         challengeToken: zod.string(),
         method: zod.enum(METHODS),
         factorId: zod.string().optional(),
-        code: zod.string(),
+        code: zod.string().optional(),
+        response: passkeyResponse(zod as typeof z).optional(),
         rememberDevice: zod.boolean().optional(),
         mode: zod.enum(['body', 'cookie']).optional(),
       }),
@@ -132,6 +137,7 @@ export const registerMfaChallengeRoutes = (
           method: req.body.method,
           factorId: req.body.factorId,
           code: req.body.code,
+          response: req.body.response,
           rememberDevice: req.body.rememberDevice,
           meta: requestMeta(req, requestId),
         })
@@ -158,6 +164,41 @@ export const registerMfaChallengeRoutes = (
       }
     },
   })
+
+  if (internal.passkeys) {
+    group.defineRoute({
+      method: 'post',
+      path: '/mfa/passkey/options',
+      meta: {
+        ...ROUTE_META,
+        summary: 'Options for a passkey of the user of a login challenge',
+        responses: {
+          401: INVALID_CHALLENGE,
+          404: 'No passkey (`PASSKEY_NOT_FOUND`).',
+          429: TOO_MANY,
+        },
+      },
+      schema: (zod) => ({
+        body: zod.object({ challengeToken: zod.string() }),
+        response: zod.object({
+          options: zod.record(zod.string(), zod.unknown()),
+        }),
+      }),
+      handler: async ({ req, res }) => {
+        const limited = await limitRequest(rateLimits, res, [
+          ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], clientIp(req)],
+        ])
+        if (limited) return limited
+        try {
+          return await services.mfa.challenge.passkeyOptions({
+            challengeToken: req.body.challengeToken,
+          })
+        } catch (error) {
+          return routeErrorOf(error)
+        }
+      },
+    })
+  }
 }
 
 /** Factors and recovery codes of the user. */
@@ -510,6 +551,38 @@ export const registerStepUpRoutes = (
     },
   })
 
+  if (internal.passkeys) {
+    group.defineRoute({
+      method: 'post',
+      path: '/step-up/passkey/options',
+      meta: {
+        ...ROUTE_META,
+        summary:
+          'Options for a passkey of the user, to authenticate the session again',
+        responses: { 404: 'No passkey (`PASSKEY_NOT_FOUND`).' },
+      },
+      middlewares: [requireAuth],
+      schema: (zod) => ({
+        response: zod.object({
+          challengeToken: zod.string(),
+          expiresAt: zod.string(),
+          options: zod.record(zod.string(), zod.unknown()),
+        }),
+      }),
+      handler: async ({ req, auth, requestId }) => {
+        try {
+          const created = await stepUp.passkeyOptions({
+            session: auth,
+            meta: requestMeta(req, requestId, auth.clientId),
+          })
+          return { ...created, expiresAt: created.expiresAt.toISOString() }
+        } catch (error) {
+          return routeErrorOf(error)
+        }
+      },
+    })
+  }
+
   group.defineRoute({
     method: 'post',
     path: '/step-up',
@@ -519,7 +592,7 @@ export const registerStepUpRoutes = (
         'Authenticate the session again, with the password or a second factor: a new token pair',
       responses: {
         400: 'Wrong code (`INVALID_CODE`).',
-        401: 'Wrong password (`INVALID_PASSWORD`), or revoked session (`SESSION_REVOKED`).',
+        401: 'Wrong password (`INVALID_PASSWORD`), revoked session (`SESSION_REVOKED`), or cloned passkey (`PASSKEY_COUNTER_INVALID`).',
         429: TOO_MANY,
       },
     },
@@ -531,6 +604,7 @@ export const registerStepUpRoutes = (
         code: zod.string().optional(),
         factorId: zod.string().optional(),
         challengeToken: zod.string().optional(),
+        response: passkeyResponse(zod as typeof z).optional(),
         mode: zod.enum(['body', 'cookie']).optional(),
       }),
       response: zod.object({
@@ -564,7 +638,8 @@ export const registerStepUpRoutes = (
                 session: auth,
                 meta,
                 method: body.method,
-                code: body.code ?? '',
+                code: body.code,
+                response: body.response,
                 factorId: body.factorId,
                 challengeToken: body.challengeToken,
               })

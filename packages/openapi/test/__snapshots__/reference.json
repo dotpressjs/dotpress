@@ -364,6 +364,9 @@
                             "additionalProperties": false
                           }
                         },
+                        "passkey": {
+                          "type": "boolean"
+                        },
                         "recoveryCode": {
                           "type": "boolean"
                         }
@@ -373,6 +376,7 @@
                         "challengeToken",
                         "expiresAt",
                         "factors",
+                        "passkey",
                         "recoveryCode"
                       ],
                       "additionalProperties": false

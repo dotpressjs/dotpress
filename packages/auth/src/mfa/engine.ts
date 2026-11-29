@@ -33,6 +33,8 @@ import type {
   MfaStore,
   ResolvedMfaOptions,
 } from './types.js'
+import type { PasskeyAssertions } from '../passkeys/service.js'
+import type { WebAuthnJson } from '../passkeys/types.js'
 
 /** Id of the code by email of a user without factor (`mfa.required`). */
 export const ACCOUNT_EMAIL_FACTOR = 'account-email'
@@ -41,7 +43,7 @@ export const ACCOUNT_EMAIL_FACTOR = 'account-email'
 export const normalizeRecoveryCode = (code: string) =>
   code.toLowerCase().replace(/[^0-9a-z]/g, '')
 
-const AMR: Readonly<Record<MfaMethod, AmrValue>> = {
+const AMR: Readonly<Record<Exclude<MfaMethod, 'passkey'>, AmrValue>> = {
   totp: 'otp',
   recovery_code: 'otp',
   email: 'email',
@@ -70,6 +72,8 @@ export interface CodeInput {
   method: MfaMethod
   factorId: string | undefined
   code: string
+  /** Passkey response, for `method: 'passkey'`. */
+  response?: unknown
   /** Token holding the code sent by email or SMS. */
   token: { id: string; payload: Record<string, unknown> } | undefined
 }
@@ -81,6 +85,8 @@ export interface MfaKit {
   readonly run: RunStep
   readonly runWithMessages: RunWithMessages
   readonly secrets: SecretBox | undefined
+  /** Passkeys as second factor, with `passkeys`. */
+  readonly passkeys: PasskeyAssertions | undefined
 }
 
 export const verifiedFactors = (factors: readonly MfaFactor[]) =>
@@ -141,7 +147,9 @@ export interface MfaEngine {
   checkCode(
     input: CodeInput,
     record: RecordEvent
-  ): Promise<{ amr: AmrValue; factorId: string | undefined } | undefined>
+  ): Promise<
+    { amr: readonly AmrValue[]; factorId: string | undefined } | undefined
+  >
   /** A valid challenge of a login, or `INVALID_MFA_CHALLENGE`. */
   findChallenge(
     challengeToken: string
@@ -150,8 +158,17 @@ export interface MfaEngine {
   factorOf(
     payload: Record<string, unknown>,
     userId: string,
-    amr: AmrValue
+    amr: readonly AmrValue[]
   ): FirstFactor
+  /**
+   * Options for a passkey of the user of a token, whose payload keeps the
+   * challenge. Throws `PASSKEY_NOT_FOUND` for a user without passkey.
+   */
+  passkeyOptions(token: {
+    id: string
+    userId: string
+    payload: Record<string, unknown>
+  }): Promise<WebAuthnJson>
   store(): MfaStore
 }
 
@@ -248,15 +265,38 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
   }
 
   /**
-   * Checks a code of a second factor. Returns its `amr` value, or
+   * Checks a code or a passkey of a second factor. Returns its `amr`, or
    * `undefined` for a wrong code. A TOTP code and a recovery code are
    * accepted once.
    */
   const checkCode = async (
     input: CodeInput,
     record: RecordEvent
-  ): Promise<{ amr: AmrValue; factorId: string | undefined } | undefined> => {
+  ): Promise<
+    { amr: readonly AmrValue[]; factorId: string | undefined } | undefined
+  > => {
     const { userId, method, code } = input
+    if (method === 'passkey') {
+      const challenge = input.token?.payload.passkey
+      if (!kit.passkeys || typeof challenge !== 'string') return undefined
+      try {
+        const { passkey, amr } = await kit.passkeys.verify({
+          response: input.response,
+          challenge,
+          userId,
+          meta: undefined,
+        })
+        return { amr, factorId: passkey.id }
+      } catch (error) {
+        if (
+          error instanceof AuthError &&
+          error.code === 'PASSKEY_VERIFICATION_FAILED'
+        ) {
+          return undefined
+        }
+        throw error
+      }
+    }
     if (typeof code !== 'string' || code === '') return undefined
 
     if (method === 'recovery_code') {
@@ -269,7 +309,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
         userId,
         remaining: used.remaining,
       })
-      return { amr: AMR.recovery_code, factorId: undefined }
+      return { amr: [AMR.recovery_code], factorId: undefined }
     }
 
     if (method === 'totp') {
@@ -290,7 +330,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
           lastUsedAt: new Date(),
           lastUsedStep: step,
         })
-        return fresh ? { amr: AMR.totp, factorId: factor.id } : undefined
+        return fresh ? { amr: [AMR.totp], factorId: factor.id } : undefined
       }
       return undefined
     }
@@ -319,7 +359,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     if (factor) {
       await store().touchFactor(factor.id, { lastUsedAt: new Date() })
     }
-    return { amr: AMR[method], factorId: pending.factorId }
+    return { amr: [AMR[method]], factorId: pending.factorId }
   }
 
   /** The factors a challenge offers, without their secrets. */
@@ -365,6 +405,12 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     })
   }
 
+  /** Passkeys of a user, when the passkeys are on. */
+  const passkeysOf = async (userId: string) =>
+    kit.passkeys && settings.dataProvider.passkeys
+      ? settings.dataProvider.passkeys.list(userId)
+      : []
+
   const gate: SecondFactorGate = {
     async check(input) {
       const { factor, account, meta } = input
@@ -374,7 +420,9 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       const factors = verifiedFactors(await store().listFactors(userId)).filter(
         (item) => isOffered(mfa, item)
       )
-      if (!(await isRequired(input, factors.length > 0))) return undefined
+      const passkeys = await passkeysOf(userId)
+      const enrolled = factors.length > 0 || passkeys.length > 0
+      if (!(await isRequired(input, enrolled))) return undefined
 
       const devices = settings.dataProvider.trustedDevices
       if (input.trustedDeviceToken && mfa.trustedDevices && devices) {
@@ -388,15 +436,16 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
 
       const accountEmail =
         factors.length === 0 &&
+        passkeys.length === 0 &&
         mfa.email !== undefined &&
         account?.emailVerified === true &&
         account.email !== undefined
-      if (factors.length === 0 && !accountEmail) {
+      if (factors.length === 0 && passkeys.length === 0 && !accountEmail) {
         throw new AuthError('MFA_ENROLLMENT_REQUIRED')
       }
       const recoveryCode =
         mfa.recoveryCodes !== undefined &&
-        factors.length > 0 &&
+        (factors.length > 0 || passkeys.length > 0) &&
         (await store().countRecoveryCodes(userId)) > 0
 
       const created = await run({ meta }, async (provider, record) => {
@@ -425,9 +474,30 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
         challengeToken: created.token,
         expiresAt: created.expiresAt,
         factors: await challengeFactors(factors, account, accountEmail),
+        passkey: passkeys.length > 0,
         recoveryCode,
       } satisfies MfaChallenge
     },
+  }
+
+  /**
+   * Options for a passkey of the user, as the second factor of a token
+   * (login challenge or step-up): the token keeps the challenge.
+   */
+  const passkeyOptions = async (token: {
+    id: string
+    userId: string
+    payload: Record<string, unknown>
+  }) => {
+    if (!kit.passkeys || (await passkeysOf(token.userId)).length === 0) {
+      throw new AuthError('PASSKEY_NOT_FOUND')
+    }
+    const challenge = randomToken()
+    await settings.dataProvider.tokens!.update!(token.id, {
+      ...token.payload,
+      passkey: challenge,
+    })
+    return kit.passkeys.options({ challenge, userId: token.userId })
   }
 
   /** A valid challenge of a login, or `INVALID_MFA_CHALLENGE`. */
@@ -450,7 +520,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
   const factorOf = (
     payload: Record<string, unknown>,
     userId: string,
-    amr: AmrValue
+    amr: readonly AmrValue[]
   ): FirstFactor => {
     const first = (payload.first ?? {}) as {
       method?: AuthMethod
@@ -463,7 +533,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       username: first.username,
       clientId: first.clientId,
       method: first.method ?? 'password',
-      amr: [...new Set([...(first.amr ?? []), amr, 'mfa' as const])],
+      amr: [...new Set([...(first.amr ?? []), ...amr, 'mfa' as const])],
     }
   }
 
@@ -473,6 +543,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     checkCode,
     findChallenge,
     factorOf,
+    passkeyOptions,
     store,
   }
 }

@@ -24,6 +24,7 @@ import type {
   TrustedDeviceStore,
 } from '../mfa/types.js'
 import { totpAt } from '../mfa/totp.js'
+import type { PasskeyStore, StoredPasskey } from '../passkeys/types.js'
 
 /** A user of the memory data provider. */
 export interface MemoryUser {
@@ -66,6 +67,9 @@ export interface MemoryTrustedDevice extends TrustedDevice {
   revokedAt: Date | null
 }
 
+/** A passkey of the memory data provider. */
+export type MemoryPasskey = StoredPasskey
+
 /** Tables of the memory data provider, for the assertions of tests. */
 export interface MemoryTables {
   users: Map<string, MemoryUser>
@@ -81,6 +85,8 @@ export interface MemoryTables {
   recoveryCodes: Map<string, MemoryRecoveryCode>
   /** Trusted devices by id. */
   trustedDevices: Map<string, MemoryTrustedDevice>
+  /** Passkeys by id. */
+  passkeys: Map<string, MemoryPasskey>
 }
 
 /** The memory data provider, with its tables. */
@@ -90,6 +96,7 @@ export interface MemoryDataProvider extends DataProvider {
   tokens: Required<VerificationTokenStore>
   mfa: MfaStore
   trustedDevices: TrustedDeviceStore
+  passkeys: PasskeyStore
   readonly tables: MemoryTables
   /** Events stored by `recordEvent()`, committed ones only. */
   readonly events: AuthEvent[]
@@ -105,6 +112,7 @@ const TABLES = [
   'mfaFactors',
   'recoveryCodes',
   'trustedDevices',
+  'passkeys',
 ] as const satisfies readonly (keyof MemoryTables)[]
 
 const copyTables = (tables: MemoryTables): MemoryTables =>
@@ -144,12 +152,17 @@ const publicToken = (
   return stored as StoredVerificationToken
 }
 
+const copyPasskey = (passkey: MemoryPasskey): StoredPasskey => ({
+  ...passkey,
+  transports: [...passkey.transports],
+})
+
 /**
  * A complete data provider in memory, for tests and prototypes: every
- * method, `isSessionRevoked()`, the `users`, `sessions`, `tokens`, `mfa`
- * and `trustedDevices` stores, `transaction()` (rolled back on error, not
- * isolated from concurrent steps) and `recordEvent()`. Data is lost when
- * the process stops.
+ * method, `isSessionRevoked()`, the `users`, `sessions`, `tokens`, `mfa`,
+ * `trustedDevices` and `passkeys` stores, `transaction()` (rolled back on
+ * error, not isolated from concurrent steps) and `recordEvent()`. Data is
+ * lost when the process stops.
  *
  * @example
  * const dataProvider = createMemoryDataProvider({
@@ -180,6 +193,7 @@ export const createMemoryDataProvider = (
     mfaFactors: new Map(),
     recoveryCodes: new Map(),
     trustedDevices: new Map(),
+    passkeys: new Map(),
   }
   const events: AuthEvent[] = []
 
@@ -546,6 +560,55 @@ export const createMemoryDataProvider = (
       },
     },
 
+    passkeys: {
+      async list(userId) {
+        return [...tables.passkeys.values()]
+          .filter((passkey) => passkey.userId === userId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .map(copyPasskey)
+      },
+
+      async findByCredentialId(credentialId) {
+        const passkey = [...tables.passkeys.values()].find(
+          (item) => item.credentialId === credentialId
+        )
+        return passkey && copyPasskey(passkey)
+      },
+
+      async create(input) {
+        const taken = [...tables.passkeys.values()].some(
+          (item) => item.credentialId === input.credentialId
+        )
+        if (taken) return 'taken'
+        const id = crypto.randomUUID()
+        tables.passkeys.set(id, {
+          ...input,
+          transports: [...input.transports],
+          id,
+          createdAt: new Date(),
+          lastUsedAt: null,
+        })
+        return { id }
+      },
+
+      async updateUsage(id, { counter, lastUsedAt, backedUp }) {
+        const passkey = tables.passkeys.get(id)
+        if (!passkey) return
+        passkey.counter = counter
+        passkey.lastUsedAt = lastUsedAt
+        passkey.backedUp = backedUp
+      },
+
+      async rename(id, name) {
+        const passkey = tables.passkeys.get(id)
+        if (passkey) passkey.name = name
+      },
+
+      async delete(id) {
+        tables.passkeys.delete(id)
+      },
+    },
+
     sessions: {
       async create(session) {
         tables.sessions.set(session.id, {
@@ -684,3 +747,15 @@ export const generateTotp = (
   const { digits = 6, period = 30 } = options
   return totpAt(secret, Math.floor(at.getTime() / 1000 / period), { digits })
 }
+
+export {
+  createVirtualAuthenticator,
+  type VirtualAssertionInput,
+  type VirtualAuthenticationResponse,
+  type VirtualAuthenticator,
+  type VirtualAuthenticatorOptions,
+  type VirtualCreationOptions,
+  type VirtualCredential,
+  type VirtualRegistrationResponse,
+  type VirtualRequestOptions,
+} from './webauthn.js'

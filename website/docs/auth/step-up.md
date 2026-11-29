@@ -5,11 +5,12 @@ A sensitive action asks a recent authentication ([`requireRecentAuth()`](./prote
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /auth/step-up/send` | `{ factorId? }` | `{ challengeToken, factorId, expiresAt }`: a code sent by email or SMS |
-| `POST /auth/step-up` | `{ method, password?, code?, factorId?, challengeToken?, mode? }` | A new token pair, `reauthenticatedAt`, `mfaVerifiedAt?` |
+| `POST /auth/step-up/passkey/options` | — | `{ challengeToken, expiresAt, options }`: a challenge for a [passkey](./passkeys#step-up) of the user, with `passkeys` |
+| `POST /auth/step-up` | `{ method, password?, code?, response?, factorId?, challengeToken?, mode? }` | A new token pair, `reauthenticatedAt`, `mfaVerifiedAt?` |
 
-`method` is `password`, `totp`, `email`, `sms` or `recovery_code`. A code by email or SMS comes with the `challengeToken` of `/auth/step-up/send`, sent back with the code: see [Codes by email or SMS](./mfa#codes-by-email-or-sms). A wrong password answers `401 INVALID_PASSWORD`, a wrong code `400 INVALID_CODE`: 10 failures per 15 minutes per user (`rateLimits.stepUp.user`), then `429 TOO_MANY_REQUESTS`.
+`method` is `password`, `totp`, `email`, `sms`, `recovery_code` or `passkey`. A code by email or SMS comes with the `challengeToken` of `/auth/step-up/send`, sent back with the code: see [Codes by email or SMS](./mfa#codes-by-email-or-sms). A passkey comes with the `challengeToken` of `POST /auth/step-up/passkey/options` and the `response` of the browser: see [Passkeys](./passkeys#step-up). A wrong password answers `401 INVALID_PASSWORD`, a wrong code `400 INVALID_CODE`: 10 failures per 15 minutes per user (`rateLimits.stepUp.user`), then `429 TOO_MANY_REQUESTS`.
 
-The session records `reauthenticatedAt`, and `mfaVerifiedAt` for a second factor. The answer holds a new token pair of the same session, whose `amr` adds the method (`pwd`, `otp`, `email`, `sms`) and `mfa` for a second factor: an API that checks the tokens without the sessions store sees it. `auth_time` stays the start of the session. In cookie mode (`mode: 'cookie'`), the pair replaces the cookies. The previous refresh token keeps working, with its `amr`.
+The session records `reauthenticatedAt`, and `mfaVerifiedAt` for a second factor. The answer holds a new token pair of the same session, whose `amr` adds the method (`pwd`, `otp`, `email`, `sms`, `hwk` or `swk` for a passkey) and `mfa` for a second factor: an API that checks the tokens without the sessions store sees it. `auth_time` stays the start of the session. In cookie mode (`mode: 'cookie'`), the pair replaces the cookies. The previous refresh token keeps working, with its `amr`.
 
 ```ts
 // A route that needs a second factor of less than 5 minutes.

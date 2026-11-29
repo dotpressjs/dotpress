@@ -34,9 +34,10 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `magicLink` | off | `true`, or `{ ttl?, signUp? }`. See [Magic link](/auth/magic-link). |
 | `handoff` | off | `true`, or `{ ttl?, pkce? }`: `POST /auth/token`. See [Handoff codes](/auth/magic-link#handoff-codes). |
 | `mfa` | off | `{ required?, totp?, email?, sms?, recoveryCodes?, trustedDevices?, maxFactors?, challenge? }`. See [Multi-factor authentication](/auth/mfa). |
+| `passkeys` | off | `createPasskeys({ rpName, rpId, origins, … })` of `@dotpress/auth/passkeys`. See [Passkeys](/auth/passkeys). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
 | `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled` or `email_not_verified`. |
@@ -82,7 +83,7 @@ authPlugin(auth, { prefix: '/auth', routes: true, jwks: false })
 | Option | Default | Description |
 | --- | --- | --- |
 | `prefix` | `'/auth'` | Prefix of the routes. |
-| `routes` | `true` | `false` keeps only the authentication of the requests. |
+| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal)… |
 | `jwks` | `false` | Publishes the public keys at `GET /.well-known/jwks.json`, cached 5 minutes. |
 
 The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the `bearerAuth` security scheme (`AUTH_SECURITY_SCHEMES`) for OpenAPI.
@@ -109,7 +110,10 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 | `POST /auth/mfa/send`, `POST /auth/mfa/verify` | `{ challengeToken, factorId? }`, `{ challengeToken, method, code, factorId?, rememberDevice?, mode? }` | `{ factorId, expiresAt }`; the answer of a login. See [Multi-factor authentication](/auth/mfa). |
 | `GET`, `POST /auth/mfa/factors`, `POST /auth/mfa/factors/:id/confirm`, `POST /auth/mfa/factors/:id/primary`, `DELETE /auth/mfa/factors/:id`, `POST /auth/mfa/recovery-codes` | — | See [Factors](/auth/mfa#factors). |
 | `GET /auth/trusted-devices`, `DELETE /auth/trusted-devices/:id`, `DELETE /auth/trusted-devices` | — | With `mfa.trustedDevices`. See [Trusted devices](/auth/mfa#trusted-devices). |
-| `POST /auth/step-up/send`, `POST /auth/step-up` | `{ factorId? }`, `{ method, password?, code?, factorId?, challengeToken?, mode? }` | See [Step-up](/auth/step-up). |
+| `POST /auth/step-up/send`, `POST /auth/step-up` | `{ factorId? }`, `{ method, password?, code?, response?, factorId?, challengeToken?, mode? }` | See [Step-up](/auth/step-up). |
+| `POST /auth/mfa/passkey/options`, `POST /auth/step-up/passkey/options` | `{ challengeToken }`, — | With `mfa` and `passkeys`. See [Passkeys](/auth/passkeys#second-factor). |
+| `POST /auth/passkeys/login/options`, `POST /auth/passkeys/login` | —, `{ challengeToken, response, mode?, trustedDeviceToken? }` | With `passkeys.passwordless`. See [Passkeys](/auth/passkeys#login). |
+| `POST /auth/passkeys/registration/options`, `POST /auth/passkeys/registration`, `GET /auth/passkeys`, `PATCH /auth/passkeys/:id`, `DELETE /auth/passkeys/:id` | —, `{ challengeToken, response, name? }`, —, `{ name }`, — | With `passkeys`. See [Managing the passkeys](/auth/passkeys#managing-the-passkeys). |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -162,6 +166,9 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `MFA_ENROLLMENT_REQUIRED` | `mfa.required` asks a second factor of a user without factor nor verified address |
 | `404` | `MFA_FACTOR_NOT_FOUND` | An unknown factor, or a factor type not enabled |
 | `409` | `MFA_FACTOR_LIMIT_REACHED`, `MFA_FACTOR_ALREADY_ENROLLED`, `MFA_FACTOR_NOT_VERIFIED`, `MFA_NOT_ENABLED` | `mfa.maxFactors` reached, a factor of the same type, a pending factor made primary, recovery codes without factor |
+| `401` | `PASSKEY_VERIFICATION_FAILED`, `PASSKEY_COUNTER_INVALID` | An invalid passkey response or an unknown, expired or used challenge; a cloned passkey |
+| `404` | `PASSKEY_NOT_FOUND` | An unknown passkey, or a user without passkey |
+| `409` | `PASSKEY_ALREADY_REGISTERED`, `PASSKEY_LIMIT_REACHED`, `LAST_LOGIN_METHOD` | A passkey already stored, `passkeys.maxPerUser` reached, the last passkey of an account without password |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -197,7 +204,8 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
 | `passwords.change({ userId, currentPassword, newPassword, sessionId? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
 | `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), `MFA_ENROLLMENT_REQUIRED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. A login that needs a second factor returns `{ status: 'mfa_required', challenge }`. |
-| `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.verify()`, `trustedDevices.list()`, `trustedDevices.revoke()`, `trustedDevices.revokeAll()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
+| `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.challenge.passkeyOptions()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.passkeyOptions()`, `stepUp.verify()`, `trustedDevices.list()`, `trustedDevices.revoke()`, `trustedDevices.revokeAll()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
+| `passkeys.login.options()`, `passkeys.login.verify()`, `passkeys.registration.options()`, `passkeys.registration.verify()`, `passkeys.list()`, `passkeys.rename()`, `passkeys.remove()` | With `passkeys`. See [Passkeys](/auth/passkeys#services). |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |
@@ -268,6 +276,7 @@ interface DataProvider {
   tokens?: VerificationTokenStore // optional: single-use tokens of the links and the codes
   mfa?: MfaStore // optional: second factors and recovery codes
   trustedDevices?: TrustedDeviceStore // optional: devices that skip the second factor
+  passkeys?: PasskeyStore // optional: passkeys
 }
 ```
 

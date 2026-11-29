@@ -1,6 +1,6 @@
 # Multi-factor authentication
 
-`mfa` adds a second step to the logins: a code of an authenticator app (TOTP), a code sent by email or SMS, or a recovery code. It needs the `mfa` and `tokens` [stores](./data-provider#the-stores), `users.findAccount()`, the `sessions` store for the [step-up](./step-up), `secrets.keys` for TOTP and the recovery codes, and [messages](./messages) for email and SMS.
+`mfa` adds a second step to the logins: a code of an authenticator app (TOTP), a code sent by email or SMS, a [passkey](./passkeys#second-factor), or a recovery code. It needs the `mfa` and `tokens` [stores](./data-provider#the-stores), `users.findAccount()`, the `sessions` store for the [step-up](./step-up), `secrets.keys` for TOTP and the recovery codes, and [messages](./messages) for email and SMS. With `passkeys`, the passkeys can be its only factor: `totp`, `email` and `sms` are then optional.
 
 ```ts
 createAuth({
@@ -32,16 +32,20 @@ Every login (password, [magic link, handoff code](./magic-link)) that needs a se
   "challengeToken": "…",
   "expiresAt": "2030-01-01T10:10:00.000Z",
   "factors": [{ "id": "f1", "type": "totp", "label": null, "primary": true }],
-  "recoveryCode": true
+  "recoveryCode": true,
+  "passkey": false
 }
 ```
 
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /auth/mfa/send` | `{ challengeToken, factorId? }` | `{ factorId, expiresAt }`: a code sent by email or SMS (the primary factor by default). A new code replaces the previous one. 5 per 15 minutes per user (`rateLimits.mfa.sendCode`). |
-| `POST /auth/mfa/verify` | `{ challengeToken, method, code, factorId?, rememberDevice?, mode? }` | The answer of a login. `method`: `totp`, `email`, `sms` or `recovery_code`. |
+| `POST /auth/mfa/verify` | `{ challengeToken, method, code?, response?, factorId?, rememberDevice?, mode? }` | The answer of a login. `method`: `totp`, `email`, `sms`, `recovery_code`, or `passkey` with the `response` of the browser. |
+| `POST /auth/mfa/passkey/options` | `{ challengeToken }` | `{ options }` for the browser, with `passkeys`: see [Passkeys](./passkeys#second-factor). |
 
-The challenge lives 10 minutes and accepts 5 wrong codes (`400 INVALID_CODE`), then answers `401 INVALID_MFA_CHALLENGE`. The account gate and `beforeSession` run again before the session. Its `amr` gets the method (`otp` for TOTP and the recovery codes, `email`, `sms`) and `mfa`: [`requireMfa()`](./protecting-routes) accepts it.
+`passkey` is `true` for a user with [passkeys](./passkeys): they count as enrolled factors.
+
+The challenge lives 10 minutes and accepts 5 wrong codes (`400 INVALID_CODE`), then answers `401 INVALID_MFA_CHALLENGE`. The account gate and `beforeSession` run again before the session. Its `amr` gets the method (`otp` for TOTP and the recovery codes, `email`, `sms`, `hwk` or `swk` for a passkey) and `mfa`: [`requireMfa()`](./protecting-routes) accepts it.
 
 A TOTP code is accepted once, in its period or the previous one (`window: 1`). The TOTP secrets are encrypted with `secrets.keys`, the recovery codes stored as keyed hashes: each works once, even with two parallel logins.
 

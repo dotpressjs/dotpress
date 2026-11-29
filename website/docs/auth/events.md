@@ -65,6 +65,9 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `trusted_device.created` | `deviceId` |
 | `trusted_device.revoked` | `deviceId` (one device), `count`, `reason` (`user`, `factors_changed`, `password_changed`) |
 | `session.step_up` | `method`: a [step-up](./step-up) of the session |
+| `passkey.registered` | `passkeyId`, `deviceType`, `backedUp`: a [passkey](./passkeys) added |
+| `passkey.removed` | `passkeyId` |
+| `passkey.counter_invalid` | `passkeyId`: a [cloned passkey](./passkeys#cloned-passkeys), refused |
 
 `identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
 

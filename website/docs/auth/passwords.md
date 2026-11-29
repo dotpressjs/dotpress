@@ -2,18 +2,41 @@
 
 ## Hashing
 
-Passwords are hashed with bcrypt, with a cost of **12** by default (`passwordHashRounds`), like Rails and Laravel: about 200 ms per login on a recent laptop. Measure it on your servers: the cost slows down an attacker who stole the hashes, and your logins too.
+Passwords are hashed by a **hasher**: bcrypt with a cost of **12** by default, like Rails and Laravel, about 200 ms per login on a recent laptop. Measure it on your servers: the cost slows down an attacker who stole the hashes, and your logins too.
 
 ```ts
-const passwordHash = await auth.hashPassword(password) // at sign-up
-const valid = await auth.verifyPassword(password, passwordHash)
+const passwordHash = await auth.passwords.hash(password) // at sign-up
+const valid = await auth.passwords.verify(password, passwordHash)
 ```
 
-`generatePasswordHash(password, { rounds })` hashes without an auth service, in a script that creates accounts. Like `hashPassword()`, it throws a `RangeError` beyond 72 bytes.
+`hashPassword(password, { hasher })` hashes without an auth service, in a script that creates accounts.
 
-### The 72-byte limit
+Passwords are normalized (Unicode NFC) before hashing: `é` typed as one character or as `e` and an accent gives the same hash. Hashes stored without normalization still verify.
 
-bcrypt reads the first 72 bytes of a password, in UTF-8, and ignores the rest. Rather than truncating silently, `hashPassword()` throws a `RangeError` for longer passwords. Check the length in the schemas of sign-up and password change, so that users get a validation error:
+### Hashers
+
+| Hasher | Import | Runtime |
+| --- | --- | --- |
+| `createBcryptHasher({ rounds })` | `@dotpress/auth` | every runtime |
+| `createArgon2idHasher({ memory, iterations, parallelism })` | `@dotpress/auth/argon2` | Node.js 24.7 or later |
+
+argon2id is the first choice of OWASP. `createArgon2idHasher()` uses `crypto.argon2()` of Node.js, with the OWASP parameters by default (19 MiB, 2 iterations, 1 lane), and writes PHC strings (`$argon2id$v=19$m=19456,t=2,p=1$…`) that other implementations read. On older versions, it throws at startup: keep bcrypt.
+
+```ts
+import { createArgon2idHasher } from '@dotpress/auth/argon2'
+
+createAuth({
+  password: { hasher: createArgon2idHasher() },
+})
+```
+
+`hashPassword()` of `@dotpress/auth/argon2` hashes with argon2id by default.
+
+A hasher is an object with an `id`, and the `hash()`, `verify()`, `owns(hash)` and `needsRehash(hash)` methods: implement `PasswordHasher` to read another format (scrypt, PBKDF2 of a former system).
+
+### The 72-byte limit of bcrypt
+
+bcrypt reads the first 72 bytes of a password, in UTF-8, and ignores the rest. Rather than truncating silently, the bcrypt hasher throws for longer passwords. Check the length in the schemas of sign-up and password change, so that users get a validation error, or use `auth.passwords.check()` (see below), which reports it:
 
 ```ts twoslash
 import { isPasswordTooLong } from '@dotpress/auth'
@@ -25,46 +48,95 @@ const Password = z
   .refine((password) => !isPasswordTooLong(password), 'Password too long')
 ```
 
-72 bytes are 72 ASCII characters, fewer with accents or emojis (`é` takes 2 bytes). Logins are not limited: passwords created before the check keep working.
+72 bytes are 72 ASCII characters, fewer with accents or emojis (`é` takes 2 bytes). Logins are not limited: passwords created before the check keep working. argon2id has no such limit.
 
-### Choosing the rules
+### Password policy
 
-Follow the NIST guidelines (SP 800-63B): require long passwords rather than complex ones (no forced mix of digits and symbols, no periodic change), accept spaces and any character, and reject passwords known to have leaked, for instance with the k-anonymity API of [Have I Been Pwned](https://haveibeenpwned.com/API/v3#PwnedPasswords).
+`auth.passwords.check(password, { email, username })` applies the `password.policy` setting, following the NIST guidelines (SP 800-63B): long passwords rather than complex ones (no forced mix of digits and symbols, no periodic change), any character accepted, spaces included.
 
-### Raising the cost
+```ts
+createAuth({
+  password: {
+    policy: {
+      minLength: 12, // default 8, in characters
+      maxLength: 128, // default 128
+      forbidIdentifier: true, // default: no username or email local part inside
+      isCompromised: async (password) => pwned(password), // known leaks
+    },
+  },
+})
 
-Implement the optional `updatePasswordHash(userId, passwordHash)` method of the data provider: at each successful login, a hash with another cost than `passwordHashRounds` is replaced by a new one, computed from the password just verified. Raising the cost then upgrades the users as they log in. An error of the method is logged, and does not fail the login.
+const result = await auth.passwords.check(password, { email })
+if (!result.valid) return badRequestError('WEAK_PASSWORD', { rule: result.rule })
+```
 
-While hashes with the previous cost remain, their accounts answer faster than unknown usernames, which reveals that they exist (see below). Accept it during the migration, or keep `passwordHashRounds` at the cost of your hashes (`10` for hashes created by Dotpress 1).
+`rule` is `min_length`, `max_length` (also over the 72 bytes of bcrypt), `contains_identifier` or `compromised`. For `isCompromised`, the k-anonymity API of [Have I Been Pwned](https://haveibeenpwned.com/API/v3#PwnedPasswords) only receives the first 5 characters of the SHA-1 of the password.
+
+### Upgrading the hashes
+
+Implement the optional `updatePasswordHash(userId, passwordHash)` method of the data provider: at each successful login, a hash of a legacy hasher, or of the active one with other parameters, is replaced by a new one, computed from the password just verified. An error of the method is logged, and does not fail the login. Each upgrade emits a `password.rehashed` [event](./events).
+
+Raising the bcrypt cost then upgrades the users as they log in. To move from bcrypt to argon2id, keep bcrypt as a legacy hasher: it only verifies.
+
+```ts
+createAuth({
+  password: {
+    hasher: createArgon2idHasher(),
+    legacyHashers: [createBcryptHasher()],
+  },
+})
+```
+
+While old hashes remain, their accounts answer in another time than unknown usernames, which can reveal that they exist (see below). Accept it during the migration.
 
 ## Account enumeration
 
-A failed login gets the same `401 INVALID_LOGIN` response, in the same time, whether the username is unknown, the account has no password, or the password is wrong: unknown users are checked against a dummy hash, computed at startup with `passwordHashRounds`. An attacker cannot learn which usernames exist. Two things keep it effective:
+A failed login gets the same `401 INVALID_LOGIN` response, in the same time, whether the username is unknown, the account has no password, or the password is wrong: unknown users are checked against a dummy hash of the active hasher, computed at startup. An attacker cannot learn which usernames exist. Two things keep it effective:
 
-- `passwordHashRounds` must match the cost of the hashes in your database;
+- the active hasher must match the hashes in your database (its cost, its parameters);
 - `onLoginFailed` must do the same work whatever the `errorType`: do not update the user row only on `invalid_password`.
 
 Apply the same care to your own routes: a sign-up that answers "email already used", or a password reset that answers "unknown email", reveals the accounts. Answer the same way, and send an email instead.
 
 ## Brute force protection
 
-Failed logins are throttled by default, before the password is checked:
+Login attempts are limited by default, before the password is checked:
 
 | Counter | Default | Against |
 | --- | --- | --- |
-| username + IP address | 5 per minute | brute force from one client, without letting others lock the account |
-| username | 100 per hour | distributed brute force on one account |
+| `usernameAndIp` | 5 per minute | brute force from one client, without letting others lock the account |
+| `username` | 100 per hour | distributed brute force on one account |
+| `ip` | off | one client trying many accounts |
 
-Over a limit, the login answers `429 TOO_MANY_LOGIN_ATTEMPTS` with a `Retry-After` header, and `onLoginFailed` gets `errorType: 'too_many_attempts'`. Attempts are counted whether the account exists or not, so a `429` reveals nothing. A successful login clears the counter of the client. Usernames are normalized (letter case, spaces), and the keys of the counters are hashed.
+Over a limit, the login answers `429 TOO_MANY_LOGIN_ATTEMPTS` with a `Retry-After` header and `data.retryAfterSeconds`, and `onLoginFailed` gets `errorType: 'too_many_attempts'`. Attempts are counted whether the account exists or not, so a `429` reveals nothing. A successful login clears the `usernameAndIp` counters of the client. Usernames are normalized (letter case, spaces), and the keys of the counters are hashed.
 
 ```ts
 createAuth({
-  loginThrottle: {
+  rateLimits: {
     store: redisStore, // see below
-    limits: { usernameAndIp: { max: 10, window: 60 }, username: false },
+    login: {
+      usernameAndIp: { max: 10, window: '1m' },
+      // Several windows: all are checked.
+      ip: [
+        { max: 20, window: '1m' },
+        { max: 500, window: '1d' },
+      ],
+    },
   },
 })
 ```
+
+A limit counts every attempt by default (`count: 'attempts'`), before checking it: parallel attempts cannot pass it. With `count: 'failures'`, it counts the failed logins only, so that users who log in successfully never consume it; parallel attempts may exceed it by the number in flight. It needs a store with `peek()`.
+
+```ts
+createAuth({
+  rateLimits: {
+    login: { username: { max: 10, window: '15m', count: 'failures' } },
+  },
+})
+```
+
+A counter that crosses its limit emits a `login.locked` [event](./events).
 
 :::warning Behind a proxy
 The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, Hono `getIp`): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
@@ -92,6 +164,13 @@ const redisStore: RateLimitStore = {
     }
   },
   reset: async (key) => void (await redis.del(key)),
+  // For count: 'failures'
+  async peek(key) {
+    const [[, count], [, ttl]] = (await redis.multi().get(key).pttl(key).exec())!
+    return count === null
+      ? undefined
+      : { count: Number(count), resetAt: new Date(Date.now() + Number(ttl)) }
+  },
 }
 ```
 
@@ -104,11 +183,11 @@ ON CONFLICT (key) DO UPDATE SET
 RETURNING count, reset_at;
 ```
 
-`loginThrottle: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`.
+`rateLimits: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`.
 
 ### Custom policies
 
-`beforeLogin` runs after the throttle and before the password check: return an error to reject the attempt (a blocked address, a CAPTCHA required after some failures…).
+`beforeLogin` runs after the rate limits and before the password check: return an error to reject the attempt (a blocked address, a CAPTCHA required after some failures…).
 
 ```ts
 createAuth({
@@ -120,4 +199,4 @@ createAuth({
 
 ## Login events
 
-`onLoginSuccess` and `onLoginFailed` receive each attempt, with the username, the client and the IP address: feed your security logs and alerts with them.
+`onLoginSuccess` and `onLoginFailed` receive each attempt, with the username, the client and the IP address. For an audit log, use the [events](./events): `login.succeeded`, `login.failed` and `login.locked`, recorded in the transaction of the login.

@@ -14,7 +14,20 @@
 | `revokeSessionTokens(sessionId)` | ✓ | At logout, and when a stolen refresh token is detected: revokes one session |
 | `revokeUserTokens(userId)` | ✓ | At logout of every device, and by `auth.revokeUserSessions(userId)`: revokes every session of the user |
 | `isSessionRevoked(sessionId)` | | On every authenticated request: rejects the access tokens of a revoked session at once, see [Revocation](./sessions#revocation) |
-| `updatePasswordHash(userId, passwordHash)` | | After a successful login, when the cost of the hash changed, see [Passwords](./passwords#raising-the-cost) |
+| `updatePasswordHash(userId, passwordHash)` | | After a successful login, when the hash comes from a legacy hasher or other parameters, see [Passwords](./passwords#upgrading-the-hashes) |
+| `transaction(fn)` | | Runs the steps that write several records in one transaction, see [Events](./events#transactions) |
+| `recordEvent(event)` | | Stores each [event](./events) in the transaction of its step: audit log, outbox |
+
+`createMemoryDataProvider()` of `@dotpress/auth/testing` implements every method in memory, for tests. `describeDataProvider()` of `@dotpress/auth/conformance` checks your implementation against the real database, in a Vitest file:
+
+```ts
+import { describeDataProvider } from '@dotpress/auth/conformance'
+
+describeDataProvider({
+  create: () => createDataProvider(db),
+  reset: () => db.deleteFrom('refresh_tokens').execute(),
+})
+```
 
 :::warning findUserById decides who is logged in
 `findUserById()` must return `undefined` for a deleted, disabled or banned account. It is called on every request: the user is logged out at once, and their sessions are revoked at the next refresh.

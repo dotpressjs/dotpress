@@ -414,15 +414,15 @@ Your columns keep their names: map `jwt_id` to `accessTokenId`. Refresh tokens s
 | | v1 | v2 | To keep v1 |
 | --- | --- | --- | --- |
 | Access token lifetime | 1 hour | 15 minutes | `accessTokenTTL: 3600` |
-| bcrypt cost | 10 | 12 | `passwordHashRounds: 10` |
-| Login throttling | none | 5 failures per minute per username and IP, 100 per hour per username | `loginThrottle: false` |
+| bcrypt cost | 10 | 12 | `password: { hasher: createBcryptHasher({ rounds: 10 }) }` |
+| Login rate limits | none | 5 attempts per minute per username and IP, 100 per hour per username | `rateLimits: false` |
 | Logout | every session of the user | the current session | `{ "scope": "all" }` in the body |
 | `username` claim | written | not written | `usernameClaim: true` |
 | Refresh token reuse | rejected | revokes the session (after 10 seconds of grace) | — |
 | Refresh token cookie | `SameSite` setting, `Path=/` | `SameSite=Strict`, `Path=/auth` | `cookies.refreshTokenSameSite`, `cookies.refreshTokenPath` |
 
-- **Throttling**: the default store is in memory. With several instances, configure a [shared store](/auth/passwords#a-shared-store). Behind a proxy, the server must trust the proxy headers, or every client shares one counter per username.
-- **Passwords over 72 bytes** make `hashPassword()` throw, where bcrypt truncated them: check new passwords with `isPasswordTooLong()` in your schemas. Existing passwords keep working.
+- **Rate limits**: the default store is in memory. With several instances, configure a [shared store](/auth/passwords#a-shared-store). Behind a proxy, the server must trust the proxy headers, or every client shares one counter per username.
+- **Passwords over 72 bytes** make `auth.passwords.hash()` throw, where bcrypt truncated them: check new passwords with `isPasswordTooLong()` in your schemas. Existing passwords keep working.
 - **Without the `username` claim**, `ctx.auth.username` is `undefined`: use `ctx.user`, or `GET /auth/me` in the frontend.
 - **Client IP addresses** of the login events come from `ctx.req.ip`: proxy headers count only when the server trusts them (v1 trusted them always, so addresses could be spoofed).
 
@@ -454,7 +454,7 @@ Services that verify the tokens themselves must accept the new `aud`, and the `a
 | --- | --- | --- |
 | New access token format | v1 access tokens are rejected (`401`). Clients refresh as usual and get v2 tokens: sessions continue. | — |
 | New cookie names (`__Host-`, `__Secure-`) and path | Users of the cookie mode are logged out once. | Keep the v1 names and path, below. |
-| bcrypt cost of 12 | Logins take about 200 ms instead of 50 ms. Accounts still hashed with a cost of 10 answer faster than unknown usernames, until they log in again. | `passwordHashRounds: 10` |
+| bcrypt cost of 12 | Logins take about 200 ms instead of 50 ms. Accounts still hashed with a cost of 10 answer faster than unknown usernames, until they log in again. | `password: { hasher: createBcryptHasher({ rounds: 10 }) }` |
 | Shorter access tokens | Clients refresh every 15 minutes. | `accessTokenTTL: 3600` |
 
 To keep the sessions of the cookie mode:

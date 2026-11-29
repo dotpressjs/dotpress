@@ -1,0 +1,68 @@
+# Events
+
+The auth service reports what happens to accounts and sessions as events: logins, failures, sessions created and revoked, reused refresh tokens. Use them for an audit log, security alerts, or an outbox.
+
+```ts
+createAuth({
+  dataProvider: {
+    ...methods,
+    // Durable: in the transaction of the step.
+    recordEvent: (event) => db.insertInto('audit_log').values(toRow(event)).execute(),
+  },
+  // Best effort: after the step.
+  onEvent: (event) => metrics.increment(`auth.${event.type}`),
+})
+```
+
+- `dataProvider.recordEvent(event)` stores the event inside the transaction of its step, with `dataProvider.transaction()`: the login and its audit row are written together, or not at all. An error fails the step.
+- `onEvent(event)` is called after the step is committed: logs, metrics. Its errors are logged and ignored.
+
+`onLoginSuccess`, `onLoginFailed` and `onRefreshTokenReuse` stay available as shortcuts.
+
+## Transactions
+
+With `transaction(fn)`, the steps that write several records (login, refresh token rotation, logout, revocations) run in one database transaction, and every call of the step goes to the data provider `fn` receives:
+
+```ts
+const createProvider = (db: Kysely<DB> | Transaction<DB>): DataProvider => ({
+  ...methodsOver(db),
+  transaction: (fn) => db.transaction().execute((tx) => fn(createProvider(tx))),
+  recordEvent: (event) => insertAuditRow(db, event),
+})
+```
+
+Without it, each method of the data provider must be atomic on its own.
+
+## Fields
+
+Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `sessionId` (the `sid` claim of the tokens) and `meta`: the request (`ipAddress`, `userAgent`, `requestId`, `clientId`). Service calls outside a request, like `revokeUserSessions()`, have no `meta`. Events never carry a password, a token or a code.
+
+| Event | Fields |
+| --- | --- |
+| `login.succeeded` | `method`, `clientId` |
+| `login.failed` | `method`, `reason` (`unknown_user`, `invalid_password`, `invalid_role`, `locked`), `identifierHash` |
+| `login.locked` | `identifierHash`: a login rate limit counter crossed its limit |
+| `password.rehashed` | `fromHasher`, `toHasher`: a hash upgraded at login |
+| `session.created` | `method` (`password` at login, `token` for `generateTokensForUser()`), `expiresAt` with an absolute timeout |
+| `session.revoked` | `reason` (`logout`, `user_not_found`) |
+| `session.revoked_all` | `reason` (`logout`, `revoked` by `revokeUserSessions()`, `user_not_found`) |
+| `session.token_reuse_detected` | `accessTokenId`: a used refresh token came back, its session is revoked |
+
+`identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
+
+`AuthEvent` is a discriminated union on `type`:
+
+```ts twoslash
+import type { AuthEvent } from '@dotpress/auth'
+// ---cut---
+const describe = (event: AuthEvent) => {
+  switch (event.type) {
+    case 'login.failed':
+      return `login failed: ${event.reason}`
+    case 'session.token_reuse_detected':
+      return `token reuse in session ${event.sessionId}`
+    default:
+      return event.type
+  }
+}
+```

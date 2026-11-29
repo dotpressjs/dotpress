@@ -21,11 +21,15 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.absoluteTimeout` | none | The session ends this delay after login, even when active. |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `loginThrottle` | enabled, in memory | `{ store?, limits? }`, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
-| `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the throttle and before the password check. Return an `HttpError` to reject the attempt. |
+| `rateLimits` | enabled, in memory | `{ store?, login? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off), each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
 | `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role` or `too_many_attempts`. |
-| `passwordHashRounds` | `12` | bcrypt cost of `hashPassword()`, and of the dummy hash compared for unknown users. |
+| `password.hasher` | `createBcryptHasher()` (cost 12) | Hashes new passwords, and the dummy hash compared for unknown users. See [Hashers](/auth/passwords#hashers). |
+| `password.legacyHashers` | `[]` | Hashers that only verify existing hashes, upgraded at login. |
+| `password.policy` | `{ minLength: 8, maxLength: 128, forbidIdentifier: true }` | Rules of `auth.passwords.check()`, plus an optional `isCompromised(password)`. See [Password policy](/auth/passwords#password-policy). |
+| `secrets.keys` | — | `[{ id, key }]`: 32-byte keys in base64 (`openssl rand -base64 32`), the first one active. They encrypt the secrets that the features store. |
+| `onEvent` | — | Called with each [event](/auth/events) after its step. Errors are logged and ignored. |
 | `usernameClaim` | `false` | Writes the `username` claim in the access tokens. |
 | `getUserRoles` | `user.roles`, or `user.role` | The roles checked by `requireRole()`. |
 | `refreshTokenReuseInterval` | `'10s'` | Delay after its first use during which a refresh token presented again gets a new pair in the same session. `0` disables it. |
@@ -96,7 +100,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | --- | --- | --- |
 | `400` | `VALIDATION_FAILED` | Invalid body, or a `clientId` outside `clients.allowed` |
 | `401` | `INVALID_LOGIN` | Unknown username, wrong password, account without password, or a role not allowed for the client |
-| `429` | `TOO_MANY_LOGIN_ATTEMPTS` | Over a limit of the login throttle, with `Retry-After` |
+| `429` | `TOO_MANY_LOGIN_ATTEMPTS` | Over a login rate limit, with `Retry-After` and `data.retryAfterSeconds` |
 | `401` | `NO_TOKENS_PROVIDED` | `/auth/refresh` without tokens, in the body or as cookies |
 | `401` | `INVALID_REFRESH_TOKEN` | Unknown, revoked or reused refresh token, an access token that does not match, or a user `findUserById()` no longer returns |
 | `401` | `EXPIRED_REFRESH_TOKEN` | The session reached its inactivity or absolute timeout |
@@ -126,16 +130,19 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `verifyAccessToken(accessToken)` | Verifies a valid access token, and returns its `AuthSession`. |
 | `revokeSession(refreshToken, { scope? })` | Revokes the session of a refresh token, or every session of the user with `scope: 'all'`. Returns `{ userId, sessionId }`, or `undefined` when nothing was revoked. |
 | `revokeUserSessions(userId)` | Revokes every session of a user, on every device: after a password change, or when an account is disabled. |
-| `hashPassword(password)` | bcrypt hash, with `passwordHashRounds`. Throws a `RangeError` beyond 72 bytes. |
-| `verifyPassword(password, hash)` | Compares with bcrypt; a missing hash (unknown user, account without password) is compared with a dummy one, in the same time, and gives `false`. |
-| `passwordNeedsRehash(hash)`, `rehashPassword(password)` | Upgrade the cost of a hash. |
+| `passwords.hash(password)` | Hash with the active hasher. The bcrypt hasher throws beyond 72 bytes. |
+| `passwords.verify(password, hash)` | Verifies with the hasher that owns the hash; a missing hash (unknown user, account without password) is compared with a dummy one, in the same time, and gives `false`. |
+| `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
+| `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |
 | `getJwks()` | The public keys, as a JSON Web Key Set. |
 | `getUserRoles(user)` | The roles of a user. |
 
-`generatePasswordHash(password, { rounds? })` and `isPasswordTooLong(password)` are also exported, without a service.
+`hashPassword(password, { hasher? })`, `createBcryptHasher({ rounds? })` and `isPasswordTooLong(password)` are also exported, without a service. `@dotpress/auth/argon2` exports `createArgon2idHasher()` and `hashPassword()` with argon2id by default (Node.js 24.7 or later).
+
+`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract.
 
 ## AuthSession
 

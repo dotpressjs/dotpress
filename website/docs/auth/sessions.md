@@ -72,7 +72,7 @@ When a password is changed or reset, revoke every session of the user: a stolen 
 From the [Auth example](/examples/auth):
 
 ```ts
-await store.users.setPasswordHash(user.id, await auth.hashPassword(req.body.newPassword))
+await store.users.setPasswordHash(user.id, await auth.passwords.hash(req.body.newPassword))
 // A stolen session must not survive a password change.
 await auth.revokeUserSessions(user.id)
 ```

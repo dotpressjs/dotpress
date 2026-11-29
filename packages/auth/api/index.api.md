@@ -244,7 +244,7 @@ export interface AuthOptions {
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<HttpError | void> | HttpError | void
+  ) => Promise<SessionRejection | void> | SessionRejection | void
   messages?: MessagesOptions
   links?: LinksOptions
   redirects?: RedirectsOptions
@@ -288,6 +288,7 @@ export type AuthRouteErrorCode =
   | 'WEAK_PASSWORD'
   | 'SIGN_UP_DISABLED'
   | 'SIGN_UP_REJECTED'
+  | 'SESSION_REJECTED'
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
@@ -893,6 +894,10 @@ export interface SessionCreatedEvent extends EventBase {
 export interface SessionOptions {
   idleTimeout?: Duration
   absoluteTimeout?: Duration | undefined
+}
+
+export interface SessionRejection {
+  reject: string
 }
 
 export type SessionRevocationReason =

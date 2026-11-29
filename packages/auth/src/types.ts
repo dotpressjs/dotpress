@@ -668,6 +668,12 @@ export interface BeforeSessionEvent {
   meta: RequestMeta
 }
 
+/** Rejection of a login by `beforeSession`. */
+export interface SessionRejection {
+  /** Code of the app, returned in `data.reason`: `OUTSIDE_WORKING_HOURS`… */
+  reject: string
+}
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -756,13 +762,14 @@ export interface AuthOptions {
     input: ClaimsInput
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
   /**
-   * Called after a valid first factor (password) and the account gate,
-   * before the session starts: return an `HttpError` to reject the
-   * login (a workspace policy, a time window…).
+   * Called after a valid first factor and the account gate, before the
+   * session starts: return `{ reject: reason }` to reject the login (a
+   * workspace policy, a time window…). The route answers `403
+   * SESSION_REJECTED` with `data.reason`.
    */
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<HttpError | void> | HttpError | void
+  ) => Promise<SessionRejection | void> | SessionRejection | void
   /**
    * Delivery of the messages of the account features (verification,
    * reset, email change links). Required by these features.

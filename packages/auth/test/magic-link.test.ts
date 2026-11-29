@@ -1,5 +1,4 @@
 import { createTestApp } from '@dotpress/testing'
-import { HttpError } from '@dotpress/core'
 import { decodeJwt } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -374,11 +373,10 @@ describe('handoff', () => {
     }
   })
 
-  it('rejects with an AuthError in the service, with the answer of beforeSession in the route', async () => {
-    const locked = new HttpError(403, 'WORKSPACE_LOCKED', 'Locked')
+  it('rejects with an AuthError in the service, answered 403 by the route', async () => {
     const { auth, fetch } = await setup({
       handoff: { pkce: 'optional' },
-      beforeSession: () => locked,
+      beforeSession: () => ({ reject: 'WORKSPACE_LOCKED' }),
     })
     const issue = () =>
       auth.handoff.issue({ userId: 'u1', method: 'oauth', amr: [] })
@@ -388,11 +386,15 @@ describe('handoff', () => {
     ).rejects.toMatchObject({
       name: 'AuthError',
       code: 'SESSION_REJECTED',
-      cause: locked,
+      data: { reason: 'WORKSPACE_LOCKED' },
     })
     const { res, body } = await post(fetch, '/auth/token', {
       code: (await issue()).code,
     })
-    expect([res.status, body.error]).toEqual([403, 'WORKSPACE_LOCKED'])
+    expect([res.status, body.error, body.data]).toEqual([
+      403,
+      'SESSION_REJECTED',
+      { reason: 'WORKSPACE_LOCKED' },
+    ])
   })
 })

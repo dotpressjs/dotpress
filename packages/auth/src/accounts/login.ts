@@ -16,8 +16,8 @@ export interface LoginResult {
  * account gate, `clients.isUserRoleAllowed` (with `role: undefined`),
  * `beforeSession`, then the session and the login events. Throws an
  * `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`,
- * `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` (the answer of
- * `beforeSession` as `cause`).
+ * `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` (`beforeSession`, with
+ * `data.reason`).
  */
 export const completeLogin = async (
   kit: AccountsKit,

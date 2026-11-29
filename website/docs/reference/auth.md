@@ -23,7 +23,7 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.touchInterval` | `'5m'` | With the sessions store: the least delay between two writes of `lastActiveAt`. |
 | `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
 | `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
-| `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => HttpError \| void`, after the credentials and the account status check: returning an error rejects the session. |
+| `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => { reject: reason } \| void`, after the first factor and the account status check: returning `{ reject }` rejects the login with `403 SESSION_REJECTED` and `data.reason`. |
 | `messages` | — | `{ send(message, { provider, locale, meta }), timing? }`: delivery of the messages of the account features. See [Messages and links](/auth/messages). |
 | `links` | — | `{ baseUrl, paths?, build? }`: the URLs of the links of the messages. |
 | `redirects` | — | `{ allowed }`: the URLs accepted for `redirectTo`. |
@@ -149,6 +149,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change) |
 | `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, with `handoff.pkce: 'required'` |
+| `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -183,7 +184,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
 | `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
 | `passwords.change({ userId, currentPassword, newPassword, sessionId? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
-| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), or `SESSION_REJECTED`, whose `cause` is the answer of `beforeSession`. |
+| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |

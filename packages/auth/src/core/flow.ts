@@ -37,7 +37,7 @@ export type FlowOutcome =
       status: 'rejected'
       /**
        * `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, or
-       * `SESSION_REJECTED` with the answer of `beforeSession` as `cause`.
+       * `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
        */
       error: AuthError
       /** Set when the account gate rejected the login. */
@@ -124,9 +124,16 @@ export const createAuthenticationFlow = (
       meta: context.meta,
     })
     if (rejected) {
+      if (typeof rejected.reject !== 'string' || rejected.reject === '') {
+        throw new TypeError(
+          'beforeSession(): reject must be a non-empty string.'
+        )
+      }
       return {
         status: 'rejected',
-        error: new AuthError('SESSION_REJECTED', { cause: rejected }),
+        error: new AuthError('SESSION_REJECTED', {
+          data: { reason: rejected.reject },
+        }),
       }
     }
 

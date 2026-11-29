@@ -133,6 +133,7 @@ export type {
   AuthUser,
   BeforeLoginEvent,
   BeforeSessionEvent,
+  SessionRejection,
   ClaimsInput,
   ClientOptions,
   DataProvider,

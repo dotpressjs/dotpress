@@ -14,6 +14,13 @@ const PACKAGES = {
   },
   // Main entry only: the stores of Node.js clients have their own entries.
   cache: { imports: new Set(['@dotpress/core']), entryOnly: true },
+  // Main and testing entries: argon2 (node:crypto) and conformance (Vitest)
+  // have their own.
+  auth: {
+    imports: new Set(['@dotpress/core', 'jose', 'bcryptjs']),
+    entryOnly: true,
+    entries: ['index', 'testing'],
+  },
   // Every entry: the providers only use `fetch` and Web Crypto.
   sms: {
     imports: new Set(),

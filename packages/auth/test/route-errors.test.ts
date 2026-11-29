@@ -53,6 +53,10 @@ const STATUSES: Record<AuthRouteErrorCode, number> = {
   ACCOUNT_LINK_REQUIRED: 409,
   IDENTITY_ALREADY_LINKED: 409,
   IDENTITY_NOT_FOUND: 404,
+  SSO_NOT_CONFIGURED: 404,
+  SSO_ASSERTION_INVALID: 401,
+  SSO_REJECTED: 403,
+  SSO_REQUIRED: 403,
 }
 
 describe('errors of the authentication routes', () => {

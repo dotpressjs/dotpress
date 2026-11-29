@@ -47,6 +47,7 @@ export type AuthErrorCode =
   | MfaErrorCode
   | PasskeyErrorCode
   | OAuthErrorCode
+  | SsoErrorCode
 
 const MFA_CODES = [
   /** Unknown, expired or exhausted challenge (401). */
@@ -103,6 +104,20 @@ const OAUTH_CODES = [
 /** Errors of the OAuth logins. */
 export type OAuthErrorCode = (typeof OAUTH_CODES)[number]
 
+const SSO_CODES = [
+  /** Unknown or disabled connection (404). */
+  'SSO_NOT_CONFIGURED',
+  /** Invalid SAML response or OIDC answer of the IdP (401). */
+  'SSO_ASSERTION_INVALID',
+  /** Rejected by `resolveUser` (`ssoRejected()`), with `data.reason` (403). */
+  'SSO_REJECTED',
+  /** The address logs in with SSO, with `data.connectionId` (403). */
+  'SSO_REQUIRED',
+] as const
+
+/** Errors of the single sign-on. */
+export type SsoErrorCode = (typeof SSO_CODES)[number]
+
 /**
  * Error raised by the services of the auth service. `data` carries the
  * details of `WEAK_PASSWORD` (`rule`) and `SIGN_UP_REJECTED` (`reason`).
@@ -133,6 +148,20 @@ export const signUpRejected = (reason: string): AuthError => {
     throw new TypeError('signUpRejected(): reason must be a non-empty string.')
   }
   return new AuthError('SIGN_UP_REJECTED', { data: { reason } })
+}
+
+/**
+ * Rejects an SSO login from `resolveUser` of `createSso()`: the login
+ * answers `403 SSO_REJECTED` with `data.reason`.
+ *
+ * @example
+ * if (!member.active) throw ssoRejected('MEMBER_INACTIVE')
+ */
+export const ssoRejected = (reason: string): AuthError => {
+  if (typeof reason !== 'string' || reason === '') {
+    throw new TypeError('ssoRejected(): reason must be a non-empty string.')
+  }
+  return new AuthError('SSO_REJECTED', { data: { reason } })
 }
 
 /**
@@ -188,6 +217,7 @@ export type AuthRouteErrorCode =
   | MfaErrorCode
   | PasskeyErrorCode
   | OAuthErrorCode
+  | SsoErrorCode
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -217,6 +247,8 @@ export interface AuthRouteErrorData {
   WEAK_PASSWORD: { rule: PasswordRule }
   SIGN_UP_REJECTED: { reason: string }
   SESSION_REJECTED: { reason: string }
+  SSO_REJECTED: { reason: string }
+  SSO_REQUIRED: { connectionId: string }
 }
 
 /** Status and message of each route error code. */
@@ -369,6 +401,19 @@ const CATALOG: Readonly<
     status: 503,
     message: 'A required service is unavailable. Try again later.',
   },
+  SSO_NOT_CONFIGURED: {
+    status: 404,
+    message: 'This single sign-on connection is not available.',
+  },
+  SSO_ASSERTION_INVALID: {
+    status: 401,
+    message: 'The answer of the identity provider is invalid.',
+  },
+  SSO_REJECTED: { status: 403, message: 'The login was rejected.' },
+  SSO_REQUIRED: {
+    status: 403,
+    message: 'This address logs in with single sign-on.',
+  },
   SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
   INVALID_CODE_VERIFIER: {
     status: 400,
@@ -415,6 +460,7 @@ const ROUTE_CODES = new Set<string>([
   ...MFA_CODES,
   ...PASSKEY_CODES,
   ...OAUTH_CODES,
+  ...SSO_CODES,
 ])
 
 /**

@@ -38,6 +38,8 @@ export type LoginFailureReason =
   | 'account_suspended'
   | 'account_disabled'
   | 'email_not_verified'
+  /** The address logs in with SSO (`SSO_REQUIRED`). */
+  | 'sso_required'
 
 export interface LoginFailureEvent extends EventBase {
   type: 'login.failed'
@@ -272,6 +274,20 @@ export interface IdentityUnlinkedEvent extends EventBase {
   provider: string
 }
 
+export interface SsoLoginSucceededEvent extends EventBase {
+  type: 'sso.login_succeeded'
+  userId: string
+  connectionId: string
+}
+
+/** A refused SSO login: invalid answer of the IdP, or `resolveUser`. */
+export interface SsoLoginFailedEvent extends EventBase {
+  type: 'sso.login_failed'
+  connectionId: string
+  /** Error code: `SSO_ASSERTION_INVALID`, `SSO_REJECTED`… */
+  reason: string
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -305,6 +321,8 @@ export type AuthEvent =
   | PasskeyCounterInvalidEvent
   | IdentityLinkedEvent
   | IdentityUnlinkedEvent
+  | SsoLoginSucceededEvent
+  | SsoLoginFailedEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

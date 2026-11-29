@@ -56,11 +56,13 @@ export type { LoginResult } from './accounts/login.js'
 export {
   AuthError,
   signUpRejected,
+  ssoRejected,
   type AuthErrorCode,
   type AuthRouteErrorCode,
   type MfaErrorCode,
   type PasskeyErrorCode,
   type OAuthErrorCode,
+  type SsoErrorCode,
 } from './core/errors.js'
 
 export type {
@@ -98,6 +100,8 @@ export type {
   PasskeyRemovedEvent,
   IdentityLinkedEvent,
   IdentityUnlinkedEvent,
+  SsoLoginFailedEvent,
+  SsoLoginSucceededEvent,
 } from './core/events.js'
 
 export type {
@@ -180,6 +184,21 @@ export type {
   OAuthMode,
   OAuthService,
 } from './oauth/service.js'
+export type {
+  OidcSsoConnection,
+  ResolvedSsoOptions,
+  SamlSsoConnection,
+  SsoConnection,
+  SsoDiscovery,
+  SsoFeature,
+  SsoFlow,
+  SsoProfile,
+  SsoProtocol,
+  SsoResolvedUser,
+  SsoResolveUserInput,
+  SsoUrls,
+} from './sso/types.js'
+export type { SsoCallbackResult, SsoMode, SsoService } from './sso/service.js'
 
 export {
   forbidImpersonation,

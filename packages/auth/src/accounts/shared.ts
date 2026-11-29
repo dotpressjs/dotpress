@@ -157,6 +157,22 @@ export const createLinkBuilder = (settings: ResolvedAuthOptions): BuildLink => {
 }
 
 /**
+ * Throws `SSO_REQUIRED` when the address belongs to a domain that logs in
+ * with SSO (`discover` of `sso` with `enforced`).
+ */
+export const assertNoSsoEnforcement = async (
+  settings: ResolvedAuthOptions,
+  email: string
+) => {
+  const discovery = await settings.sso?.discover?.(email)
+  if (discovery?.enforced) {
+    throw new AuthError('SSO_REQUIRED', {
+      data: { connectionId: discovery.connectionId },
+    })
+  }
+}
+
+/**
  * `redirectTo` when `redirects.allowed` accepts it: same origin, and under
  * the path of the allowed URL. Other values are dropped (open redirect).
  */

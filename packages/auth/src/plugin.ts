@@ -45,6 +45,10 @@ export type AuthRouteName =
   | 'oauth'
   /** `/identities`: list and unlink. */
   | 'identities'
+  /** `POST /sso/discover` (with `discover`). */
+  | 'ssoDiscover'
+  /** `/sso/:connectionId/start`, callbacks and SAML metadata. */
+  | 'sso'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

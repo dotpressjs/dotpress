@@ -1,5 +1,6 @@
 import type { OAuthFeature } from '../oauth/types.js'
 import type { PasskeysFeature } from '../passkeys/types.js'
+import type { SsoFeature } from '../sso/types.js'
 
 /** Whether a value has an `options` object and the given methods. */
 const hasShape = (value: unknown, methods: readonly string[]) =>
@@ -41,6 +42,19 @@ export const resolveOAuth = (
   ) {
     throw new TypeError(
       'createAuth(): oauth must be created by createOAuth() of @dotpress/auth/oauth.'
+    )
+  }
+  return input
+}
+
+/** `sso`: the connections created by `createSso()`. */
+export const resolveSso = (
+  input: SsoFeature | undefined
+): SsoFeature | undefined => {
+  if (input === undefined) return undefined
+  if (!hasShape(input, ['findConnection', 'resolveUser', 'protocolOf'])) {
+    throw new TypeError(
+      'createAuth(): sso must be created by createSso() of @dotpress/auth/sso.'
     )
   }
   return input

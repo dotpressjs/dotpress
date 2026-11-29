@@ -69,6 +69,7 @@ import {
   type PasskeysService,
 } from './passkeys/service.js'
 import { createOAuthService, type OAuthService } from './oauth/service.js'
+import { createSsoService, type SsoService } from './sso/service.js'
 import {
   createMfaServices,
   type MfaService,
@@ -143,7 +144,8 @@ export type AuthServices<O extends AuthOptions> = Service<
       }
     : unknown) &
   Service<O, 'passkeys', PasskeysService> &
-  Service<O, 'oauth', OAuthService>
+  Service<O, 'oauth', OAuthService> &
+  Service<O, 'sso', SsoService>
 
 export interface Auth {
   /**
@@ -263,6 +265,8 @@ export interface AuthInternals {
   readonly passkeys: PasskeysService | undefined
   /** OAuth logins and identities, with `oauth`. */
   readonly oauth: OAuthService | undefined
+  /** Enterprise SSO, with `sso`. */
+  readonly sso: SsoService | undefined
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -381,6 +385,15 @@ export const createAuth = <const O extends AuthOptions>(
     createOAuthService({
       accounts: kit,
       feature: settings.oauth,
+      secrets,
+      handoff: accounts.handoff,
+    })
+  const ssoService =
+    settings.sso &&
+    secrets &&
+    createSsoService({
+      accounts: kit,
+      feature: settings.sso,
       secrets,
       handoff: accounts.handoff,
     })
@@ -548,6 +561,7 @@ export const createAuth = <const O extends AuthOptions>(
         trustedDevices: mfaServices?.trustedDevices,
         passkeys: passkeysService,
         oauth: oauthService,
+        sso: ssoService,
       }).filter(([, service]) => service !== undefined)
     )
   )
@@ -566,6 +580,7 @@ export const createAuth = <const O extends AuthOptions>(
     mfa: mfaServices,
     passkeys: passkeysService,
     oauth: oauthService,
+    sso: ssoService,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

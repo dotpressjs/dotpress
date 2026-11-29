@@ -1,6 +1,7 @@
 import { AuthError } from '../core/errors.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
+  assertNoSsoEnforcement,
   assertPassword,
   dummyLinkToken,
   issueLinkToken,
@@ -61,6 +62,7 @@ export const createSignUpService = (kit: AccountsKit): SignUpService => ({
     if (signUp.mode === 'closed') throw new AuthError('SIGN_UP_DISABLED')
 
     const email = normalizeEmail(input.email)
+    await assertNoSsoEnforcement(settings, email)
     await assertPassword(passwords, input.password, email)
     const context: AccountContext = {
       ...options,

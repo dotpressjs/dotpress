@@ -24,22 +24,22 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
 | `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
 | `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => { reject: reason } \| { requireMfa: true } \| void`, after the first factor and the account status check: returning `{ reject }` rejects the login with `403 SESSION_REJECTED` and `data.reason`; `{ requireMfa: true }` asks a second factor, with `mfa`. |
-| `messages` | — | `{ send(message, { provider, locale, meta }), timing?, channels? }`: delivery of the messages of the account features, or `createAuthMessages()`. See [Messages and links](/auth/messages). |
-| `links` | — | `{ baseUrl, paths?, build? }`: the URLs of the links of the messages. |
+| `messages` | — | `{ send(message, { provider, locale, meta }), timing?, channels? }`: delivery of the messages of the account features, or `createAuthMessages()`. `timing`: `'after_commit'` (default) or `'in_transaction'`; `channels`: `['email', 'sms']` by default. See [Messages and links](/auth/messages). |
+| `links` | — | `{ baseUrl?, paths?, build? }`: the URLs of the links of the messages, with `baseUrl` or `build()`. `paths` defaults to `/verify-email`, `/reset-password`, `/confirm-email-change` and `/magic-link`. |
 | `redirects` | — | `{ allowed }`: the URLs accepted for `redirectTo`. |
-| `signUp` | off | `true`, or `{ mode?, schema?, autoLogin? }`. See [Sign-up](/auth/sign-up). |
-| `emailVerification` | off | `true`, or `{ required?, ttl?, autoLogin? }`. See [Email verification](/auth/email-verification). |
-| `passwordReset` | off | `true`, or `{ ttl?, revokeSessions?, autoLogin? }`. See [Password reset](/auth/password-reset). |
-| `emailChange` | off | `true`, or `{ ttl?, notifyOldAddress?, revokeSessions? }`. See [Email change](/auth/email-verification#email-change). |
-| `magicLink` | off | `true`, or `{ ttl?, signUp? }`. See [Magic link](/auth/magic-link). |
-| `handoff` | off | `true`, or `{ ttl?, pkce? }`: `POST /auth/token`. See [Handoff codes](/auth/magic-link#handoff-codes). |
-| `mfa` | off | `{ required?, totp?, email?, sms?, recoveryCodes?, trustedDevices?, maxFactors?, challenge? }`. See [Multi-factor authentication](/auth/mfa). |
-| `passkeys` | off | `createPasskeys({ rpName, rpId, origins, … })` of `@dotpress/auth/passkeys`. See [Passkeys](/auth/passkeys). |
-| `oauth` | off | `createOAuth({ providers, redirectBaseUrl, signUp?, linking?, storeTokens? })` of `@dotpress/auth/oauth`; needs `secrets.keys` and `redirects.allowed`. See [Social login](/auth/oauth). |
-| `sso` | off | `createSso({ baseUrl, resolveUser, connections \| findConnection, discover?, trustIdpMfa?, replayStore?, protocols?, fetch? })` of `@dotpress/auth/sso`, with `createSamlProtocol()` of `@dotpress/auth/saml` for SAML; needs `secrets.keys`, `redirects.allowed` and a replay store (`replayStore` or `rateLimits`). See [Enterprise SSO](/auth/sso). |
+| `signUp` | off | `true`, or `{ mode?, schema?, autoLogin? }`: `mode` `'open'` (default), `'invite_only'` or `'closed'`; `autoLogin` `true`, or `false` with `emailVerification.required`. See [Sign-up](/auth/sign-up). |
+| `emailVerification` | off | `true`, or `{ required?, ttl?, autoLogin? }`: `false`, `'24h'`, `false` by default. See [Email verification](/auth/email-verification). |
+| `passwordReset` | off | `true`, or `{ ttl?, revokeSessions?, autoLogin? }`: `'1h'`, `true`, `false` by default. See [Password reset](/auth/password-reset). |
+| `emailChange` | off | `true`, or `{ ttl?, notifyOldAddress?, revokeSessions? }`: `'1h'`, `true`, `true` by default. See [Email change](/auth/email-verification#email-change). |
+| `magicLink` | off | `true`, or `{ ttl?, signUp? }`: `'15m'`, `false` by default. See [Magic link](/auth/magic-link). |
+| `handoff` | off | `true`, or `{ ttl?, pkce? }`: `'60s'`, `'required'` (or `'optional'`) by default; `POST /auth/token`. See [Handoff codes](/auth/magic-link#handoff-codes). |
+| `mfa` | off | `{ required?, totp?, email?, sms?, recoveryCodes?, trustedDevices?, maxFactors?, challenge? }`: see [mfa settings](#mfa-settings) and [Multi-factor authentication](/auth/mfa). |
+| `passkeys` | off | `createPasskeys({ rpName, rpId, origins, … })` of `@dotpress/auth/passkeys`: see [Subpath exports](#subpath-exports) and [Passkeys](/auth/passkeys). |
+| `oauth` | off | `createOAuth({ providers, redirectBaseUrl, signUp?, linking?, storeTokens? })` of `@dotpress/auth/oauth`; needs `secrets.keys` and `redirects.allowed`. See [Subpath exports](#subpath-exports) and [Social login](/auth/oauth). |
+| `sso` | off | `createSso({ baseUrl, resolveUser, connections \| findConnection, discover?, trustIdpMfa?, replayStore?, protocols?, fetch? })` of `@dotpress/auth/sso`, with `createSamlProtocol()` of `@dotpress/auth/saml` for SAML; needs `secrets.keys`, `redirects.allowed` and a replay store (`replayStore` or `rateLimits`). See [Subpath exports](#subpath-exports) and [Enterprise SSO](/auth/sso). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys?, oauth?, sso? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes); `oauth.ip` (30 flows started per 15 minutes); `sso.ip` (30 SSO flows started and discoveries per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys?, oauth?, sso? }`, or `false`: see [Rate limits](#rate-limits) and [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
 | `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled`, `email_not_verified` or `sso_required`. |
@@ -54,7 +54,42 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `refreshTokenReuseInterval` | `'10s'` | Delay after its first use during which a refresh token presented again gets a new pair in the same session. `0` disables it. |
 | `onRefreshTokenReuse` | — | Called with `{ userId, sessionId, accessTokenId }` when a session is revoked because a used refresh token came back. |
 
-The durations are [`Duration` values](/concepts/options#durations), rounded to the second: a number of seconds, or a string like `'15m'` or `'14d'`. Invalid or unknown settings make `createAuth()` throw; a missing `issuer`, a `publicKey` that does not match the `privateKey`, or a PKCS#1 key make the app fail at startup, with an explicit message.
+The durations are [`Duration` values](/concepts/options#durations), rounded to the second: a number of seconds, or a string like `'15m'` or `'14d'`. Invalid or unknown settings make `createAuth()` throw, and so does a data provider without a method that an enabled feature calls (the error names the missing methods); a missing `issuer`, a `publicKey` that does not match the `privateKey`, or a PKCS#1 key make the app fail at startup, with an explicit message.
+
+### mfa settings
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `required` | `'when_enrolled'` | `'when_enrolled'`, `'always'`, or `({ userId, account, status }) => boolean`: who passes a second factor at login. |
+| `totp` | off | `{ issuer, digits?, period?, window? }`: `issuer` is the name shown by the authenticator apps; `digits` `6` (or `8`), `period` `30` seconds, `window` `1` step (0 to 3). Needs `secrets.keys`. |
+| `email`, `sms` | off | `true`, or `{ ttl? }` (`'10m'`): codes by email or SMS. Need `messages`; `sms` needs a `messages` that delivers SMS (`channels` with `'sms'`). |
+| `recoveryCodes` | off | `true`, or `{ count? }` (`10`). Needs `secrets.keys`. |
+| `trustedDevices` | off | `true`, or `{ ttl? }` (`'30d'`): devices that skip the second factor. |
+| `maxFactors` | `5` | Factors per user. |
+| `challenge` | `{ ttl: '10m', maxAttempts: 5 }` | Lifetime and attempts of a login challenge. |
+
+`mfa` needs at least one factor: `totp`, `email`, `sms` or `passkeys`.
+
+### Rate limits
+
+Each key takes a `{ max, window, count? }`, a list of them (all checked), or `false`. `count`: `'attempts'` (default) counts every attempt, `'failures'` only the failed ones, and needs a store with `peek()`.
+
+| Setting | Default | Counts |
+| --- | --- | --- |
+| `store` | in memory | The counters. Use a shared store with several instances. |
+| `login.usernameAndIp` | 5 per minute | Logins per username and IP address, reset by a success. |
+| `login.username` | 100 per hour | Logins per username. |
+| `login.ip` | off | Logins per IP address. |
+| `signUp.ip` | 5 per hour | Sign-ups per IP address. |
+| `emailRequests.email`, `emailRequests.ip` | 3 per hour, 10 per hour | Requests that send a link, per address and per IP address: `/email/resend`, `/password/forgot`, `/email/change`, `/magic-link`. |
+| `tokenChecks.ip` | 10 per 15 minutes | Checks of a token or a code per IP address: `/email/verify`, `/password/reset`, `/email/change/confirm`, `/magic-link/verify`, `/token`, `/mfa/verify`, `/mfa/passkey/options`, `/passkeys/login`. |
+| `stepUp.user` | 10 failures per 15 minutes | Wrong passwords and codes per user: `/password/change`, `/email/change` with `currentPassword`, `/mfa/factors/:id/confirm`, `/step-up`. |
+| `mfa.sendCode` | 5 per 15 minutes | Codes sent by email or SMS per user: `/mfa/send`, `/step-up/send`, the enrollment of an email or SMS factor. |
+| `passkeys.ip` | 30 per 15 minutes | Passkey login challenges per IP address. |
+| `oauth.ip` | 30 per 15 minutes | OAuth flows started per IP address. |
+| `sso.ip` | 30 per 15 minutes | SSO flows started and discoveries per IP address. |
+
+Over a limit, the routes answer `429` with `Retry-After` and `data.retryAfterSeconds`: `TOO_MANY_LOGIN_ATTEMPTS` for the login, `TOO_MANY_REQUESTS` for the others.
 
 ### Cookie settings
 
@@ -85,41 +120,58 @@ authPlugin(auth, { prefix: '/auth', routes: true, jwks: false })
 | Option | Default | Description |
 | --- | --- | --- |
 | `prefix` | `'/auth'` | Prefix of the routes. |
-| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal), `{ oauth: false }` (`/oauth/:provider/start`, `/callback` and `/link`), `{ identities: false }` (`GET /identities`, `DELETE /identities/:id`), `{ ssoDiscover: false }` (`POST /sso/discover`), `{ sso: false }` (`/sso/:connectionId/start`, the callbacks and the SAML metadata)… |
+| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name (`AuthRouteName`, the Toggle column of [Routes](#routes)), to replace them with routes of the app: `{ login: false }` keeps the others. An unknown name throws. |
 | `jwks` | `false` | Publishes the public keys at `GET /.well-known/jwks.json`, cached 5 minutes. |
 
 The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the `bearerAuth` security scheme (`AUTH_SECURITY_SCHEMES`) for OpenAPI.
 
 ### Routes
 
-| Route | Body | Response |
-| --- | --- | --- |
-| `POST /auth/login` | `{ username, password, clientId?, mode?, trustedDeviceToken? }` | `status: 'authenticated'`, the tokens (see below), `userId`, `expiresIn`, `expiresAt`, `sessionExpiresAt?`; or `status: 'mfa_required'`, `challengeToken`, `expiresAt`, `factors`, `recoveryCode` with [`mfa`](/auth/mfa#login) |
-| `POST /auth/refresh` | `{ accessToken, refreshToken }`, or cookies | A new pair, same fields |
-| `GET /auth/me` | — | The user (`AuthUser`) |
-| `POST /auth/restore` | — (cookies) | `userId`, `user`, `expiresIn`, `expiresAt`, `sessionExpiresAt?`. Requires `cookies.accessTokenInCookie`. |
-| `POST /auth/logout` | `{ refreshToken?, scope? }` | `200`, and the cookies cleared |
-| `GET /auth/sessions` | — | The active sessions of the user. With the sessions store. |
-| `DELETE /auth/sessions/:sessionId` | — | `{ success }`. With the sessions store. |
-| `POST /auth/sessions/revoke-others` | — | `{ success }`. With the sessions store. |
-| `POST /auth/sign-up` | `{ email, password, ...schema, redirectTo?, mode? }` | `202 { status }`, or a session with `signUp.autoLogin`. See [Sign-up](/auth/sign-up). |
-| `POST /auth/email/verify`, `POST /auth/email/resend` | `{ token, mode? }`, `{ email, redirectTo? }` | See [Email verification](/auth/email-verification). |
-| `POST /auth/password/forgot`, `POST /auth/password/reset` | `{ email, redirectTo? }`, `{ token, password, mode? }` | See [Password reset](/auth/password-reset). |
-| `POST /auth/password/change` | `{ currentPassword, newPassword }` | With `users.setPasswordHash()`. See [Password change](/auth/password-reset#change). |
-| `POST /auth/email/change`, `POST /auth/email/change/confirm` | `{ newEmail, currentPassword?, redirectTo? }`, `{ token }` | See [Email change](/auth/email-verification#email-change). |
-| `POST /auth/magic-link`, `POST /auth/magic-link/verify` | `{ email, redirectTo?, codeChallenge?, clientId? }`, `{ token, codeVerifier?, mode? }` | `202 { status: 'accepted' }`; the answer of a login. See [Magic link](/auth/magic-link). |
-| `POST /auth/token` | `{ code, codeVerifier?, mode?, trustedDeviceToken? }` | The answer of a login. See [Handoff codes](/auth/magic-link#handoff-codes). |
-| `POST /auth/mfa/send`, `POST /auth/mfa/verify` | `{ challengeToken, factorId? }`, `{ challengeToken, method, code, factorId?, rememberDevice?, mode? }` | `{ factorId, expiresAt }`; the answer of a login. See [Multi-factor authentication](/auth/mfa). |
-| `GET`, `POST /auth/mfa/factors`, `POST /auth/mfa/factors/:id/confirm`, `POST /auth/mfa/factors/:id/primary`, `DELETE /auth/mfa/factors/:id`, `POST /auth/mfa/recovery-codes` | — | See [Factors](/auth/mfa#factors). |
-| `GET /auth/trusted-devices`, `DELETE /auth/trusted-devices/:id`, `DELETE /auth/trusted-devices` | — | With `mfa.trustedDevices`. See [Trusted devices](/auth/mfa#trusted-devices). |
-| `POST /auth/step-up/send`, `POST /auth/step-up` | `{ factorId? }`, `{ method, password?, code?, response?, factorId?, challengeToken?, mode? }` | See [Step-up](/auth/step-up). |
-| `POST /auth/mfa/passkey/options`, `POST /auth/step-up/passkey/options` | `{ challengeToken }`, — | With `mfa` and `passkeys`. See [Passkeys](/auth/passkeys#second-factor). |
-| `POST /auth/passkeys/login/options`, `POST /auth/passkeys/login` | —, `{ challengeToken, response, mode?, trustedDeviceToken? }` | With `passkeys.passwordless`. See [Passkeys](/auth/passkeys#login). |
-| `POST /auth/passkeys/registration/options`, `POST /auth/passkeys/registration`, `GET /auth/passkeys`, `PATCH /auth/passkeys/:id`, `DELETE /auth/passkeys/:id` | —, `{ challengeToken, response, name? }`, —, `{ name }`, — | With `passkeys`. See [Managing the passkeys](/auth/passkeys#managing-the-passkeys). |
-| `GET /auth/oauth/:provider/start`, `GET`, `POST /auth/oauth/:provider/callback` | `?redirectTo&mode&codeChallenge`, the parameters of the provider | `302` to the provider, `302` to `redirectTo` with the cookies, `?challenge=`, `?code=`, `?linked=` or `?error=`. With `oauth`; `POST` for the `form_post` providers. See [Social login](/auth/oauth#login). |
-| `POST /auth/oauth/:provider/link`, `GET /auth/identities`, `DELETE /auth/identities/:id` | `{ redirectTo? }`, —, — | `{ url }`, `{ identities }`, `{ status: 'removed' }`. With `oauth`. See [Linking](/auth/oauth#linking). |
-| `POST /auth/sso/discover` | `{ email }` | `{ connectionId, enforced }` or `{ connectionId: null }`. With `sso.discover`. See [Discovery and enforcement](/auth/sso#discovery-and-enforcement). |
-| `GET /auth/sso/:connectionId/start`, `GET /auth/sso/:connectionId/oidc/callback`, `POST /auth/sso/:connectionId/saml/acs`, `GET /auth/sso/:connectionId/saml/metadata` | `?redirectTo&mode&codeChallenge`, the parameters of the IdP, the form of the IdP, — | `302` to the IdP; `302` (OIDC) or `303` (SAML) to `redirectTo` with the cookies, `?challenge=`, `?code=` or `?error=`; the SAML metadata. With `sso`. See [Enterprise SSO](/auth/sso#login). |
+The routes of a feature exist when the feature is on.
+
+| Route | Toggle | Body | Response |
+| --- | --- | --- | --- |
+| `POST /auth/login` | `login` | `{ username, password, clientId?, mode?, trustedDeviceToken? }` | `status: 'authenticated'`, the tokens (see below), `userId`, `expiresIn`, `expiresAt`, `sessionExpiresAt?`; or `status: 'mfa_required'`, `challengeToken`, `expiresAt`, `factors`, `passkey`, `recoveryCode` with [`mfa`](/auth/mfa#login) |
+| `POST /auth/refresh` | `refresh` | `{ accessToken, refreshToken }`, or cookies | `userId`, the new pair, `expiresIn`, `expiresAt`, `sessionExpiresAt?` |
+| `GET /auth/me` | `me` | — | The user (`AuthUser`) |
+| `POST /auth/restore` | `restore` | — (cookies) | `userId`, `user`, `expiresIn`, `expiresAt`, `sessionExpiresAt?`. Requires `cookies.accessTokenInCookie`. |
+| `POST /auth/logout` | `logout` | `{ refreshToken?, scope? }` | `{ success: true }`, and the cookies cleared |
+| `GET /auth/sessions` | `sessions` | — | The active sessions of the user: `id`, `current`, `clientId?`, `method`, `amr`, `createdAt`, `lastActiveAt`, `expiresAt?`, `ipAddress`, `userAgent`, `impersonated`. With the sessions store. |
+| `DELETE /auth/sessions/:sessionId` | `revokeSession` | — | `{ success }`. With the sessions store. |
+| `POST /auth/sessions/revoke-others` | `revokeOtherSessions` | — | `{ success }`. With the sessions store; an authentication of less than 10 minutes, unless `session.revokeOthersRequiresRecentAuth: false`. |
+| `POST /auth/sign-up` | `signUp` | `{ email, password, ...schema, redirectTo?, mode? }` | `202 { status: 'verification_sent' \| 'accepted' }`, or `status: 'authenticated'` and a session with `signUp.autoLogin`. See [Sign-up](/auth/sign-up). |
+| `POST /auth/email/verify` | `verifyEmail` | `{ token, mode? }` | `{ status: 'verified' }`, and a session with `emailVerification.autoLogin`. See [Email verification](/auth/email-verification). |
+| `POST /auth/email/resend` | `resendVerification` | `{ email, redirectTo? }` | `202 { status: 'accepted' }` |
+| `POST /auth/password/forgot` | `forgotPassword` | `{ email, redirectTo? }` | `202 { status: 'accepted' }`. See [Password reset](/auth/password-reset). |
+| `POST /auth/password/reset` | `resetPassword` | `{ token, password, mode? }` | `{ status: 'password_reset' }`, and a session with `passwordReset.autoLogin` |
+| `POST /auth/password/change` | `changePassword` | `{ currentPassword, newPassword }` | `{ status: 'password_changed' }`. With `users.setPasswordHash()`. See [Password change](/auth/password-reset#change). |
+| `POST /auth/email/change` | `changeEmail` | `{ newEmail, currentPassword?, redirectTo? }` | `202 { status: 'accepted' }`. Without `currentPassword`, an authentication of less than 10 minutes. See [Email change](/auth/email-verification#email-change). |
+| `POST /auth/email/change/confirm` | `confirmEmailChange` | `{ token }` | `{ status: 'email_changed' }` |
+| `POST /auth/magic-link` | `requestMagicLink` | `{ email, redirectTo?, codeChallenge?, clientId? }` | `202 { status: 'accepted' }`. See [Magic link](/auth/magic-link). |
+| `POST /auth/magic-link/verify` | `verifyMagicLink` | `{ token, codeVerifier?, mode?, trustedDeviceToken? }` | The answer of a login |
+| `POST /auth/token` | `exchangeHandoff` | `{ code, codeVerifier?, mode?, trustedDeviceToken? }` | The answer of a login. See [Handoff codes](/auth/magic-link#handoff-codes). |
+| `POST /auth/mfa/send` | `mfaChallenge` | `{ challengeToken, factorId? }` | `{ factorId, expiresAt }`. See [Multi-factor authentication](/auth/mfa). |
+| `POST /auth/mfa/verify` | `mfaChallenge` | `{ challengeToken, method, code?, response?, factorId?, rememberDevice?, mode? }` | The answer of a login, with `trustedDeviceToken` for `rememberDevice` in body mode |
+| `POST /auth/mfa/passkey/options` | `mfaChallenge` | `{ challengeToken }` | `{ options }`. With `passkeys`. See [Passkeys](/auth/passkeys#second-factor). |
+| `GET /auth/mfa/factors` | `mfaFactors` | — | The factors: `id`, `type`, `label`, `primary`, `verified`, `phoneNumber?`, `createdAt`, `lastUsedAt`. See [Factors](/auth/mfa#factors). |
+| `POST /auth/mfa/factors` | `mfaFactors` | `{ type, label?, phoneNumber? }` | `{ factorId, secret?, otpauthUri?, challengeToken? }` |
+| `POST /auth/mfa/factors/:id/confirm` | `mfaFactors` | `{ code, challengeToken? }` | `{ status: 'enrolled', recoveryCodes? }` |
+| `POST /auth/mfa/factors/:id/primary`, `DELETE /auth/mfa/factors/:id` | `mfaFactors` | — | `{ status: 'primary' }`, `{ status: 'removed' }` |
+| `POST /auth/mfa/recovery-codes` | `mfaFactors` | — | `{ recoveryCodes }` |
+| `GET /auth/trusted-devices`, `DELETE /auth/trusted-devices/:id`, `DELETE /auth/trusted-devices` | `trustedDevices` | — | The devices (`id`, `label`, `createdAt`, `expiresAt`), `{ revoked: boolean }`, `{ revoked: number }`. With `mfa.trustedDevices`. See [Trusted devices](/auth/mfa#trusted-devices). |
+| `POST /auth/step-up/send` | `stepUp` | `{ factorId? }` | `{ challengeToken, factorId, expiresAt }`. See [Step-up](/auth/step-up). |
+| `POST /auth/step-up/passkey/options` | `stepUp` | — | `{ challengeToken, expiresAt, options }`. With `passkeys`. |
+| `POST /auth/step-up` | `stepUp` | `{ method, password?, code?, response?, factorId?, challengeToken?, mode? }` | A new pair: the tokens, `expiresIn`, `expiresAt`, `sessionExpiresAt?`, `reauthenticatedAt`, `mfaVerifiedAt?` |
+| `POST /auth/passkeys/login/options`, `POST /auth/passkeys/login` | `passkeyLogin` | —, `{ challengeToken, response, mode?, trustedDeviceToken? }` | `{ challengeToken, expiresAt, options }`; the answer of a login. With `passkeys.passwordless`. See [Passkeys](/auth/passkeys#login). |
+| `POST /auth/passkeys/registration/options`, `POST /auth/passkeys/registration` | `passkeys` | —, `{ challengeToken, response, name? }` | `{ challengeToken, expiresAt, options }`, `{ passkeyId, recoveryCodes? }`. See [Managing the passkeys](/auth/passkeys#managing-the-passkeys). |
+| `GET /auth/passkeys`, `PATCH /auth/passkeys/:id`, `DELETE /auth/passkeys/:id` | `passkeys` | —, `{ name }`, — | `{ passkeys }`, `{ status: 'renamed' }`, `{ status: 'removed' }` |
+| `GET /auth/oauth/:provider/start`, `GET`, `POST /auth/oauth/:provider/callback` | `oauth` | `?redirectTo&mode&codeChallenge`, the parameters of the provider | `302` to the provider; `302` to `redirectTo` with the cookies, `?challenge=`, `?code=`, `?linked=` or `?error=`. `start` exists with `cookies.enabled` (`mode=cookie`) or `handoff` (`mode=body`); `POST` for the `form_post` providers. See [Social login](/auth/oauth#login). |
+| `POST /auth/oauth/:provider/link` | `oauth` | `{ redirectTo? }` | `{ url }`. See [Linking](/auth/oauth#linking). |
+| `GET /auth/identities`, `DELETE /auth/identities/:id` | `identities` | — | `{ identities }`, `{ status: 'removed' }` |
+| `POST /auth/sso/discover` | `ssoDiscover` | `{ email }` | `{ connectionId, enforced }` or `{ connectionId: null }`. With `sso.discover`. See [Discovery and enforcement](/auth/sso#discovery-and-enforcement). |
+| `GET /auth/sso/:connectionId/start`, `GET /auth/sso/:connectionId/oidc/callback`, `POST /auth/sso/:connectionId/saml/acs`, `GET /auth/sso/:connectionId/saml/metadata` | `sso` | `?redirectTo&mode&codeChallenge`, the parameters of the IdP, the form of the IdP, — | `302` to the IdP; `303` to `redirectTo` with the cookies, or `302` with `?challenge=`, `?code=` or `?error=`; the SAML metadata. `start` exists with `cookies.enabled` (`mode=cookie`) or `handoff` (`mode=body`). See [Enterprise SSO](/auth/sso#login). |
+
+The routes that change the factors, the recovery codes, the passkeys and the linked identities (`/oauth/:provider/link` included) require an authentication of less than 10 minutes and refuse impersonation sessions; the lists and the passkey rename only require a user.
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -145,6 +197,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `401` | `NO_TOKENS_PROVIDED` | `/auth/refresh` without tokens, in the body or as cookies |
 | `401` | `INVALID_REFRESH_TOKEN` | Unknown, revoked or reused refresh token, an access token that does not match, or a user `findUserById()` no longer returns |
 | `401` | `EXPIRED_REFRESH_TOKEN` | The session reached its inactivity or absolute timeout |
+| `401` | `SESSION_REVOKED` | `/auth/step-up`: the session was revoked during the step-up |
 | `401` | `COOKIES_NOT_ENABLED`, `ACCESS_TOKEN_NOT_IN_COOKIE` | `/auth/restore` without the cookie mode, or without `accessTokenInCookie` |
 | `401` | `NO_REFRESH_TOKEN`, `NO_ACCESS_TOKEN` | `/auth/restore` without one of the cookies |
 | `403` | `CROSS_ORIGIN_REQUEST` | A cookie request from an untrusted origin, on `/auth/refresh`, `/auth/restore` or `/auth/logout` |
@@ -154,21 +207,21 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `MFA_REQUIRED` | `requireMfa()`, with `data.maxAgeSeconds` when given |
 | `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation` |
 | `404` | `SESSION_NOT_FOUND` | `DELETE /auth/sessions/:sessionId` of an unknown session, or of another user |
-| `403` | `EMAIL_NOT_VERIFIED` | Valid password, unverified account, with `emailVerification.required` |
+| `403` | `EMAIL_NOT_VERIFIED` | Valid password, unverified account, with `emailVerification.required`; or the enrollment of an email factor of an unverified address |
 | `400` | `WEAK_PASSWORD` | A new password against the policy, with `data.rule` |
 | `403` | `SIGN_UP_DISABLED` | `signUp.mode: 'closed'` |
 | `400` | `SIGN_UP_REJECTED` | `signUpRejected(reason)` thrown by `users.create()`, with `data.reason` |
 | `400` | `INVALID_TOKEN` | An unknown, expired or used link |
-| `401` | `INVALID_PASSWORD` | Wrong current password (password or email change) |
+| `401` | `INVALID_PASSWORD` | Wrong current password (password or email change, step-up) |
 | `409` | `PASSWORD_NOT_SET` | Password change of an account without password |
 | `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
 | `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
-| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change), or an OAuth provider or OpenID Connect IdP that does not answer |
+| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change, code of a second factor), or an OAuth provider or OpenID Connect IdP that does not answer |
 | `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, with `handoff.pkce: 'required'` |
 | `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
 | `401` | `INVALID_MFA_CHALLENGE` | An unknown, expired, used or exhausted challenge of `/auth/mfa/send` or `/auth/mfa/verify` |
-| `400` | `INVALID_CODE` | A wrong code of a second factor |
+| `400` | `INVALID_CODE` | A wrong code or passkey of a second factor |
 | `403` | `MFA_ENROLLMENT_REQUIRED` | `mfa.required` asks a second factor of a user without factor nor verified address |
 | `404` | `MFA_FACTOR_NOT_FOUND` | An unknown factor, or a factor type not enabled |
 | `409` | `MFA_FACTOR_LIMIT_REACHED`, `MFA_FACTOR_ALREADY_ENROLLED`, `MFA_FACTOR_NOT_VERIFIED`, `MFA_NOT_ENABLED` | `mfa.maxFactors` reached, a factor of the same type, a pending factor made primary, recovery codes without factor |
@@ -185,7 +238,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `SSO_REJECTED` | `ssoRejected(reason)` thrown by `resolveUser`, or an IdP account linked to another user, with `data.reason` |
 | `403` | `SSO_REQUIRED` | Another way in for an address whose domain enforces SSO, with `data.connectionId` |
 
-Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
+Outside the routes, the services throw an `AuthError` with a `code` (`AuthErrorCode`) and `data`: the codes of the table they share with the routes, plus `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED`, `ACCOUNT_NOT_FOUND` (an unknown, suspended or disabled account) and `CLIENT_NOT_ALLOWED`.
 
 ## Guards
 
@@ -217,9 +270,10 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `passwords.verify(password, hash)` | Verifies with the hasher that owns the hash; a missing hash (unknown user, account without password) is compared with a dummy one, in the same time, and gives `false`. |
 | `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
 | `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
-| `passwords.change({ userId, currentPassword, newPassword, sessionId? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
-| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), `MFA_ENROLLMENT_REQUIRED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. A login that needs a second factor returns `{ status: 'mfa_required', challenge }`. |
-| `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.challenge.passkeyOptions()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.passkeyOptions()`, `stepUp.verify()`, `trustedDevices.list()`, `trustedDevices.revoke()`, `trustedDevices.revokeAll()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
+| `passwords.change({ userId, currentPassword, newPassword, sessionId?, mfaVerifiedAt?, meta?, locale? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
+| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), `MFA_ENROLLMENT_REQUIRED`, `SSO_REQUIRED` with `connectionId` in `data`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. A login that needs a second factor returns `{ status: 'mfa_required', challenge }`. |
+| `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.challenge.passkeyOptions()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.passkeyOptions()`, `stepUp.verify()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
+| `trustedDevices.list(userId)`, `trustedDevices.revoke({ userId, deviceId })`, `trustedDevices.revokeAll(userId)` | With `mfa.trustedDevices` and the `trustedDevices` store. See [Trusted devices](/auth/mfa#trusted-devices). |
 | `passkeys.login.options()`, `passkeys.login.verify()`, `passkeys.registration.options()`, `passkeys.registration.verify()`, `passkeys.list()`, `passkeys.rename()`, `passkeys.remove()` | With `passkeys`. See [Passkeys](/auth/passkeys#services). |
 | `oauth.start()`, `oauth.callback()`, `oauth.identities.list()`, `oauth.identities.unlink()` | With `oauth`. See [Social login](/auth/oauth#services). |
 | `sso.discover()`, `sso.start()`, `sso.finish()`, `sso.metadata()` | With `sso`. See [Enterprise SSO](/auth/sso#services). |
@@ -229,9 +283,24 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `getJwks()` | The public keys, as a JSON Web Key Set. |
 | `getUserRoles(user)` | The roles of a user. |
 
-`hashPassword(password, { hasher? })`, `createBcryptHasher({ rounds? })` and `isPasswordTooLong(password)` are also exported, without a service. `@dotpress/auth/argon2` exports `createArgon2idHasher()` and `hashPassword()` with argon2id by default (Node.js 24.7 or later).
+`@dotpress/auth` also exports, without a service: `hashPassword(password, { hasher? })` (bcrypt by default), `createBcryptHasher({ rounds? })` (cost `12`, from 4 to 31), `isPasswordTooLong(password)` (beyond the 72 bytes of bcrypt), `signUpRejected(reason)`, `ssoRejected(reason)` and `AUTH_SECURITY_SCHEMES`.
 
-`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, `createMessageOutbox()`, a `messages.send` that keeps the messages, `generateTotp(secret, at?)`, the code of an authenticator app, `createVirtualAuthenticator({ rpId, origin })`, a WebAuthn authenticator for the passkeys, and `createFakeOidcProvider({ issuer?, clientSecret? })`, an OpenID Connect provider in memory for OAuth and SSO. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset?, name?, features?, seedUser? })`, a Vitest suite that checks your data provider against its contract: see [Conformance](/auth/data-provider#conformance). `@dotpress/auth/messages` exports `createAuthMessages({ mailer, sms?, templates?, timing? })`, the emails and the SMS of the auth with default templates: see [Messages and links](/auth/messages#with-createauthmessages).
+## Subpath exports
+
+| Import | Exports |
+| --- | --- |
+| `@dotpress/auth/argon2` | `createArgon2idHasher({ memory?, iterations?, parallelism?, hashLength?, saltLength? })`: argon2id of `node:crypto` (Node.js 24.7 or later), with `19456` KiB, `2`, `1`, `32` and `16` bytes by default. `hashPassword(password, { hasher? })`, with argon2id by default. See [Hashers](/auth/passwords#hashers). |
+| `@dotpress/auth/messages` | `createAuthMessages({ mailer, sms?, templates?, timing? })`: a `messages` setting that sends the emails with `@dotpress/mailer` and, with `sms` (`{ send({ to, text }) }`), the SMS codes; `templates: { email?, sms? }` replaces the defaults, `DEFAULT_AUTH_MAIL_TEMPLATES` and `DEFAULT_AUTH_SMS_TEMPLATES`. See [Messages and links](/auth/messages#with-createauthmessages). |
+| `@dotpress/auth/passkeys` | `createPasskeys({ rpName, rpId, origins, userVerification?, residentKey?, attestation?, maxPerUser?, passwordless?, challengeTtl? })`: `'required'`, `'required'`, `'none'`, `10`, `true` and `'5m'` by default. See [Passkeys](/auth/passkeys). |
+| `@dotpress/auth/oauth` | `createOAuth({ providers, redirectBaseUrl, signUp?, linking?, storeTokens? })`: `true`, `'explicit'` (or `'verified_email'`) and `false` by default. Providers: `createGoogleProvider({ clientId, clientSecret, scopes?, fetch? })`, `createGitHubProvider({ clientId, clientSecret, scopes?, fetch? })`, `createMicrosoftProvider({ clientId, clientSecret, tenant?, scopes?, fetch? })` (`tenant`: `'common'`), `createAppleProvider({ clientId, teamId, keyId, privateKey, scopes?, fetch? })`, `createOidcProvider({ id, issuer, clientId, clientSecret?, scopes?, trustEmailVerified?, fetch? })` and `createOAuth2Provider({ id, authorizationEndpoint, tokenEndpoint, clientId, clientSecret?, scopes, profile, fetch? })`. See [Providers](/auth/oauth#providers). |
+| `@dotpress/auth/sso` | `createSso({ baseUrl, resolveUser, connections \| findConnection, discover?, trustIdpMfa?, replayStore?, protocols?, fetch? })`: `trustIdpMfa` `false`, `replayStore` the store of `rateLimits` by default. Connections: `{ id, protocol: 'oidc', issuer, clientId, clientSecret, scopes?, enabled }` (`scopes`: `openid email profile`), or `{ id, protocol: 'saml', idpEntityId, idpSsoUrl, idpCertificates, signRequests?, wantAssertionsSigned?, allowIdpInitiated?, enabled }` (`wantAssertionsSigned`: `true`). `ssoRejected(reason)`. See [Enterprise SSO](/auth/sso). |
+| `@dotpress/auth/saml` | `createSamlProtocol({ signingKey?, signingCertificate?, clockSkew? })` (`clockSkew`: `'2m'`), for `createSso({ protocols })`; Node.js only. See [SAML](/auth/sso#saml). |
+| `@dotpress/auth/testing` | `createMemoryDataProvider({ users? })`: a data provider in memory with every store, its data under `tables` and its recorded events under `events`. `createMessageOutbox()`: a `messages.send` that keeps the `messages`, with `last(type, to?)`. `generateTotp(secret, at?, { digits?, period? })`: the code of an authenticator app. `createVirtualAuthenticator({ rpId, origin, userVerification?, backedUp? })`: a WebAuthn authenticator for the passkeys. `createFakeOidcProvider({ issuer?, clientSecret? })`: an OpenID Connect provider in memory for OAuth and SSO, with `fetch`, `authorize()` and `setUnavailable()`. |
+| `@dotpress/auth/conformance` | `describeDataProvider({ create, reset?, name?, features?, seedUser? })`: a Vitest suite that checks a data provider against its contract. `features` lists the stores and methods (`sessions`, `users`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`, `transaction`, `recordEvent`, `isSessionRevoked`): `true` requires and tests one, `false` skips it, and one left out is tested when defined. `seedUser({ email })` creates the users that the tables with foreign keys need, and returns `{ userId }`. See [Conformance](/auth/data-provider#conformance). |
+
+## Events
+
+`onEvent` and `recordEvent` receive an `AuthEvent`, with `type`, `occurredAt`, and `userId`, `sessionId` and `meta` when they apply: `login.succeeded`, `login.failed`, `login.locked`, `password.rehashed`, `session.created`, `session.revoked`, `session.revoked_all`, `session.token_reuse_detected`, `session.step_up`, `user.signed_up`, `user.email_verified`, `user.email_change_requested`, `user.email_changed`, `password.reset_requested`, `password.reset`, `password.changed`, `magic_link.requested`, `mfa.challenge_created`, `mfa.succeeded`, `mfa.failed`, `mfa.factor_added`, `mfa.factor_removed`, `mfa.primary_changed`, `mfa.recovery_code_used`, `mfa.recovery_codes_regenerated`, `trusted_device.created`, `trusted_device.revoked`, `passkey.registered`, `passkey.removed`, `passkey.counter_invalid`, `identity.linked`, `identity.unlinked`, `sso.login_succeeded` and `sso.login_failed`. See [Events](/auth/events) for their fields.
 
 ## AuthSession
 
@@ -282,7 +351,7 @@ interface DataProvider {
   revokeSessionTokens(sessionId: string): Promise<void> // one session
   findUserById(userId: string): Promise<AuthUser | undefined> // undefined for deleted or disabled accounts
   findUserIdentifiers(username: string): Promise<
-    { userId: string; passwordHash: string | null; role?: string; status?: 'active' | 'suspended' | 'disabled'; email?: string } | undefined
+    { userId: string; passwordHash: string | null; role?: string; status?: 'active' | 'unverified' | 'suspended' | 'disabled'; email?: string } | undefined
   >
   isSessionRevoked?(sessionId: string): Promise<boolean> // optional: immediate revocation
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void> // optional: hash upgrade
@@ -306,4 +375,4 @@ interface DataProvider {
 
 `sessions` stores a record per session: `create(session)`, `find(sessionId)`, `listByUser(userId)` (active ones, newest first), `update(sessionId, changes)`, `revoke(sessionId, reason, at)` (`true` when it was active) and `revokeByUser(userId, reason, at, { exceptSessionId? })` (the ids revoked). See [The sessions store](/auth/sessions#the-sessions-store).
 
-`users` and `tokens`: see [The stores](/auth/data-provider#the-stores).
+`users`, `tokens`, `mfa`, `trustedDevices`, `passkeys` and `identities`: see [The stores](/auth/data-provider#the-stores).

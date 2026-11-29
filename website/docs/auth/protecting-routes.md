@@ -85,6 +85,8 @@ declare module '@dotpress/auth' {
 | `accessTokenId` | The `jti` claim |
 | `username` | Only with the `usernameClaim` setting |
 | `claims` | Every claim of the token |
+| `method`, `amr`, `authTime`, `actor` | How and when the session started, and the actor of an impersonation: see [Session claims](./sessions#session-claims) |
+| `session` | The record of the session, with the [sessions store](./sessions#the-sessions-store) |
 
 ## Roles
 

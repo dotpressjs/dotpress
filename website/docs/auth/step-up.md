@@ -4,7 +4,7 @@ A sensitive action asks a recent authentication ([`requireRecentAuth()`](./prote
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /auth/step-up/send` | `{ factorId? }` | `{ challengeToken, factorId, expiresAt }`: a code sent by email or SMS |
+| `POST /auth/step-up/send` | `{ factorId? }` | `{ challengeToken, factorId, expiresAt }`: a code sent by email or SMS. 5 per 15 minutes per user (`rateLimits.mfa.sendCode`). |
 | `POST /auth/step-up/passkey/options` | — | `{ challengeToken, expiresAt, options }`: a challenge for a [passkey](./passkeys#step-up) of the user, with `passkeys` |
 | `POST /auth/step-up` | `{ method, password?, code?, response?, factorId?, challengeToken?, mode? }` | A new token pair, `reauthenticatedAt`, `mfaVerifiedAt?` |
 

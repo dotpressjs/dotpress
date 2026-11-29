@@ -33,7 +33,7 @@ curl -X POST localhost:3000/auth/email/verify -H 'content-type: application/json
   -d '{"token":"<token of the link>"}'
 curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
   -d '{"username":"alice@example.com","password":"correct horse battery staple"}'
-# { "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }
+# { "status": "authenticated", "userId": "…", "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }
 curl localhost:3000/notes -H 'authorization: Bearer <accessToken>'
 ```
 
@@ -75,7 +75,7 @@ In cookie mode, the API accepts the cookies from its own origin only. A front-en
 
 - Give the key pair in `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, from the secrets of your platform, the URL of the API in `JWT_ISSUER`, and the URL of the front-end in `APP_URL`.
 - Replace the console provider of the mailer, in `src/server.ts`, with the provider of your email service.
-- Replace the in-memory stores with your database, and give the login throttle a [shared store](/auth/passwords#a-shared-store) when you run several instances.
+- Replace the in-memory stores with your database, and give the rate limits a [shared store](/auth/passwords#a-shared-store) when you run several instances.
 - Go through the [security checklist](/auth/security).
 
 ## Learn more

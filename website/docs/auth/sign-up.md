@@ -33,6 +33,8 @@ The address is trimmed and lowercased before it reaches the data provider.
 
 The address of an existing account gets the same answer, `202`, in a comparable time: nothing is written, and its owner receives a `sign_up_existing_account` message instead, with a password reset link when `passwordReset` is on. A sign-up form never reveals which addresses have an account.
 
+An address of a domain that logs in with its IdP ([SSO enforcement](./sso#discovery-and-enforcement)) answers `403 SSO_REQUIRED`, with `data.connectionId`.
+
 ## Starting a session
 
 `signUp.autoLogin` (default: `true`, unless `emailVerification.required`) starts a session at sign-up: the answer is the one of a login, `200 { status: 'authenticated', userId, accessToken, … }`, with `mode: 'cookie'` too. An existing address still gets `202`.

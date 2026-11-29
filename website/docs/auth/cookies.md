@@ -54,13 +54,14 @@ Then refresh before `expiresAt` with `POST /auth/refresh`: the cookies are renew
 | --- | --- | --- | --- |
 | Access token | `__Host-dotpress_access_token` | `/` | `HttpOnly`, `Secure`, `SameSite=Lax` |
 | Refresh token | `__Secure-dotpress_refresh_token` | the auth routes (`/auth`) | `HttpOnly`, `Secure`, `SameSite=Strict` |
+| Trusted device, with [`mfa.trustedDevices`](./mfa#trusted-devices) | `__Secure-dotpress_trusted_device` | the auth routes (`/auth`) | `HttpOnly`, `Secure`, `SameSite=Strict` |
 
 - **The prefixes** protect the cookies: `__Host-` (secure, path `/`, no `domain`) prevents a subdomain or an insecure page from overwriting the cookie, `__Secure-` prevents an insecure page from overwriting it.
 - **The refresh token is only sent to the auth routes**, never to the rest of the API, and never with a navigation from another site (`SameSite=Strict`).
 - Its path follows the prefix of the plugin and the [base path](/routing/http-options#base-path) of the app. `cookies.refreshTokenPath` forces another one.
-- **Both cookies live as long as the refresh token**, not `accessTokenTTL`: a refresh needs the access token, even expired.
+- **The access and refresh token cookies live as long as the refresh token**, not `accessTokenTTL`: a refresh needs the access token, even expired. The trusted device cookie lives as long as the trusted device (`mfa.trustedDevices.ttl`).
 - **The path** of the refresh token cookie must be the browser path of the auth routes: with a wrong path, the browser does not send it, and refreshes fail with `401 NO_TOKENS_PROVIDED`. It is set by `authPlugin()`, after the `basePath` or `publicBasePath` of the app; without the plugin, it is `/auth`. An auth service serves one path: create one per app when several apps serve the auth routes under different paths.
-- **Names**: without `secure`, the default names have no prefix. Custom names (`accessTokenName`, `refreshTokenName`) are kept as is, and checked at startup: a `__Host-` or `__Secure-` name without the attributes it requires would be silently rejected by browsers.
+- **Names**: without `secure`, the default names have no prefix. Custom names (`accessTokenName`, `refreshTokenName`, `trustedDeviceName`) are kept as is, and checked at startup: a `__Host-` or `__Secure-` name without the attributes it requires would be silently rejected by browsers.
 - `secure` is `true` by default. Chrome and Firefox accept secure cookies on `http://localhost`, Safari does not: with Safari, develop over HTTPS (a local certificate, made with [mkcert](https://github.com/FiloSottile/mkcert) for instance), or set `secure: false` in development only. The default names then have no prefix. Set `secure: false` as well for another plain HTTP host in development.
 
 Every setting of the cookie mode is listed in the [Auth reference](/reference/auth#cookie-settings).
@@ -101,7 +102,7 @@ A route of your app that reads the auth cookies itself applies the same check wi
 
 ## Redirect flows
 
-The flows that end on a page of the app after a redirect (OAuth, SSO) cannot return tokens in a body. In cookie mode, the API sets the cookies before it redirects. In body mode (mobile apps, SPAs without cookies), it redirects with a one-time [handoff code](./magic-link#handoff-codes), bound to the client by PKCE, which the client exchanges at `POST /auth/token`.
+The flows that end on a page of the app after a redirect (OAuth, SSO) cannot return tokens in a body. In cookie mode, the API sets the cookies before it redirects. In body mode (mobile apps, SPAs without cookies), it redirects with a one-time [handoff code](./magic-link#handoff-codes), bound to the client by PKCE, which the client exchanges at `POST /auth/token`. Their start routes need one of the two: the cookie mode, or `handoff`. Their state cookies are described on the pages of [social login](./oauth#security) and [enterprise SSO](./sso#cookies).
 
 The [magic link](./magic-link) needs neither: its page posts the token to the API, with `mode: 'cookie'` for the cookies.
 
@@ -110,5 +111,5 @@ The [magic link](./magic-link) needs neither: its page posts the token to the AP
 The defaults suit an application served from the same site as the API (`app.example.com` and `api.example.com`). For an application on another site (`example.app` for `api.example.com`), the cookies need `sameSite: 'none'`: they are then sent with cross-site requests, and the CSRF protection above is what keeps them safe. Prefer serving the application and the API from the same site when you can.
 
 :::tip Coming from v1
-The tokens set as cookies are no longer returned in the body, the cookies get the `__Host-` and `__Secure-` prefixes, the refresh token cookie is restricted to the auth routes, and the cookie mode is protected against CSRF. To keep the sessions of your users when upgrading, see [Migrate from v1](/reference/migrate-from-v1).
+In v2, the tokens set as cookies are not returned in the body, the cookies get the `__Host-` and `__Secure-` prefixes, the refresh token cookie is restricted to the auth routes, and the cookie mode is protected against CSRF. To keep the sessions of your users when upgrading, see [Migrate from v1](/reference/migrate-from-v1).
 :::

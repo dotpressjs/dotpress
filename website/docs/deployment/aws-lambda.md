@@ -7,7 +7,7 @@ On AWS Lambda, the API runs in functions that AWS starts on demand: no server to
 | Setting | Value |
 | --- | --- |
 | Code | the bundle of the handler, `dist/lambda.mjs` ([Bundle the handler](/adapters/aws-lambda#bundle-the-handler)) |
-| Runtime | Node.js 22 or later |
+| Runtime | Node.js 22 or later; 24.7 or later for the argon2id hasher of `@dotpress/auth/argon2` |
 | Handler | `lambda.handler` |
 | Architecture | `arm64` (cheaper) or `x86_64`: the bundle works on both |
 | Memory | 512 MB to start: CPU grows with memory, and so does the speed of bcrypt and of cold starts |
@@ -78,7 +78,7 @@ Each execution environment keeps its own connections, and Lambda can run hundred
 
 ## Shared state
 
-Every execution environment is a separate instance: the state must be shared, as with several servers. Use a [shared store](/auth/passwords#a-shared-store) for the login throttling, Redis or DynamoDB for the cache, and SQS for the events. See [Several instances](./node#several-instances).
+Every execution environment is a separate instance: the state must be shared, as with several servers. Use a [shared store](/auth/passwords#a-shared-store) for the rate limits of the authentication (and the SAML assertions of [SSO](/auth/sso)), Redis or DynamoDB for the cache, and SQS for the events. See [Several instances](./node#several-instances).
 
 ## CORS
 

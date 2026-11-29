@@ -79,6 +79,17 @@ Each package is optional. Install it when you need it:
 Install `@dotpress/auth` with the `beta` tag. Without a tag, npm installs `@dotpress/auth` 1.x, the plugin of Dotpress 1.
 :::
 
+Some entries of `@dotpress/auth` need an optional peer dependency, or a recent Node.js. Install them with the features you use:
+
+| Entry | Needs |
+| --- | --- |
+| `@dotpress/auth/argon2` | Node.js 24.7 or later |
+| `@dotpress/auth/messages` | `@dotpress/mailer` |
+| `@dotpress/auth/passkeys` | `@simplewebauthn/server` |
+| `@dotpress/auth/oauth`, `@dotpress/auth/sso` | `oauth4webapi` |
+| `@dotpress/auth/saml` | `@node-saml/node-saml`, used with `@dotpress/auth/sso` (and `oauth4webapi`); Node.js only |
+| `@dotpress/auth/conformance` | `vitest` (dev dependency) |
+
 ## Start from an example
 
 Each [example](/examples/) is a complete project, with its tests, that you can copy:

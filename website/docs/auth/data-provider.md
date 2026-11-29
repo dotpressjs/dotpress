@@ -53,7 +53,7 @@ The features beyond login read and write more: optional stores, objects of the d
 | `mfa` | `listFactors`, `createFactor`, `verifyFactor`, `setPrimary`, `deleteFactor`, `touchFactor`, `replaceRecoveryCodes`, `useRecoveryCode`, `countRecoveryCodes`, `deleteRecoveryCodes` | [Multi-factor authentication](./mfa) |
 | `trustedDevices` | `create`, `findValid`, `list`, `revoke`, `revokeAll` | [Trusted devices](./mfa#trusted-devices), with `mfa.trustedDevices` |
 | `passkeys` | `list`, `findByCredentialId`, `create`, `updateUsage`, `rename`, `delete` | [Passkeys](./passkeys#the-passkeys-store) |
-| `identities` | `find`, `listByUser`, `create`, `update`, `delete` | [Social login](./oauth#the-identities-store) |
+| `identities` | `find`, `listByUser`, `create`, `update`, `delete` | [Social login](./oauth#the-identities-store), [Enterprise SSO](./sso#the-identities) |
 
 `findAccount()` and `findByEmail()` return `{ userId, email, emailVerified, status, hasPassword, passwordHash }`.
 

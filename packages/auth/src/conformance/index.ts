@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { NewVerificationToken } from '../accounts/types.js'
 import type { NewMfaFactor } from '../mfa/types.js'
+import type { NewPasskey, PasskeyStore } from '../passkeys/types.js'
 import type { DataProvider, NewRefreshToken, NewSession } from '../types.js'
 
 export interface DescribeDataProviderOptions {
@@ -912,6 +913,126 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(
           await provider.trustedDevices.revokeAll(userId, new Date())
         ).toBe(0)
+      })
+    })
+
+    describe('passkeys store, when defined', () => {
+      const newPasskey = (userId = `conformance-${crypto.randomUUID()}`) => ({
+        userId,
+        credentialId: `cred-${crypto.randomUUID()}`,
+        publicKey: 'pQECAyYgASFYIA',
+        counter: 0,
+        transports: ['internal', 'hybrid'],
+        deviceType: 'multiDevice' as const,
+        backedUp: true,
+        name: 'MacBook',
+        aaguid: '00000000-0000-0000-0000-000000000000',
+      })
+      /** Creates a passkey with a fresh credential ID, and returns its id. */
+      const createPasskey = async (store: PasskeyStore, input: NewPasskey) => {
+        const created = await store.create(input)
+        if (created === 'taken') {
+          throw new Error('conformance: fresh credential ID reported taken.')
+        }
+        return created.id
+      }
+
+      it('stores a passkey and finds it by credential ID', async () => {
+        if (!provider.passkeys) return
+        const input = newPasskey()
+
+        const id = await createPasskey(provider.passkeys, input)
+
+        const found = await provider.passkeys.findByCredentialId(
+          input.credentialId
+        )
+        expect(found).toEqual({
+          ...input,
+          id,
+          createdAt: expect.any(Date),
+          lastUsedAt: null,
+        })
+        expect(
+          await provider.passkeys.findByCredentialId('cred-unknown')
+        ).toBeUndefined()
+      })
+
+      it('refuses a credential ID already stored', async () => {
+        if (!provider.passkeys) return
+        const input = newPasskey()
+        await provider.passkeys.create(input)
+
+        expect(await provider.passkeys.create(newPasskey())).not.toBe('taken')
+        expect(
+          await provider.passkeys.create({
+            ...newPasskey(),
+            credentialId: input.credentialId,
+          })
+        ).toBe('taken')
+      })
+
+      it('lists the passkeys of a user, oldest first', async () => {
+        if (!provider.passkeys) return
+        const first = newPasskey()
+        const { userId } = first
+        const olderId = await createPasskey(provider.passkeys, first)
+        // The creation dates of the two passkeys differ.
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const newerId = await createPasskey(
+          provider.passkeys,
+          newPasskey(userId)
+        )
+        const theirs = newPasskey()
+        await provider.passkeys.create(theirs)
+
+        const list = await provider.passkeys.list(userId)
+
+        expect(list.map((passkey) => passkey.id)).toEqual([olderId, newerId])
+        expect(list[0]).toMatchObject({
+          userId,
+          credentialId: first.credentialId,
+        })
+        expect(await provider.passkeys.list(theirs.userId)).toHaveLength(1)
+        expect(
+          await provider.passkeys.list(`conformance-${crypto.randomUUID()}`)
+        ).toEqual([])
+      })
+
+      it('records the usage of a passkey', async () => {
+        if (!provider.passkeys) return
+        const input = newPasskey()
+        const id = await createPasskey(provider.passkeys, input)
+        const lastUsedAt = new Date(Date.now() + 1000)
+
+        await provider.passkeys.updateUsage(id, {
+          counter: 7,
+          lastUsedAt,
+          backedUp: false,
+        })
+
+        const found = await provider.passkeys.findByCredentialId(
+          input.credentialId
+        )
+        expect(found?.counter).toBe(7)
+        expect(found?.backedUp).toBe(false)
+        expect(found?.lastUsedAt?.getTime()).toBe(lastUsedAt.getTime())
+      })
+
+      it('renames and deletes a passkey', async () => {
+        if (!provider.passkeys) return
+        const input = newPasskey()
+        const id = await createPasskey(provider.passkeys, input)
+
+        await provider.passkeys.rename(id, 'YubiKey')
+        expect(
+          (await provider.passkeys.findByCredentialId(input.credentialId))?.name
+        ).toBe('YubiKey')
+
+        await provider.passkeys.delete(id)
+        expect(
+          await provider.passkeys.findByCredentialId(input.credentialId)
+        ).toBeUndefined()
+        expect(await provider.passkeys.list(input.userId)).toEqual([])
       })
     })
 

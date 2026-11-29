@@ -19,6 +19,7 @@ import {
 } from './accounts.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { resolveMfa } from './mfa.js'
+import { resolvePasskeys } from './passkeys.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
 import { resolvePassword } from './password.js'
 import { resolveRateLimits } from './rate-limits.js'
@@ -57,6 +58,7 @@ const OPTIONS = [
   'magicLink',
   'handoff',
   'mfa',
+  'passkeys',
 ] satisfies (keyof AuthOptions)[]
 
 const KEY_OPTIONS = [
@@ -224,5 +226,6 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     magicLink: resolveMagicLink(settings.magicLink),
     handoff: resolveHandoff(settings.handoff),
     mfa: resolveMfa(settings.mfa),
+    passkeys: resolvePasskeys(settings.passkeys),
   }
 }

@@ -188,9 +188,11 @@ export interface MfaChallenge {
   challengeToken: string
   expiresAt: Date
   factors: MfaChallengeFactor[]
+  /** The user has passkeys: `POST /auth/mfa/passkey/options`. */
+  passkey: boolean
   /** The user has unused recovery codes. */
   recoveryCode: boolean
 }
 
 /** How a second factor is proven. */
-export type MfaMethod = MfaFactorType | 'recovery_code'
+export type MfaMethod = MfaFactorType | 'recovery_code' | 'passkey'

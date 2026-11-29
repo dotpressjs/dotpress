@@ -39,6 +39,10 @@
     "./messages": {
       "types": "./dist/messages.d.ts",
       "default": "./dist/messages.js"
+    },
+    "./passkeys": {
+      "types": "./dist/passkeys.d.ts",
+      "default": "./dist/passkeys.js"
     }
   },
   "engines": {
@@ -54,8 +58,9 @@
   "peerDependencies": {
     "@dotpress/core": "workspace:^",
     "@dotpress/mailer": "workspace:^",
-    "zod": "^4.6.0",
-    "vitest": "^5.0.0"
+    "@simplewebauthn/server": "^14.1.0",
+    "vitest": "^5.0.0",
+    "zod": "^4.6.0"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -65,6 +70,7 @@
     "@dotpress/core": "workspace:*",
     "@dotpress/mailer": "workspace:*",
     "@dotpress/testing": "workspace:*",
+    "@simplewebauthn/server": "^14.1.0",
     "@types/jsonwebtoken": "^9.0.10",
     "jsonwebtoken": "^9.0.3",
     "zod": "^4.6.7"
@@ -79,6 +85,9 @@
   ],
   "peerDependenciesMeta": {
     "@dotpress/mailer": {
+      "optional": true
+    },
+    "@simplewebauthn/server": {
       "optional": true
     },
     "vitest": {

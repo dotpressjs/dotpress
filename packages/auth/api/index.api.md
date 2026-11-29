@@ -140,6 +140,7 @@ export type AuthErrorCode =
   | 'MFA_REQUIRED'
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
+  | PasskeyErrorCode
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -169,6 +170,9 @@ export type AuthEvent =
   | TrustedDeviceCreatedEvent
   | TrustedDeviceRevokedEvent
   | SessionStepUpEvent
+  | PasskeyRegisteredEvent
+  | PasskeyRemovedEvent
+  | PasskeyCounterInvalidEvent
 
 export type AuthMessage =
   | {
@@ -279,6 +283,7 @@ export interface AuthOptions {
   magicLink?: MagicLinkOptions | boolean
   handoff?: HandoffOptions | boolean
   mfa?: MfaOptions
+  passkeys?: PasskeysFeature
 }
 
 export interface AuthPasswords extends PasswordService {
@@ -315,6 +320,7 @@ export type AuthRouteErrorCode =
   | 'SIGN_UP_REJECTED'
   | 'SESSION_REJECTED'
   | MfaErrorCode
+  | PasskeyErrorCode
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
@@ -347,6 +353,8 @@ export type AuthRouteName =
   | 'mfaFactors'
   | 'stepUp'
   | 'trustedDevices'
+  | 'passkeyLogin'
+  | 'passkeys'
 
 export type AuthServices<O extends AuthOptions> = Service<
   O,
@@ -364,7 +372,8 @@ export type AuthServices<O extends AuthOptions> = Service<
         readonly stepUp: StepUpService
         readonly trustedDevices?: TrustedDevicesService
       }
-    : unknown)
+    : unknown) &
+  Service<O, 'passkeys', PasskeysService>
 
 export interface AuthSession {
   readonly userId: string
@@ -459,6 +468,7 @@ export interface DataProvider {
   tokens?: VerificationTokenStore
   mfa?: MfaStore
   trustedDevices?: TrustedDeviceStore
+  passkeys?: PasskeyStore
 }
 
 export interface EmailChangeOptions {
@@ -706,6 +716,7 @@ export interface MfaChallenge {
   challengeToken: string
   expiresAt: Date
   factors: MfaChallengeFactor[]
+  passkey: boolean
   recoveryCode: boolean
 }
 
@@ -780,7 +791,7 @@ export interface MfaLoginResult {
   trustedDeviceToken: string | undefined
 }
 
-export type MfaMethod = MfaFactorType | 'recovery_code'
+export type MfaMethod = MfaFactorType | 'recovery_code' | 'passkey'
 
 export interface MfaOptions {
   required?: MfaRequirement
@@ -849,11 +860,15 @@ export interface MfaService {
       factorId: string
       expiresAt: Date
     }>
+    passkeyOptions(input: { challengeToken: string }): Promise<{
+      options: WebAuthnJson
+    }>
     verify(input: {
       challengeToken: string
       method: MfaMethod
       factorId?: string
-      code: string
+      code?: string
+      response?: unknown
       rememberDevice?: boolean
       meta?: RequestMeta
     }): Promise<MfaLoginResult>
@@ -948,6 +963,8 @@ export interface NewMfaFactor {
   phoneNumber: string | null
 }
 
+export type NewPasskey = Omit<StoredPasskey, 'id' | 'createdAt' | 'lastUsedAt'>
+
 export interface NewRefreshToken {
   tokenHash: string
   userId: string
@@ -988,6 +1005,146 @@ export interface NewVerificationToken {
   payload: Record<string, unknown>
   expiresAt: Date
   maxAttempts: number
+}
+
+export interface PasskeyChallenge {
+  challengeToken: string
+  expiresAt: Date
+  options: WebAuthnJson
+}
+
+export interface PasskeyCounterInvalidEvent extends EventBase {
+  type: 'passkey.counter_invalid'
+  userId: string
+  passkeyId: string
+}
+
+export interface PasskeyDescriptor {
+  id: string
+  transports: string[]
+}
+
+export type PasskeyDeviceType = 'singleDevice' | 'multiDevice'
+
+export type PasskeyErrorCode = (typeof PASSKEY_CODES)[number]
+
+export interface PasskeyInfo {
+  id: string
+  name: string
+  deviceType: PasskeyDeviceType
+  backedUp: boolean
+  transports: string[]
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+export interface PasskeyRegisteredEvent extends EventBase {
+  type: 'passkey.registered'
+  userId: string
+  passkeyId: string
+  deviceType: PasskeyDeviceType
+  backedUp: boolean
+}
+
+export interface PasskeyRemovedEvent extends EventBase {
+  type: 'passkey.removed'
+  userId: string
+  passkeyId: string
+}
+
+export interface PasskeyStore {
+  list(userId: string): Promise<StoredPasskey[]>
+  findByCredentialId(credentialId: string): Promise<StoredPasskey | undefined>
+  create(input: NewPasskey): Promise<
+    | {
+        id: string
+      }
+    | 'taken'
+  >
+  updateUsage(
+    id: string,
+    input: {
+      counter: number
+      lastUsedAt: Date
+      backedUp: boolean
+    }
+  ): Promise<void>
+  rename(id: string, name: string): Promise<void>
+  delete(id: string): Promise<void>
+}
+
+export interface PasskeysFeature {
+  readonly options: ResolvedPasskeysOptions
+  registrationOptions(input: {
+    challenge: string
+    userId: string
+    userName: string
+    exclude: readonly PasskeyDescriptor[]
+  }): Promise<WebAuthnJson>
+  verifyRegistration(input: {
+    response: unknown
+    challenge: string
+  }): Promise<VerifiedPasskeyRegistration | undefined>
+  authenticationOptions(input: {
+    challenge: string
+    allow: readonly PasskeyDescriptor[]
+  }): Promise<WebAuthnJson>
+  verifyAuthentication(input: {
+    response: unknown
+    challenge: string
+    passkey: StoredPasskey
+  }): Promise<VerifiedPasskeyAssertion | undefined>
+}
+
+export interface PasskeysOptions {
+  rpName: string
+  rpId: string
+  origins: readonly string[]
+  userVerification?: 'required' | 'preferred'
+  residentKey?: 'required' | 'preferred' | 'discouraged'
+  attestation?: 'none' | 'direct'
+  maxPerUser?: number
+  passwordless?: boolean
+  challengeTtl?: Duration
+}
+
+export interface PasskeysService {
+  readonly login: {
+    options(input?: { meta?: RequestMeta }): Promise<PasskeyChallenge>
+    verify(input: {
+      challengeToken: string
+      response: unknown
+      meta?: RequestMeta
+      trustedDeviceToken?: string
+    }): Promise<LoginResult>
+  }
+  readonly registration: {
+    options(input: {
+      userId: string
+      meta?: RequestMeta
+    }): Promise<PasskeyChallenge>
+    verify(input: {
+      userId: string
+      challengeToken: string
+      response: unknown
+      name?: string
+      meta?: RequestMeta
+    }): Promise<{
+      passkeyId: string
+      recoveryCodes: string[] | undefined
+    }>
+  }
+  list(userId: string): Promise<PasskeyInfo[]>
+  rename(input: {
+    userId: string
+    passkeyId: string
+    name: string
+  }): Promise<void>
+  remove(input: {
+    userId: string
+    passkeyId: string
+    meta?: RequestMeta
+  }): Promise<void>
 }
 
 export interface PasswordChangeInput {
@@ -1138,6 +1295,9 @@ export interface RateLimitsOptions {
   mfa?: {
     sendCode?: RateLimits
   }
+  passkeys?: {
+    ip?: RateLimits
+  }
 }
 
 export interface RedirectsOptions {
@@ -1165,6 +1325,18 @@ export interface RequestMeta {
   userAgent: string
   requestId: string
   clientId: string | undefined
+}
+
+export interface ResolvedPasskeysOptions {
+  rpName: string
+  rpId: string
+  origins: readonly string[]
+  userVerification: 'required' | 'preferred'
+  residentKey: 'required' | 'preferred' | 'discouraged'
+  attestation: 'none' | 'direct'
+  maxPerUser: number
+  passwordless: boolean
+  challengeTtl: number
 }
 
 export interface RevokedSession {
@@ -1352,6 +1524,10 @@ export interface StepUpService {
     meta?: RequestMeta
     locale?: string
   }): Promise<SentCode>
+  passkeyOptions(input: {
+    session: AuthSession
+    meta?: RequestMeta
+  }): Promise<PasskeyChallenge>
   verify(
     input: {
       session: AuthSession
@@ -1363,7 +1539,8 @@ export interface StepUpService {
         }
       | {
           method: MfaMethod
-          code: string
+          code?: string
+          response?: unknown
           factorId?: string
           challengeToken?: string
         }
@@ -1373,6 +1550,21 @@ export interface StepUpService {
     reauthenticatedAt: Date
     mfaVerifiedAt: Date | undefined
   }>
+}
+
+export interface StoredPasskey {
+  id: string
+  userId: string
+  credentialId: string
+  publicKey: string
+  counter: number
+  transports: string[]
+  deviceType: PasskeyDeviceType
+  backedUp: boolean
+  name: string
+  aaguid: string
+  createdAt: Date
+  lastUsedAt: Date | null
 }
 
 export interface StoredSession extends NewSession {
@@ -1509,6 +1701,7 @@ export type VerificationPurpose =
   | 'login_handoff'
   | 'mfa_challenge'
   | 'mfa_enrollment'
+  | 'passkey_challenge'
 
 export interface VerificationTokenQuery {
   tokenHash: string
@@ -1534,6 +1727,26 @@ export interface VerificationTokenStore {
   recordFailedAttempt?(id: string): Promise<number>
   update?(id: string, payload: Record<string, unknown>): Promise<void>
 }
+
+export interface VerifiedPasskeyAssertion {
+  counter: number
+  userVerified: boolean
+  backedUp: boolean
+  deviceType: PasskeyDeviceType
+}
+
+export interface VerifiedPasskeyRegistration {
+  credentialId: string
+  publicKey: string
+  counter: number
+  transports: string[]
+  deviceType: PasskeyDeviceType
+  backedUp: boolean
+  aaguid: string
+  userVerified: boolean
+}
+
+export type WebAuthnJson = Record<string, unknown>
 
 export declare const authPlugin: (
   auth: Auth,
@@ -1629,6 +1842,15 @@ declare const MFA_CODES: readonly [
   'MFA_FACTOR_ALREADY_ENROLLED',
   'MFA_FACTOR_NOT_VERIFIED',
   'MFA_NOT_ENABLED',
+]
+
+declare const PASSKEY_CODES: readonly [
+  'PASSKEY_VERIFICATION_FAILED',
+  'PASSKEY_COUNTER_INVALID',
+  'PASSKEY_ALREADY_REGISTERED',
+  'PASSKEY_LIMIT_REACHED',
+  'PASSKEY_NOT_FOUND',
+  'LAST_LOGIN_METHOD',
 ]
 
 type Service<O, Key extends string, S> =

@@ -140,6 +140,7 @@ export const loginResponse = (zod: typeof z) =>
           hint: zod.string().optional(),
         })
       ),
+      passkey: zod.boolean(),
       recoveryCode: zod.boolean(),
     }),
   ])
@@ -153,6 +154,7 @@ export const mfaRequired = (challenge: MfaChallenge) => ({
     ...factor,
     ...(hint !== undefined && { hint }),
   })),
+  passkey: challenge.passkey,
   recoveryCode: challenge.recoveryCode,
 })
 

@@ -64,6 +64,11 @@ import {
 } from './accounts/handoff.js'
 import { createMfaEngine, type MfaKit } from './mfa/engine.js'
 import {
+  createPasskeyAssertions,
+  createPasskeysService,
+  type PasskeysService,
+} from './passkeys/service.js'
+import {
   createMfaServices,
   type MfaService,
   type MfaServices,
@@ -135,7 +140,8 @@ export type AuthServices<O extends AuthOptions> = Service<
         /** With `mfa.trustedDevices` and the `trustedDevices` store. */
         readonly trustedDevices?: TrustedDevicesService
       }
-    : unknown)
+    : unknown) &
+  Service<O, 'passkeys', PasskeysService>
 
 export interface Auth {
   /**
@@ -251,6 +257,8 @@ export interface AuthInternals {
   readonly accounts: AccountServices
   /** Second factors, step-up and trusted devices, with `mfa`. */
   readonly mfa: MfaServices | undefined
+  /** Passkeys, with `passkeys`. */
+  readonly passkeys: PasskeysService | undefined
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -309,12 +317,16 @@ export const createAuth = <const O extends AuthOptions>(
   )
   const sessionsApi = createSessionsApi(settings, sessions, run)
   const runWithMessages = createMessageRunner(settings, run)
+  const passkeyAssertions =
+    settings.passkeys &&
+    createPasskeyAssertions(settings, run, settings.passkeys)
   const mfaKit: MfaKit | undefined = settings.mfa && {
     settings,
     mfa: settings.mfa,
     run,
     runWithMessages,
     secrets,
+    passkeys: passkeyAssertions,
   }
   const mfaEngine = mfaKit && createMfaEngine(mfaKit)
   const flow = createAuthenticationFlow(
@@ -352,6 +364,13 @@ export const createAuth = <const O extends AuthOptions>(
     handoff: settings.handoff && createHandoffService(kit),
     changePassword: createPasswordChange(kit),
   }
+  const passkeysService =
+    settings.passkeys &&
+    passkeyAssertions &&
+    createPasskeysService(
+      { accounts: kit, feature: settings.passkeys, secrets },
+      passkeyAssertions
+    )
 
   let routesPath: string | undefined
   let cors: PluginCors | undefined
@@ -514,6 +533,7 @@ export const createAuth = <const O extends AuthOptions>(
         mfa: mfaServices?.mfa,
         stepUp: mfaServices?.stepUp,
         trustedDevices: mfaServices?.trustedDevices,
+        passkeys: passkeysService,
       }).filter(([, service]) => service !== undefined)
     )
   )
@@ -530,6 +550,7 @@ export const createAuth = <const O extends AuthOptions>(
     flow,
     accounts,
     mfa: mfaServices,
+    passkeys: passkeysService,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

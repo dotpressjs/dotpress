@@ -37,6 +37,10 @@ export type AuthRouteName =
   | 'stepUp'
   /** `/trusted-devices`. */
   | 'trustedDevices'
+  /** `POST /passkeys/login/options` and `POST /passkeys/login`. */
+  | 'passkeyLogin'
+  /** `/passkeys`: registration, list, rename and removal. */
+  | 'passkeys'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

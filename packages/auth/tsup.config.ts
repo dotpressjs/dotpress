@@ -7,6 +7,7 @@ export default defineConfig({
     testing: 'src/testing/index.ts',
     conformance: 'src/conformance/index.ts',
     messages: 'src/messages/index.ts',
+    passkeys: 'src/passkeys/index.ts',
   },
   format: ['esm'],
   target: 'es2022',

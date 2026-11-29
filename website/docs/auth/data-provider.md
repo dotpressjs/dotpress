@@ -150,6 +150,8 @@ The data provider of the [Tasks API example](/examples/tasks-api), on SQLite. Th
 
 `findUserById()` and `findUserIdentifiers()` come from the users repository of the app: the user table stays yours, with your columns.
 
+The [SaaS authentication example](/examples/saas-auth) has a complete one, also on SQLite: every store, `transaction()` and `recordEvent()`, tested by the [conformance suite](#conformance).
+
 ## The type of the user
 
 The type of `ctx.user` is the `AuthUser` interface, which you complete once, with module augmentation:

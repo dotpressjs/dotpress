@@ -8,6 +8,7 @@ Runnable apps, from one feature to a complete API. Each one is tested by the CI 
 | [Fastify](./fastify) | Dotpress routes on an existing Fastify instance, on Node.js and AWS Lambda | Fastify |
 | [Hono](./hono) | One app on Node.js and AWS Lambda, with native Hono middlewares | Hono |
 | [Authentication](./auth) | Sign-up, login, token rotation, cookie sessions, roles, logout | Express |
+| [SaaS authentication](./saas-auth) | Every auth feature in a multi-tenant API over SQLite: MFA, passkeys, OAuth, SSO (OIDC and SAML), impersonation | Hono |
 | [Events](./events) | Events emitted by an API, listeners run by a worker through Redis | Fastify |
 | [Mailer](./mailer) | A contact form sending multilingual MJML emails, with previews and SMTP | Hono |
 | [Cache](./cache) | Memo and batching per request, cache with tags and grace period, Redis | Express |

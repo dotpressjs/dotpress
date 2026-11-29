@@ -173,6 +173,7 @@ const examples: SidebarGroup[] = [
       { text: 'Fastify', link: '/examples/fastify' },
       { text: 'Hono', link: '/examples/hono' },
       { text: 'Auth', link: '/examples/auth' },
+      { text: 'SaaS auth', link: '/examples/saas-auth' },
       { text: 'Events', link: '/examples/events' },
       { text: 'Mailer', link: '/examples/mailer' },
       { text: 'Cache', link: '/examples/cache' },

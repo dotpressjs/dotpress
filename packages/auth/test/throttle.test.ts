@@ -63,12 +63,13 @@ describe('login rate limits', () => {
 
     const blocked = await attempt(fetch, 'ada', 'secret')
     expect(blocked.status).toBe(429)
-    expect(await blocked.json()).toMatchObject({
-      error: 'TOO_MANY_LOGIN_ATTEMPTS',
-    })
     const retryAfter = Number(blocked.headers.get('retry-after'))
     expect(retryAfter).toBeGreaterThan(50)
     expect(retryAfter).toBeLessThanOrEqual(60)
+    expect(await blocked.json()).toMatchObject({
+      error: 'TOO_MANY_LOGIN_ATTEMPTS',
+      data: { retryAfterSeconds: retryAfter },
+    })
     expect(onLoginFailed).toHaveBeenLastCalledWith(
       expect.objectContaining({
         username: 'ada',

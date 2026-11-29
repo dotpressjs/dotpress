@@ -123,7 +123,9 @@ export const registerLoginRoute = (
           errorType: 'too_many_attempts',
         })
         res.setHeader('retry-after', String(retryAfter))
-        return authRouteError('TOO_MANY_LOGIN_ATTEMPTS')
+        return authRouteError('TOO_MANY_LOGIN_ATTEMPTS', {
+          retryAfterSeconds: retryAfter,
+        })
       }
 
       const loginFailed = async (

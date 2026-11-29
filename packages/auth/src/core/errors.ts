@@ -49,30 +49,58 @@ export type AuthRouteErrorCode =
   /** A cookie request from an untrusted origin. */
   | 'CROSS_ORIGIN_REQUEST'
 
-const ERRORS: Readonly<Record<AuthRouteErrorCode, [number, string]>> = {
-  INVALID_LOGIN: [401, 'Invalid username or password.'],
-  TOO_MANY_LOGIN_ATTEMPTS: [
-    429,
-    'Too many failed login attempts. Try again later.',
-  ],
-  NO_TOKENS_PROVIDED: [
-    401,
-    'No tokens provided: send the refresh token and the access token.',
-  ],
-  INVALID_REFRESH_TOKEN: [401, 'Invalid refresh token. Log in again.'],
-  EXPIRED_REFRESH_TOKEN: [401, 'The session has expired. Log in again.'],
-  COOKIES_NOT_ENABLED: [401, 'The cookie mode is not enabled.'],
-  ACCESS_TOKEN_NOT_IN_COOKIE: [
-    401,
-    'The access token is not stored in a cookie.',
-  ],
-  NO_REFRESH_TOKEN: [401, 'No refresh token cookie.'],
-  NO_ACCESS_TOKEN: [401, 'No access token cookie.'],
-  CROSS_ORIGIN_REQUEST: [403, 'Cross-origin request from an untrusted origin.'],
+/** Details of the codes that carry some, in the `data` field. */
+export interface AuthRouteErrorData {
+  TOO_MANY_LOGIN_ATTEMPTS: { retryAfterSeconds: number }
 }
 
-/** The error of an authentication route, with its status and message. */
-export const authRouteError = (code: AuthRouteErrorCode): HttpError => {
-  const [status, message] = ERRORS[code]
-  return new HttpError(status, code, message)
+/** Status and message of each route error code. */
+const CATALOG: Readonly<
+  Record<AuthRouteErrorCode, { status: number; message: string }>
+> = {
+  INVALID_LOGIN: { status: 401, message: 'Invalid username or password.' },
+  TOO_MANY_LOGIN_ATTEMPTS: {
+    status: 429,
+    message: 'Too many failed login attempts. Try again later.',
+  },
+  NO_TOKENS_PROVIDED: {
+    status: 401,
+    message: 'No tokens provided: send the refresh token and the access token.',
+  },
+  INVALID_REFRESH_TOKEN: {
+    status: 401,
+    message: 'Invalid refresh token. Log in again.',
+  },
+  EXPIRED_REFRESH_TOKEN: {
+    status: 401,
+    message: 'The session has expired. Log in again.',
+  },
+  COOKIES_NOT_ENABLED: {
+    status: 401,
+    message: 'The cookie mode is not enabled.',
+  },
+  ACCESS_TOKEN_NOT_IN_COOKIE: {
+    status: 401,
+    message: 'The access token is not stored in a cookie.',
+  },
+  NO_REFRESH_TOKEN: { status: 401, message: 'No refresh token cookie.' },
+  NO_ACCESS_TOKEN: { status: 401, message: 'No access token cookie.' },
+  CROSS_ORIGIN_REQUEST: {
+    status: 403,
+    message: 'Cross-origin request from an untrusted origin.',
+  },
+}
+
+/**
+ * The error of an authentication route, with its status, its message,
+ * and its details for the codes that carry some.
+ */
+export const authRouteError = <Code extends AuthRouteErrorCode>(
+  code: Code,
+  ...[data]: Code extends keyof AuthRouteErrorData
+    ? [data: AuthRouteErrorData[Code]]
+    : []
+): HttpError => {
+  const { status, message } = CATALOG[code]
+  return new HttpError(status, code, message, data && { data })
 }

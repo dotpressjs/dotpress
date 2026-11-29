@@ -9,7 +9,15 @@ import type { ResolvedCookieOptions } from './types.js'
 import './context.js'
 
 /** Routes of `authPlugin()`, by the name of their toggle. */
-export type AuthRouteName = 'login' | 'refresh' | 'me' | 'restore' | 'logout'
+export type AuthRouteName =
+  | 'login'
+  | 'refresh'
+  | 'me'
+  | 'restore'
+  | 'logout'
+  | 'sessions'
+  | 'revokeSession'
+  | 'revokeOtherSessions'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

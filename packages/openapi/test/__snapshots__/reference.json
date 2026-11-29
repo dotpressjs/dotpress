@@ -274,6 +274,10 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "authenticated"
+                    },
                     "userId": {
                       "type": "string"
                     },
@@ -294,6 +298,7 @@
                     }
                   },
                   "required": [
+                    "status",
                     "userId",
                     "expiresIn",
                     "expiresAt"
@@ -308,6 +313,9 @@
           },
           "401": {
             "description": "Invalid credentials (`INVALID_LOGIN`)."
+          },
+          "403": {
+            "description": "Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession`."
           },
           "429": {
             "description": "Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header."
@@ -523,6 +531,192 @@
             "$ref": "#/components/responses/InternalError"
           }
         }
+      }
+    },
+    "/auth/sessions": {
+      "get": {
+        "summary": "Active sessions of the user, the current one flagged",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "current": {
+                        "type": "boolean"
+                      },
+                      "clientId": {
+                        "type": "string"
+                      },
+                      "method": {
+                        "type": "string"
+                      },
+                      "amr": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "createdAt": {
+                        "type": "string"
+                      },
+                      "lastActiveAt": {
+                        "type": "string"
+                      },
+                      "expiresAt": {
+                        "type": "string"
+                      },
+                      "ipAddress": {
+                        "type": "string"
+                      },
+                      "userAgent": {
+                        "type": "string"
+                      },
+                      "impersonated": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "current",
+                      "method",
+                      "amr",
+                      "createdAt",
+                      "lastActiveAt",
+                      "ipAddress",
+                      "userAgent",
+                      "impersonated"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/auth/sessions/{sessionId}": {
+      "delete": {
+        "summary": "Revoke a session of the user",
+        "tags": [
+          "auth"
+        ],
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "Unknown session, or session of another user (`SESSION_NOT_FOUND`)."
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/auth/sessions/revoke-others": {
+      "post": {
+        "summary": "Revoke every session of the user but the current one",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "success"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), unless `session.revokeOthersRequiresRecentAuth` is `false`."
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     }
   },

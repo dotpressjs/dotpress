@@ -24,10 +24,15 @@ export declare const AUTH_SECURITY_SCHEMES: {
   }
 }
 
+export type AccountStatus = 'active' | 'unverified' | 'suspended' | 'disabled'
+
 export interface AdditionalPublicKey {
   publicKey: string
   kid?: string
 }
+
+export type AmrValue =
+  'pwd' | 'otp' | 'sms' | 'email' | 'mfa' | 'hwk' | 'swk' | 'user' | 'fed'
 
 export interface Auth {
   generateTokensForUser(subject: TokenSubject): Promise<IssuedTokens>
@@ -59,6 +64,16 @@ export interface Auth {
   clearAuthCookies(res: DotpressResponse): void
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
   readonly passwords: PasswordService
+  readonly sessions: SessionsService
+}
+
+export interface AuthAccount {
+  userId: string
+  email: string | undefined
+  emailVerified: boolean
+  status: AccountStatus
+  hasPassword: boolean
+  passwordHash: string | null
 }
 
 export interface AuthCookieOptions {
@@ -98,13 +113,20 @@ export type AuthEvent =
   | SessionRevokedAllEvent
   | SessionTokenReuseDetectedEvent
 
-export type AuthMethod = 'password' | 'token'
+export type AuthMethod =
+  | 'password'
+  | 'magic_link'
+  | 'passkey'
+  | 'oauth'
+  | 'sso'
+  | 'impersonation'
+  | 'token'
 
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
   accessTokenTTL?: Duration
-  session?: SessionOptions
+  session?: SessionSettings
   issuer: string
   audience?: string
   cookies?: AuthCookieOptions
@@ -122,6 +144,12 @@ export interface AuthOptions {
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
   onEvent?: (event: AuthEvent) => void | Promise<void>
   getUserRoles?: (user: AuthUser) => readonly string[]
+  claims?: (
+    input: ClaimsInput
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>
+  beforeSession?: (
+    event: BeforeSessionEvent
+  ) => Promise<HttpError | void> | HttpError | void
 }
 
 export interface AuthPluginOptions {
@@ -141,8 +169,22 @@ export type AuthRouteErrorCode =
   | 'NO_REFRESH_TOKEN'
   | 'NO_ACCESS_TOKEN'
   | 'CROSS_ORIGIN_REQUEST'
+  | 'ACCOUNT_SUSPENDED'
+  | 'ACCOUNT_DISABLED'
+  | 'IMPERSONATION_FORBIDDEN'
+  | 'REAUTHENTICATION_REQUIRED'
+  | 'MFA_REQUIRED'
+  | 'SESSION_NOT_FOUND'
 
-export type AuthRouteName = 'login' | 'refresh' | 'me' | 'restore' | 'logout'
+export type AuthRouteName =
+  | 'login'
+  | 'refresh'
+  | 'me'
+  | 'restore'
+  | 'logout'
+  | 'sessions'
+  | 'revokeSession'
+  | 'revokeOtherSessions'
 
 export interface AuthSession {
   readonly userId: string
@@ -152,6 +194,11 @@ export interface AuthSession {
   readonly clientId: string | undefined
   readonly roles: readonly string[]
   readonly claims: Readonly<Record<string, unknown>>
+  readonly method: AuthMethod
+  readonly amr: readonly AmrValue[]
+  readonly authTime: Date
+  readonly actor: SessionActor | undefined
+  readonly session: StoredSession | undefined
 }
 
 export interface AuthUser {}
@@ -170,6 +217,27 @@ export interface BeforeLoginEvent {
   clientId: string
   ipAddress: string
   req: DotpressRequest
+}
+
+export interface BeforeSessionEvent {
+  userId: string
+  method: AuthMethod
+  amr: readonly AmrValue[]
+  clientId: string | undefined
+  account: AuthAccount | undefined
+  meta: RequestMeta
+}
+
+export interface ClaimsInput {
+  userId: string
+  clientId: string | undefined
+  method: AuthMethod
+  session: {
+    id: string
+    method: AuthMethod
+    amr: readonly AmrValue[]
+    actor: SessionActor | undefined
+  }
 }
 
 export interface ClientOptions {
@@ -195,13 +263,24 @@ export interface DataProvider {
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
   transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
   recordEvent?(event: AuthEvent): Promise<void>
+  users?: UserStore
+  sessions?: SessionStore
 }
 
 export interface HashPasswordOptions {
   hasher?: PasswordHasher
 }
 
+export interface ImpersonateOptions {
+  actorId: string
+  userId: string
+  absoluteTimeout: Duration
+  clientId?: string
+  meta?: RequestMeta
+}
+
 export interface IssuedTokens extends TokenPair {
+  sessionId: string
   accessTokenExpiresAt: Date
   refreshTokenExpiresAt: Date
   sessionExpiresAt: Date | undefined
@@ -215,7 +294,12 @@ export interface KeyPairOptions {
 }
 
 export type LoginErrorType =
-  'invalid_username' | 'invalid_password' | 'invalid_role' | 'too_many_attempts'
+  | 'invalid_username'
+  | 'invalid_password'
+  | 'invalid_role'
+  | 'too_many_attempts'
+  | 'account_suspended'
+  | 'account_disabled'
 
 export interface LoginFailedEvent {
   username: string
@@ -232,7 +316,12 @@ export interface LoginFailureEvent extends EventBase {
 }
 
 export type LoginFailureReason =
-  'unknown_user' | 'invalid_password' | 'invalid_role' | 'locked'
+  | 'unknown_user'
+  | 'invalid_password'
+  | 'invalid_role'
+  | 'locked'
+  | 'account_suspended'
+  | 'account_disabled'
 
 export interface LoginLockedEvent extends EventBase {
   type: 'login.locked'
@@ -268,6 +357,21 @@ export interface NewRefreshToken {
   accessTokenId: string
   sessionId: string
   expiresAt: Date
+}
+
+export interface NewSession {
+  id: string
+  userId: string
+  clientId: string | undefined
+  method: AuthMethod
+  amr: readonly AmrValue[]
+  createdAt: Date
+  lastActiveAt: Date
+  expiresAt: Date | undefined
+  mfaVerifiedAt: Date | undefined
+  actor: SessionActor | undefined
+  ipAddress: string
+  userAgent: string
 }
 
 export type PasswordCheck =
@@ -377,11 +481,17 @@ export interface SecretsOptions {
   keys: readonly [SecretKey, ...SecretKey[]]
 }
 
+export interface SessionActor {
+  userId: string
+}
+
 export interface SessionCreatedEvent extends EventBase {
   type: 'session.created'
   userId: string
   sessionId: string
   method: AuthMethod
+  amr: readonly AmrValue[]
+  actorId?: string
   expiresAt?: Date
 }
 
@@ -390,25 +500,104 @@ export interface SessionOptions {
   absoluteTimeout?: Duration | undefined
 }
 
-export type SessionRevocationReason = 'logout' | 'revoked' | 'user_not_found'
+export type SessionRevocationReason =
+  | 'logout'
+  | 'logout_all'
+  | 'user_revoked'
+  | 'revoked_others'
+  | 'password_changed'
+  | 'password_reset'
+  | 'email_changed'
+  | 'mfa_changed'
+  | 'token_reuse'
+  | 'account_disabled'
+  | 'admin'
+  | 'impersonation_ended'
+  | (string & {})
 
 export interface SessionRevokedAllEvent extends EventBase {
   type: 'session.revoked_all'
   userId: string
   reason: SessionRevocationReason
+  count?: number
+  exceptSessionId?: string
 }
 
 export interface SessionRevokedEvent extends EventBase {
   type: 'session.revoked'
-  userId: string
+  userId?: string
   sessionId: string
   reason: SessionRevocationReason
+}
+
+export interface SessionSettings extends SessionOptions {
+  touchInterval?: Duration
+  resolve?: (input: {
+    userId: string
+    clientId: string | undefined
+    method: AuthMethod
+  }) => SessionOptions | Promise<SessionOptions>
+  revokeOthersRequiresRecentAuth?: boolean
+}
+
+export interface SessionStore {
+  create(session: NewSession): Promise<void>
+  find(sessionId: string): Promise<StoredSession | undefined>
+  listByUser(userId: string): Promise<StoredSession[]>
+  update(
+    sessionId: string,
+    patch: {
+      lastActiveAt?: Date
+      mfaVerifiedAt?: Date
+      reauthenticatedAt?: Date
+      amr?: readonly AmrValue[]
+    }
+  ): Promise<void>
+  revoke(
+    sessionId: string,
+    reason: SessionRevocationReason,
+    at: Date
+  ): Promise<boolean>
+  revokeByUser(
+    userId: string,
+    reason: SessionRevocationReason,
+    at: Date,
+    options?: {
+      exceptSessionId?: string
+    }
+  ): Promise<string[]>
 }
 
 export interface SessionTokenReuseDetectedEvent extends EventBase {
   type: 'session.token_reuse_detected'
   userId: string
   accessTokenId: string
+}
+
+export interface SessionsService {
+  list(userId: string): Promise<StoredSession[]>
+  revoke(sessionId: string, reason?: SessionRevocationReason): Promise<void>
+  revokeAll(
+    userId: string,
+    reason?: SessionRevocationReason,
+    options?: {
+      exceptSessionId?: string
+    }
+  ): Promise<void>
+  markReauthenticated(
+    sessionId: string,
+    options: {
+      amr: readonly AmrValue[]
+    }
+  ): Promise<void>
+  impersonate(options: ImpersonateOptions): Promise<IssuedTokens>
+  endImpersonation(sessionId: string): Promise<void>
+}
+
+export interface StoredSession extends NewSession {
+  reauthenticatedAt: Date | undefined
+  revokedAt: Date | undefined
+  revokedReason: SessionRevocationReason | undefined
 }
 
 export interface TokenPair {
@@ -420,12 +609,21 @@ export interface TokenSubject {
   userId: string
   username?: string
   clientId?: string
+  method?: AuthMethod
+  amr?: readonly AmrValue[]
+  meta?: RequestMeta
 }
 
 export interface UserIdentifiers {
   userId: string
   passwordHash: string | null
   role?: string
+  status?: AccountStatus
+  email?: string
+}
+
+export interface UserStore {
+  findAccount?(userId: string): Promise<AuthAccount | undefined>
 }
 
 export declare const authPlugin: (
@@ -450,6 +648,8 @@ export declare const createBcryptHasher: (
   options?: BcryptHasherOptions
 ) => PasswordHasher
 
+export declare const forbidImpersonation: _dotpress_core.Middleware<AuthenticatedContext>
+
 export declare const hashPassword: (
   password: string,
   options?: HashPasswordOptions
@@ -459,9 +659,23 @@ export declare const isPasswordTooLong: (password: string) => boolean
 
 export declare const requireAuth: _dotpress_core.Middleware<AuthenticatedContext>
 
+export declare const requireAuthMethod: (
+  ...methods: [AuthMethod, ...AuthMethod[]]
+) => _dotpress_core.Middleware<AuthenticatedContext>
+
 export declare const requireClient: (
   ...clientIds: [string, ...string[]]
 ) => _dotpress_core.Middleware<AuthenticatedContext>
+
+export declare const requireMfa: (options?: {
+  maxAge?: Duration
+}) => _dotpress_core.Middleware<AuthenticatedContext>
+
+export declare const requireRecentAuth: ({
+  maxAge,
+}: {
+  maxAge: Duration
+}) => _dotpress_core.Middleware<AuthenticatedContext>
 
 export declare const requireRole: (
   ...roles: [string, ...string[]]

@@ -42,6 +42,7 @@ describe('login', () => {
     expect(login.status).toBe(200)
     const tokens = (await login.json()) as Tokens
     expect(tokens).toEqual({
+      status: 'authenticated',
       userId: expect.any(String),
       accessToken: expect.any(String),
       refreshToken: expect.any(String),

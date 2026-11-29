@@ -1,8 +1,11 @@
 import type { Logger } from '@dotpress/core'
 import type {
+  AmrValue,
+  AuthMethod,
   DataProvider,
   RequestMeta,
   ResolvedAuthOptions,
+  SessionRevocationReason,
 } from '../types.js'
 
 /** Fields of every event. Events never carry a secret, a token or a code. */
@@ -15,9 +18,6 @@ interface EventBase {
   meta?: RequestMeta
 }
 
-/** Proof that started a session or a login. */
-export type AuthMethod = 'password' | 'token'
-
 export interface LoginSucceededEvent extends EventBase {
   type: 'login.succeeded'
   userId: string
@@ -28,7 +28,13 @@ export interface LoginSucceededEvent extends EventBase {
 }
 
 export type LoginFailureReason =
-  'unknown_user' | 'invalid_password' | 'invalid_role' | 'locked'
+  | 'unknown_user'
+  | 'invalid_password'
+  | 'invalid_role'
+  | 'locked'
+  /** Valid password: the account gate rejected the login. */
+  | 'account_suspended'
+  | 'account_disabled'
 
 export interface LoginFailureEvent extends EventBase {
   type: 'login.failed'
@@ -57,30 +63,30 @@ export interface SessionCreatedEvent extends EventBase {
   userId: string
   sessionId: string
   method: AuthMethod
+  amr: readonly AmrValue[]
+  /** Impersonation: the user acting. */
+  actorId?: string
   /** Absolute end of the session, when a timeout applies. */
   expiresAt?: Date
 }
 
-export type SessionRevocationReason =
-  /** Logout of the session, or of every session. */
-  | 'logout'
-  /** `revokeUserSessions()`. */
-  | 'revoked'
-  /** `findUserById()` no longer returns the user at a refresh. */
-  | 'user_not_found'
-
 export interface SessionRevokedEvent extends EventBase {
   type: 'session.revoked'
-  userId: string
+  /** Missing when a session is revoked by id without the `sessions` store. */
+  userId?: string
   sessionId: string
   reason: SessionRevocationReason
 }
 
-/** Every session of a user revoked. */
+/** Sessions of a user revoked: every one, or every one but the current. */
 export interface SessionRevokedAllEvent extends EventBase {
   type: 'session.revoked_all'
   userId: string
   reason: SessionRevocationReason
+  /** Sessions revoked, with the `sessions` store. */
+  count?: number
+  /** The session kept. */
+  exceptSessionId?: string
 }
 
 /** A used refresh token presented again: its session is revoked. */

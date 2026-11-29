@@ -1,13 +1,16 @@
 import { parseDuration } from '@dotpress/core'
 
 /** A duration option, in whole seconds, at least `min`. */
-export const wholeSeconds = (label: string, value: unknown, min: number) => {
-  const result = Math.round(
-    parseDuration(value, `createAuth(): ${label}`) / 1000
-  )
+export const wholeSeconds = (
+  label: string,
+  value: unknown,
+  min: number,
+  fn = 'createAuth()'
+) => {
+  const result = Math.round(parseDuration(value, `${fn}: ${label}`) / 1000)
   if (result < min) {
     throw new RangeError(
-      `createAuth(): ${label} must be at least ${min} second${min === 1 ? '' : 's'}.`
+      `${fn}: ${label} must be at least ${min} second${min === 1 ? '' : 's'}.`
     )
   }
   return result

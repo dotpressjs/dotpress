@@ -182,7 +182,7 @@ describe('events', () => {
       expect.objectContaining({
         type: 'session.revoked_all',
         userId: 'u2',
-        reason: 'revoked',
+        reason: 'admin',
       }),
     ])
     expect(onEvent.mock.calls[0]![0]).not.toHaveProperty('meta')

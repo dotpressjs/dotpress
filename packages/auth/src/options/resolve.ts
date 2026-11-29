@@ -5,15 +5,13 @@ import type {
   KeyPairOptions,
   ResolvedAuthOptions,
   ResolvedSessionOptions,
-  SessionOptions,
 } from '../types.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
 import { resolvePassword } from './password.js'
 import { resolveRateLimits } from './rate-limits.js'
 import { resolveSecrets } from './secrets.js'
-
-const DEFAULT_IDLE_TIMEOUT = 14 * 24 * 60 * 60
+import { resolveSessionLifetimes, resolveSessionSettings } from './session.js'
 
 const OPTIONS = [
   'keys',
@@ -35,6 +33,8 @@ const OPTIONS = [
   'onRefreshTokenReuse',
   'onEvent',
   'getUserRoles',
+  'claims',
+  'beforeSession',
 ] satisfies (keyof AuthOptions)[]
 
 const KEY_OPTIONS = [
@@ -43,11 +43,6 @@ const KEY_OPTIONS = [
   'kid',
   'additionalPublicKeys',
 ] satisfies (keyof KeyPairOptions)[]
-
-const SESSION_OPTIONS = [
-  'idleTimeout',
-  'absoluteTimeout',
-] satisfies (keyof SessionOptions)[]
 
 const CLIENT_OPTIONS = [
   'allowed',
@@ -62,23 +57,6 @@ const defaultUserRoles = (user: AuthUser): readonly string[] => {
     return roles.filter((value): value is string => typeof value === 'string')
   }
   return typeof role === 'string' ? [role] : []
-}
-
-/** Session lifetimes in seconds; missing keys stay missing. */
-const resolveSession = (
-  session: SessionOptions | undefined,
-  name: string
-): Partial<ResolvedSessionOptions> => {
-  assertKnown(session, SESSION_OPTIONS, `${name}.`)
-  const resolved: Partial<ResolvedSessionOptions> = {}
-  for (const key of SESSION_OPTIONS) {
-    if (session === undefined || !(key in session)) continue
-    const value = session[key]
-    // An explicit `absoluteTimeout: undefined` removes the global limit.
-    resolved[key] =
-      value === undefined ? undefined : wholeSeconds(`${name}.${key}`, value, 1)
-  }
-  return resolved
 }
 
 /** Removed options, and what replaces them. */
@@ -168,7 +146,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
       )
     }
   }
-  const session = resolveSession(settings.session, 'session')
+  const session = resolveSessionSettings(settings.session)
   const clientSessions: Record<string, Partial<ResolvedSessionOptions>> = {}
   for (const [clientId, override] of Object.entries(clients?.sessions ?? {})) {
     if (!clients?.allowed.includes(clientId)) {
@@ -176,7 +154,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
         `createAuth(): clients.sessions: "${clientId}" is not in clients.allowed.`
       )
     }
-    clientSessions[clientId] = resolveSession(
+    clientSessions[clientId] = resolveSessionLifetimes(
       override,
       `clients.sessions.${clientId}`
     )
@@ -194,10 +172,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     keys: settings.keys,
     dataProvider: settings.dataProvider,
     accessTokenTTL: optional('accessTokenTTL', 900, 1),
-    session: {
-      idleTimeout: session.idleTimeout ?? DEFAULT_IDLE_TIMEOUT,
-      absoluteTimeout: session.absoluteTimeout,
-    },
+    session,
     clientSessions,
     issuer: settings.issuer,
     audience: settings.audience ?? settings.issuer,
@@ -213,6 +188,8 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     refreshTokenReuseInterval: optional('refreshTokenReuseInterval', 10, 0),
     onRefreshTokenReuse: settings.onRefreshTokenReuse,
     onEvent: settings.onEvent,
+    claims: settings.claims,
+    beforeSession: settings.beforeSession,
     getUserRoles: settings.getUserRoles ?? defaultUserRoles,
   }
 }

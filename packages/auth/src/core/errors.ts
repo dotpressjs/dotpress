@@ -27,6 +27,10 @@ export type AuthErrorCode =
   | 'PROVIDER_UNAVAILABLE'
   /** Unknown, suspended or disabled account. */
   | 'ACCOUNT_NOT_FOUND'
+  /** A PKCE `codeVerifier` missing, or not matching the `codeChallenge`. */
+  | 'INVALID_CODE_VERIFIER'
+  /** A handoff code without `codeChallenge`, with `handoff.pkce: 'required'`. */
+  | 'CODE_CHALLENGE_REQUIRED'
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -118,6 +122,10 @@ export type AuthRouteErrorCode =
   | 'EMAIL_TAKEN'
   /** The message could not be delivered. */
   | 'PROVIDER_UNAVAILABLE'
+  /** A PKCE `codeVerifier` missing, or not matching the `codeChallenge`. */
+  | 'INVALID_CODE_VERIFIER'
+  /** A handoff code without `codeChallenge`, with `handoff.pkce: 'required'`. */
+  | 'CODE_CHALLENGE_REQUIRED'
 
 /** Details of the codes that carry some, in the `data` field. */
 export interface AuthRouteErrorData {
@@ -215,6 +223,14 @@ const CATALOG: Readonly<
     message: 'The message could not be sent. Try again later.',
   },
   SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
+  INVALID_CODE_VERIFIER: {
+    status: 400,
+    message: 'The code verifier does not match the code challenge.',
+  },
+  CODE_CHALLENGE_REQUIRED: {
+    status: 400,
+    message: 'A PKCE code challenge is required.',
+  },
 }
 
 /**
@@ -241,13 +257,17 @@ const ROUTE_CODES = new Set<string>([
   'PASSWORD_NOT_SET',
   'EMAIL_TAKEN',
   'PROVIDER_UNAVAILABLE',
+  'INVALID_CODE_VERIFIER',
+  'CODE_CHALLENGE_REQUIRED',
 ])
 
 /**
- * The route error of an `AuthError` of the account services; other errors
- * are thrown again (internal errors).
+ * The route error of an `AuthError` of the account services, or the
+ * `HttpError` of a rejected session (account gate, `beforeSession`);
+ * other errors are thrown again (internal errors).
  */
 export const routeErrorOf = (error: unknown): HttpError => {
+  if (error instanceof HttpError) return error
   if (!(error instanceof AuthError) || !ROUTE_CODES.has(error.code)) {
     throw error
   }

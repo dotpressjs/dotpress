@@ -9,7 +9,9 @@ import type {
 import {
   resolveEmailChange,
   resolveEmailVerification,
+  resolveHandoff,
   resolveLinks,
+  resolveMagicLink,
   resolveMessages,
   resolvePasswordReset,
   resolveRedirects,
@@ -51,6 +53,8 @@ const OPTIONS = [
   'emailVerification',
   'passwordReset',
   'emailChange',
+  'magicLink',
+  'handoff',
 ] satisfies (keyof AuthOptions)[]
 
 const KEY_OPTIONS = [
@@ -215,5 +219,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     emailVerification,
     passwordReset: resolvePasswordReset(settings.passwordReset),
     emailChange: resolveEmailChange(settings.emailChange),
+    magicLink: resolveMagicLink(settings.magicLink),
+    handoff: resolveHandoff(settings.handoff),
   }
 }

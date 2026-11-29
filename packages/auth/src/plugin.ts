@@ -26,6 +26,9 @@ export type AuthRouteName =
   | 'changePassword'
   | 'changeEmail'
   | 'confirmEmailChange'
+  | 'requestMagicLink'
+  | 'verifyMagicLink'
+  | 'exchangeHandoff'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

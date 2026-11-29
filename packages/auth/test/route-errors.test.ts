@@ -30,6 +30,8 @@ const STATUSES: Record<AuthRouteErrorCode, number> = {
   PASSWORD_NOT_SET: 409,
   EMAIL_TAKEN: 409,
   PROVIDER_UNAVAILABLE: 503,
+  INVALID_CODE_VERIFIER: 400,
+  CODE_CHALLENGE_REQUIRED: 400,
 }
 
 describe('errors of the authentication routes', () => {

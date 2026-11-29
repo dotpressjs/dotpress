@@ -13,7 +13,9 @@ export type {
   AuthMessageType,
   EmailChangeOptions,
   EmailVerificationOptions,
+  HandoffOptions,
   LinksOptions,
+  MagicLinkOptions,
   LinkType,
   MessageContext,
   MessagesOptions,
@@ -46,6 +48,9 @@ export type {
   PasswordChangeInput,
 } from './accounts/password-change.js'
 export type { EmailChangeService } from './accounts/email-change.js'
+export type { MagicLinkService } from './accounts/magic-link.js'
+export type { HandoffIssueInput, HandoffService } from './accounts/handoff.js'
+export type { LoginResult } from './accounts/login.js'
 
 export {
   AuthError,
@@ -69,6 +74,7 @@ export type {
   SessionRevokedEvent,
   SessionTokenReuseDetectedEvent,
   UserEmailChangedEvent,
+  MagicLinkRequestedEvent,
   UserEmailChangeRequestedEvent,
   UserEmailVerifiedEvent,
   UserSignedUpEvent,

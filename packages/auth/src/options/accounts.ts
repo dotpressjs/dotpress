@@ -1,13 +1,17 @@
 import type {
   EmailChangeOptions,
   EmailVerificationOptions,
+  HandoffOptions,
   LinksOptions,
   LinkType,
+  MagicLinkOptions,
   MessagesOptions,
   PasswordResetOptions,
   RedirectsOptions,
   ResolvedEmailChangeOptions,
   ResolvedEmailVerificationOptions,
+  ResolvedHandoffOptions,
+  ResolvedMagicLinkOptions,
   ResolvedMessagesOptions,
   ResolvedPasswordResetOptions,
   ResolvedSignUpOptions,
@@ -19,6 +23,7 @@ const LINK_TYPES = [
   'email_verification',
   'password_reset',
   'email_change',
+  'magic_link',
 ] satisfies LinkType[]
 
 const isUrl = (value: unknown, check: (url: URL) => boolean) => {
@@ -230,4 +235,29 @@ export const resolveEmailChange = (
       true
     ),
   }
+}
+
+export const resolveMagicLink = (
+  input: MagicLinkOptions | boolean | undefined
+): ResolvedMagicLinkOptions | undefined => {
+  const options = featureOptions('magicLink', input, ['ttl', 'signUp'])
+  if (!options) return undefined
+  return {
+    ttl: wholeSeconds('magicLink.ttl', options.ttl ?? '15m', 60),
+    signUp: optionalBoolean('magicLink.signUp', options.signUp, false),
+  }
+}
+
+export const resolveHandoff = (
+  input: HandoffOptions | boolean | undefined
+): ResolvedHandoffOptions | undefined => {
+  const options = featureOptions('handoff', input, ['ttl', 'pkce'])
+  if (!options) return undefined
+  const pkce = options.pkce ?? 'required'
+  if (pkce !== 'required' && pkce !== 'optional') {
+    throw new TypeError(
+      'createAuth(): handoff.pkce must be "required" or "optional".'
+    )
+  }
+  return { ttl: wholeSeconds('handoff.ttl', options.ttl ?? '60s', 1), pkce }
 }

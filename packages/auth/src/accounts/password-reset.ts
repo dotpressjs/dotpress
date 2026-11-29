@@ -114,7 +114,8 @@ export const createPasswordResetService = (
       await provider.users!.setPasswordHash!(userId, passwordHash)
       await provider.tokens!.invalidate({
         userId,
-        purposes: ['password_reset'],
+        // A reset closes every way in opened by email.
+        purposes: ['password_reset', 'magic_link'],
         at: new Date(),
       })
       if (reset.revokeSessions) {

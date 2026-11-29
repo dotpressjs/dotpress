@@ -1,5 +1,5 @@
 import type { RouteGroup } from '@dotpress/core'
-import { authRouteError } from '../core/errors.js'
+import { authRouteError, routeErrorOf } from '../core/errors.js'
 import type { LoginFailureReason } from '../core/events.js'
 import {
   countAttempt,
@@ -228,7 +228,7 @@ export const registerLoginRoute = (
           )
           await settings.onLoginFailed?.({ ...event, errorType: reason })
         }
-        return outcome.error
+        return routeErrorOf(outcome.error)
       }
       const { tokens } = outcome
 

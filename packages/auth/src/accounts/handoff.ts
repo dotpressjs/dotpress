@@ -38,7 +38,7 @@ export interface HandoffService {
    * Starts the session of a code: once. Throws `INVALID_TOKEN` for an
    * unknown, expired or used code, `INVALID_CODE_VERIFIER` when its PKCE
    * `codeVerifier` is missing or wrong (the code stays usable), or the
-   * `HttpError` of the account gate or `beforeSession`.
+   * rejections of the login (account gate, client, `beforeSession`).
    */
   exchange(input: {
     code: string

@@ -1,4 +1,4 @@
-import { authRouteError } from '../core/errors.js'
+import { AuthError } from '../core/errors.js'
 import type { FirstFactor } from '../core/flow.js'
 import { sha256 } from '../core/secrets.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
@@ -14,8 +14,10 @@ export interface LoginResult {
 /**
  * Starts the session of a first factor other than the password: the
  * account gate, `clients.isUserRoleAllowed` (with `role: undefined`),
- * `beforeSession`, then the session and the login events. Throws the
- * `HttpError` of a rejection.
+ * `beforeSession`, then the session and the login events. Throws an
+ * `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`,
+ * `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` (the answer of
+ * `beforeSession` as `cause`).
  */
 export const completeLogin = async (
   kit: AccountsKit,
@@ -45,7 +47,7 @@ export const completeLogin = async (
         identifierHash,
       })
     )
-    throw authRouteError('INVALID_LOGIN')
+    throw new AuthError('CLIENT_NOT_ALLOWED')
   }
 
   const outcome = await flow.complete(

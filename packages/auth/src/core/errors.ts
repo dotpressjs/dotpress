@@ -31,6 +31,15 @@ export type AuthErrorCode =
   | 'INVALID_CODE_VERIFIER'
   /** A handoff code without `codeChallenge`, with `handoff.pkce: 'required'`. */
   | 'CODE_CHALLENGE_REQUIRED'
+  /** The account gate rejected a login. */
+  | 'ACCOUNT_SUSPENDED'
+  | 'ACCOUNT_DISABLED'
+  /** Password login of an unverified account (`emailVerification.required`). */
+  | 'EMAIL_NOT_VERIFIED'
+  /** `clients.isUserRoleAllowed` refused the client of a login. */
+  | 'CLIENT_NOT_ALLOWED'
+  /** `beforeSession` rejected a login: its answer is the `cause`. */
+  | 'SESSION_REJECTED'
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -259,18 +268,25 @@ const ROUTE_CODES = new Set<string>([
   'PROVIDER_UNAVAILABLE',
   'INVALID_CODE_VERIFIER',
   'CODE_CHALLENGE_REQUIRED',
+  'ACCOUNT_SUSPENDED',
+  'ACCOUNT_DISABLED',
+  'EMAIL_NOT_VERIFIED',
 ])
 
 /**
- * The route error of an `AuthError` of the account services, or the
- * `HttpError` of a rejected session (account gate, `beforeSession`);
- * other errors are thrown again (internal errors).
+ * The route error of an `AuthError` of the services: the answer of
+ * `beforeSession` for `SESSION_REJECTED`. Other errors are thrown again
+ * (internal errors).
  */
 export const routeErrorOf = (error: unknown): HttpError => {
-  if (error instanceof HttpError) return error
-  if (!(error instanceof AuthError) || !ROUTE_CODES.has(error.code)) {
-    throw error
+  if (!(error instanceof AuthError)) throw error
+  if (error.code === 'SESSION_REJECTED' && error.cause instanceof HttpError) {
+    return error.cause
   }
+  // A refused client answers like a wrong password at login.
+  if (error.code === 'CLIENT_NOT_ALLOWED')
+    return authRouteError('INVALID_LOGIN')
+  if (!ROUTE_CODES.has(error.code)) throw error
   const { status, message } = CATALOG[error.code as AuthRouteErrorCode]
   return new HttpError(
     status,

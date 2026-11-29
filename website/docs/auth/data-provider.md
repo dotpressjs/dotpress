@@ -53,6 +53,7 @@ The features beyond login read and write more: optional stores, objects of the d
 | `mfa` | `listFactors`, `createFactor`, `verifyFactor`, `setPrimary`, `deleteFactor`, `touchFactor`, `replaceRecoveryCodes`, `useRecoveryCode`, `countRecoveryCodes`, `deleteRecoveryCodes` | [Multi-factor authentication](./mfa) |
 | `trustedDevices` | `create`, `findValid`, `list`, `revoke`, `revokeAll` | [Trusted devices](./mfa#trusted-devices), with `mfa.trustedDevices` |
 | `passkeys` | `list`, `findByCredentialId`, `create`, `updateUsage`, `rename`, `delete` | [Passkeys](./passkeys#the-passkeys-store) |
+| `identities` | `find`, `listByUser`, `create`, `update`, `delete` | [Social login](./oauth#the-identities-store) |
 
 `findAccount()` and `findByEmail()` return `{ userId, email, emailVerified, status, hasPassword, passwordHash }`.
 
@@ -90,6 +91,8 @@ The `mfa` store keeps the factors and the recovery codes:
 The `trustedDevices` store keeps the devices by the SHA-256 of their token: `findValid({ userId, tokenHash, at })` returns a device neither expired nor revoked.
 
 The `passkeys` store keeps the passkeys by their credential ID, unique: `create()` returns `'taken'` for a credential ID already stored. See [The passkeys store](./passkeys#the-passkeys-store).
+
+The `identities` store keeps the provider accounts by their `provider` and `subject`, unique: `create()` returns `'taken'` for a provider account already linked. See [The identities store](./oauth#the-identities-store).
 
 `describeDataProvider()` checks the stores the data provider defines.
 

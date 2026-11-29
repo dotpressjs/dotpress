@@ -25,6 +25,7 @@ export {
   AUTH_SECURITY_SCHEMES,
   authPlugin,
   type AuthPluginOptions,
+  type AuthRouteName,
 } from './plugin.js'
 
 export type {

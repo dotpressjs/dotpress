@@ -141,6 +141,7 @@ export type AuthErrorCode =
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
   | PasskeyErrorCode
+  | OAuthErrorCode
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -173,6 +174,8 @@ export type AuthEvent =
   | PasskeyRegisteredEvent
   | PasskeyRemovedEvent
   | PasskeyCounterInvalidEvent
+  | IdentityLinkedEvent
+  | IdentityUnlinkedEvent
 
 export type AuthMessage =
   | {
@@ -284,6 +287,7 @@ export interface AuthOptions {
   handoff?: HandoffOptions | boolean
   mfa?: MfaOptions
   passkeys?: PasskeysFeature
+  oauth?: OAuthFeature
 }
 
 export interface AuthPasswords extends PasswordService {
@@ -321,6 +325,7 @@ export type AuthRouteErrorCode =
   | 'SESSION_REJECTED'
   | MfaErrorCode
   | PasskeyErrorCode
+  | OAuthErrorCode
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
@@ -355,6 +360,8 @@ export type AuthRouteName =
   | 'trustedDevices'
   | 'passkeyLogin'
   | 'passkeys'
+  | 'oauth'
+  | 'identities'
 
 export type AuthServices<O extends AuthOptions> = Service<
   O,
@@ -373,7 +380,8 @@ export type AuthServices<O extends AuthOptions> = Service<
         readonly trustedDevices?: TrustedDevicesService
       }
     : unknown) &
-  Service<O, 'passkeys', PasskeysService>
+  Service<O, 'passkeys', PasskeysService> &
+  Service<O, 'oauth', OAuthService>
 
 export interface AuthSession {
   readonly userId: string
@@ -469,6 +477,7 @@ export interface DataProvider {
   mfa?: MfaStore
   trustedDevices?: TrustedDeviceStore
   passkeys?: PasskeyStore
+  identities?: IdentityStore
 }
 
 export interface EmailChangeOptions {
@@ -561,6 +570,51 @@ export interface HandoffService {
 
 export interface HashPasswordOptions {
   hasher?: PasswordHasher
+}
+
+export interface IdentityInfo {
+  id: string
+  provider: string
+  email: string | null
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+export interface IdentityLinkedEvent extends EventBase {
+  type: 'identity.linked'
+  userId: string
+  identityId: string
+  provider: string
+}
+
+export interface IdentityStore {
+  find(input: {
+    provider: string
+    subject: string
+  }): Promise<StoredIdentity | undefined>
+  listByUser(userId: string): Promise<StoredIdentity[]>
+  create(identity: NewIdentity): Promise<
+    | {
+        id: string
+      }
+    | 'taken'
+  >
+  update(
+    id: string,
+    patch: {
+      lastUsedAt: Date
+      email: string | null
+      tokens?: string | null
+    }
+  ): Promise<void>
+  delete(id: string): Promise<void>
+}
+
+export interface IdentityUnlinkedEvent extends EventBase {
+  type: 'identity.unlinked'
+  userId: string
+  identityId: string
+  provider: string
 }
 
 export interface ImpersonateOptions {
@@ -955,6 +1009,11 @@ export interface MfaSucceededEvent extends EventBase {
   factorId: string | undefined
 }
 
+export type NewIdentity = Omit<
+  StoredIdentity,
+  'id' | 'createdAt' | 'lastUsedAt'
+>
+
 export interface NewMfaFactor {
   userId: string
   type: MfaFactorType
@@ -1005,6 +1064,102 @@ export interface NewVerificationToken {
   payload: Record<string, unknown>
   expiresAt: Date
   maxAttempts: number
+}
+
+export type OAuthCallbackResult =
+  | {
+      intent: 'login'
+      mode: 'cookie'
+      redirectTo: string
+      result: LoginResult
+    }
+  | {
+      intent: 'login'
+      mode: 'body'
+      redirectTo: string
+      code: string
+    }
+  | {
+      intent: 'link'
+      redirectTo: string
+      identityId: string
+    }
+
+export type OAuthErrorCode = (typeof OAUTH_CODES)[number]
+
+export interface OAuthFeature {
+  readonly options: ResolvedOAuthOptions
+  readonly providers: readonly OAuthProviderInfo[]
+  createSecrets(): OAuthFlowSecrets
+  authorizationUrl(input: {
+    provider: string
+    redirectUri: string
+    secrets: OAuthFlowSecrets
+  }): Promise<URL>
+  callback(input: {
+    provider: string
+    redirectUri: string
+    parameters: URLSearchParams
+    secrets: OAuthFlowSecrets
+  }): Promise<OAuthProfile>
+}
+
+export interface OAuthFlowSecrets {
+  state: string
+  nonce: string
+  codeVerifier: string
+}
+
+export type OAuthMode = 'cookie' | 'body'
+
+export interface OAuthProfile {
+  subject: string
+  email: string | undefined
+  emailVerified: boolean
+  name: string | undefined
+  picture: string | undefined
+  claims: Record<string, unknown>
+  tokens: OAuthProviderTokens
+}
+
+export interface OAuthProviderInfo {
+  id: string
+  responseMode: 'query' | 'form_post'
+}
+
+export interface OAuthProviderTokens {
+  accessToken: string
+  refreshToken?: string
+  expiresAt?: number
+  scope?: string
+}
+
+export interface OAuthService {
+  start(input: {
+    provider: string
+    mode: OAuthMode
+    redirectTo?: string
+    codeChallenge?: string
+    linkUserId?: string
+  }): Promise<{
+    url: URL
+    state: string
+  }>
+  callback(input: {
+    provider: string
+    parameters: URLSearchParams
+    state: string | undefined
+    meta?: RequestMeta
+    trustedDeviceToken?: string
+  }): Promise<OAuthCallbackResult>
+  readonly identities: {
+    list(userId: string): Promise<IdentityInfo[]>
+    unlink(input: {
+      userId: string
+      identityId: string
+      meta?: RequestMeta
+    }): Promise<void>
+  }
 }
 
 export interface PasskeyChallenge {
@@ -1298,6 +1453,9 @@ export interface RateLimitsOptions {
   passkeys?: {
     ip?: RateLimits
   }
+  oauth?: {
+    ip?: RateLimits
+  }
 }
 
 export interface RedirectsOptions {
@@ -1325,6 +1483,13 @@ export interface RequestMeta {
   userAgent: string
   requestId: string
   clientId: string | undefined
+}
+
+export interface ResolvedOAuthOptions {
+  signUp: boolean
+  linking: 'explicit' | 'verified_email'
+  storeTokens: boolean
+  redirectBaseUrl: string
 }
 
 export interface ResolvedPasskeysOptions {
@@ -1552,6 +1717,17 @@ export interface StepUpService {
   }>
 }
 
+export interface StoredIdentity {
+  id: string
+  userId: string
+  provider: string
+  subject: string
+  email: string | null
+  tokens: string | null
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
 export interface StoredPasskey {
   id: string
   userId: string
@@ -1677,6 +1853,7 @@ export interface UserSignedUpEvent extends EventBase {
   type: 'user.signed_up'
   userId: string
   method: AuthMethod
+  provider?: string
 }
 
 export interface UserStore {
@@ -1842,6 +2019,15 @@ declare const MFA_CODES: readonly [
   'MFA_FACTOR_ALREADY_ENROLLED',
   'MFA_FACTOR_NOT_VERIFIED',
   'MFA_NOT_ENABLED',
+]
+
+declare const OAUTH_CODES: readonly [
+  'OAUTH_STATE_INVALID',
+  'OAUTH_FAILED',
+  'OAUTH_EMAIL_NOT_VERIFIED',
+  'ACCOUNT_LINK_REQUIRED',
+  'IDENTITY_ALREADY_LINKED',
+  'IDENTITY_NOT_FOUND',
 ]
 
 declare const PASSKEY_CODES: readonly [

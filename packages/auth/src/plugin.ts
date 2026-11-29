@@ -41,6 +41,10 @@ export type AuthRouteName =
   | 'passkeyLogin'
   /** `/passkeys`: registration, list, rename and removal. */
   | 'passkeys'
+  /** `/oauth/:provider/start`, `/callback` and `/link`. */
+  | 'oauth'
+  /** `/identities`: list and unlink. */
+  | 'identities'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

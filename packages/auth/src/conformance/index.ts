@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { NewVerificationToken } from '../accounts/types.js'
 import type { NewMfaFactor } from '../mfa/types.js'
 import type { NewPasskey, PasskeyStore } from '../passkeys/types.js'
+import type { IdentityStore, NewIdentity } from '../oauth/types.js'
 import type { DataProvider, NewRefreshToken, NewSession } from '../types.js'
 
 export interface DescribeDataProviderOptions {
@@ -1033,6 +1034,150 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           await provider.passkeys.findByCredentialId(input.credentialId)
         ).toBeUndefined()
         expect(await provider.passkeys.list(input.userId)).toEqual([])
+      })
+    })
+
+    describe('identities store, when defined', () => {
+      const newIdentity = (userId = `conformance-${crypto.randomUUID()}`) => ({
+        userId,
+        provider: 'google',
+        subject: `sub-${crypto.randomUUID()}`,
+        email: 'ada@example.com',
+        tokens: 'sealed-tokens',
+      })
+      /** Creates an identity with a fresh subject, and returns its id. */
+      const createIdentity = async (
+        store: IdentityStore,
+        input: NewIdentity
+      ) => {
+        const created = await store.create(input)
+        if (created === 'taken') {
+          throw new Error('conformance: fresh subject reported taken.')
+        }
+        return created.id
+      }
+
+      it('stores an identity and finds it by provider and subject', async () => {
+        if (!provider.identities) return
+        const input = newIdentity()
+
+        const id = await createIdentity(provider.identities, input)
+
+        expect(
+          await provider.identities.find({
+            provider: input.provider,
+            subject: input.subject,
+          })
+        ).toEqual({
+          ...input,
+          id,
+          createdAt: expect.any(Date),
+          lastUsedAt: null,
+        })
+        expect(
+          await provider.identities.find({
+            provider: input.provider,
+            subject: 'sub-unknown',
+          })
+        ).toBeUndefined()
+      })
+
+      it('refuses a provider account already linked', async () => {
+        if (!provider.identities) return
+        const input = newIdentity()
+        await provider.identities.create(input)
+
+        expect(await provider.identities.create({ ...input })).toBe('taken')
+        expect(
+          await provider.identities.create({
+            ...newIdentity(),
+            subject: input.subject,
+          })
+        ).toBe('taken')
+        expect(
+          await provider.identities.create({
+            ...newIdentity(),
+            provider: 'github',
+            subject: input.subject,
+          })
+        ).not.toBe('taken')
+      })
+
+      it('lists the identities of a user, oldest first', async () => {
+        if (!provider.identities) return
+        const first = newIdentity()
+        const { userId } = first
+        const olderId = await createIdentity(provider.identities, first)
+        // The creation dates of the two identities differ.
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        const newerId = await createIdentity(provider.identities, {
+          ...newIdentity(userId),
+          provider: 'github',
+        })
+        const theirs = newIdentity()
+        await provider.identities.create(theirs)
+
+        const list = await provider.identities.listByUser(userId)
+
+        expect(list.map((identity) => identity.id)).toEqual([olderId, newerId])
+        expect(list[0]).toMatchObject({ userId, subject: first.subject })
+        expect(
+          await provider.identities.listByUser(theirs.userId)
+        ).toHaveLength(1)
+        expect(
+          await provider.identities.listByUser(
+            `conformance-${crypto.randomUUID()}`
+          )
+        ).toEqual([])
+      })
+
+      it('records a login, with or without tokens', async () => {
+        if (!provider.identities) return
+        const input = newIdentity()
+        const id = await createIdentity(provider.identities, input)
+        const key = { provider: input.provider, subject: input.subject }
+        const lastUsedAt = new Date(Date.now() + 1000)
+
+        await provider.identities.update(id, {
+          lastUsedAt,
+          email: 'ada@new.example.com',
+        })
+        let found = await provider.identities.find(key)
+        expect(found?.lastUsedAt?.getTime()).toBe(lastUsedAt.getTime())
+        expect(found?.email).toBe('ada@new.example.com')
+        expect(found?.tokens).toBe('sealed-tokens')
+
+        await provider.identities.update(id, {
+          lastUsedAt,
+          email: null,
+          tokens: null,
+        })
+        found = await provider.identities.find(key)
+        expect(found?.email).toBeNull()
+        expect(found?.tokens).toBeNull()
+
+        await provider.identities.update(id, {
+          lastUsedAt,
+          email: null,
+          tokens: 'sealed-new',
+        })
+        expect((await provider.identities.find(key))?.tokens).toBe('sealed-new')
+      })
+
+      it('deletes an identity', async () => {
+        if (!provider.identities) return
+        const input = newIdentity()
+        const id = await createIdentity(provider.identities, input)
+
+        await provider.identities.delete(id)
+
+        expect(
+          await provider.identities.find({
+            provider: input.provider,
+            subject: input.subject,
+          })
+        ).toBeUndefined()
+        expect(await provider.identities.listByUser(input.userId)).toEqual([])
       })
     })
 

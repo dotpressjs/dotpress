@@ -11,12 +11,14 @@ import type {
   AuthMessage,
   AuthMessageType,
   DataProvider,
+  IdentityStore,
   MessagesOptions,
   MfaFactor,
   MfaStore,
   PasskeyStore,
   RefreshTokenData,
   SessionStore,
+  StoredIdentity,
   StoredPasskey,
   StoredSession,
   StoredVerificationToken,
@@ -26,6 +28,32 @@ import type {
   VerificationTokenStore,
 } from '@dotpress/auth'
 
+export interface FakeOidcAuthorizeInput {
+  subject: string
+  email?: string
+  emailVerified?: boolean
+  name?: string
+  claims?: Record<string, unknown>
+  error?: string
+  nonce?: string
+  state?: string
+}
+
+export interface FakeOidcProvider {
+  readonly issuer: string
+  readonly fetch: typeof fetch
+  authorize(
+    authorizationUrl: string | URL,
+    input: FakeOidcAuthorizeInput
+  ): URLSearchParams
+  setUnavailable(unavailable: boolean): void
+}
+
+export interface FakeOidcProviderOptions {
+  issuer?: string
+  clientSecret?: string
+}
+
 export interface MemoryDataProvider extends DataProvider {
   users: Required<UserStore>
   sessions: SessionStore
@@ -33,6 +61,7 @@ export interface MemoryDataProvider extends DataProvider {
   mfa: MfaStore
   trustedDevices: TrustedDeviceStore
   passkeys: PasskeyStore
+  identities: IdentityStore
   readonly tables: MemoryTables
   readonly events: AuthEvent[]
 }
@@ -40,6 +69,8 @@ export interface MemoryDataProvider extends DataProvider {
 export interface MemoryDataProviderOptions {
   users?: readonly MemoryUser[]
 }
+
+export type MemoryIdentity = StoredIdentity
 
 export type MemoryPasskey = StoredPasskey
 
@@ -58,6 +89,7 @@ export interface MemoryTables {
   recoveryCodes: Map<string, MemoryRecoveryCode>
   trustedDevices: Map<string, MemoryTrustedDevice>
   passkeys: Map<string, MemoryPasskey>
+  identities: Map<string, MemoryIdentity>
 }
 
 export interface MemoryTrustedDevice extends TrustedDevice {
@@ -175,6 +207,10 @@ export interface VirtualRequestOptions {
     id: string
   }[]
 }
+
+export declare const createFakeOidcProvider: (
+  options?: FakeOidcProviderOptions
+) => FakeOidcProvider
 
 export declare const createMemoryDataProvider: (
   options?: MemoryDataProviderOptions

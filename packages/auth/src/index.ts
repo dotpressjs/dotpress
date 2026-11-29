@@ -60,6 +60,7 @@ export {
   type AuthRouteErrorCode,
   type MfaErrorCode,
   type PasskeyErrorCode,
+  type OAuthErrorCode,
 } from './core/errors.js'
 
 export type {
@@ -95,6 +96,8 @@ export type {
   PasskeyCounterInvalidEvent,
   PasskeyRegisteredEvent,
   PasskeyRemovedEvent,
+  IdentityLinkedEvent,
+  IdentityUnlinkedEvent,
 } from './core/events.js'
 
 export type {
@@ -160,6 +163,23 @@ export type {
   PasskeyInfo,
   PasskeysService,
 } from './passkeys/service.js'
+export type {
+  IdentityStore,
+  NewIdentity,
+  OAuthFeature,
+  OAuthFlowSecrets,
+  OAuthProfile,
+  OAuthProviderInfo,
+  OAuthProviderTokens,
+  ResolvedOAuthOptions,
+  StoredIdentity,
+} from './oauth/types.js'
+export type {
+  IdentityInfo,
+  OAuthCallbackResult,
+  OAuthMode,
+  OAuthService,
+} from './oauth/service.js'
 
 export {
   forbidImpersonation,

@@ -25,6 +25,7 @@ import type {
 } from '../mfa/types.js'
 import { totpAt } from '../mfa/totp.js'
 import type { PasskeyStore, StoredPasskey } from '../passkeys/types.js'
+import type { IdentityStore, StoredIdentity } from '../oauth/types.js'
 
 /** A user of the memory data provider. */
 export interface MemoryUser {
@@ -70,6 +71,9 @@ export interface MemoryTrustedDevice extends TrustedDevice {
 /** A passkey of the memory data provider. */
 export type MemoryPasskey = StoredPasskey
 
+/** An OAuth identity of the memory data provider. */
+export type MemoryIdentity = StoredIdentity
+
 /** Tables of the memory data provider, for the assertions of tests. */
 export interface MemoryTables {
   users: Map<string, MemoryUser>
@@ -87,6 +91,8 @@ export interface MemoryTables {
   trustedDevices: Map<string, MemoryTrustedDevice>
   /** Passkeys by id. */
   passkeys: Map<string, MemoryPasskey>
+  /** OAuth identities by id. */
+  identities: Map<string, MemoryIdentity>
 }
 
 /** The memory data provider, with its tables. */
@@ -97,6 +103,7 @@ export interface MemoryDataProvider extends DataProvider {
   mfa: MfaStore
   trustedDevices: TrustedDeviceStore
   passkeys: PasskeyStore
+  identities: IdentityStore
   readonly tables: MemoryTables
   /** Events stored by `recordEvent()`, committed ones only. */
   readonly events: AuthEvent[]
@@ -113,6 +120,7 @@ const TABLES = [
   'recoveryCodes',
   'trustedDevices',
   'passkeys',
+  'identities',
 ] as const satisfies readonly (keyof MemoryTables)[]
 
 const copyTables = (tables: MemoryTables): MemoryTables =>
@@ -160,7 +168,7 @@ const copyPasskey = (passkey: MemoryPasskey): StoredPasskey => ({
 /**
  * A complete data provider in memory, for tests and prototypes: every
  * method, `isSessionRevoked()`, the `users`, `sessions`, `tokens`, `mfa`,
- * `trustedDevices` and `passkeys` stores, `transaction()` (rolled back on
+ * `trustedDevices`, `passkeys` and `identities` stores, `transaction()` (rolled back on
  * error, not isolated from concurrent steps) and `recordEvent()`. Data is
  * lost when the process stops.
  *
@@ -194,6 +202,7 @@ export const createMemoryDataProvider = (
     recoveryCodes: new Map(),
     trustedDevices: new Map(),
     passkeys: new Map(),
+    identities: new Map(),
   }
   const events: AuthEvent[] = []
 
@@ -609,6 +618,50 @@ export const createMemoryDataProvider = (
       },
     },
 
+    identities: {
+      async find({ provider, subject }) {
+        const identity = [...tables.identities.values()].find(
+          (item) => item.provider === provider && item.subject === subject
+        )
+        return identity && { ...identity }
+      },
+
+      async listByUser(userId) {
+        return [...tables.identities.values()]
+          .filter((identity) => identity.userId === userId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .map((identity) => ({ ...identity }))
+      },
+
+      async create(input) {
+        const taken = [...tables.identities.values()].some(
+          (item) =>
+            item.provider === input.provider && item.subject === input.subject
+        )
+        if (taken) return 'taken'
+        const id = crypto.randomUUID()
+        tables.identities.set(id, {
+          ...input,
+          id,
+          createdAt: new Date(),
+          lastUsedAt: null,
+        })
+        return { id }
+      },
+
+      async update(id, patch) {
+        const identity = tables.identities.get(id)
+        if (!identity) return
+        identity.lastUsedAt = patch.lastUsedAt
+        identity.email = patch.email
+        if ('tokens' in patch) identity.tokens = patch.tokens ?? null
+      },
+
+      async delete(id) {
+        tables.identities.delete(id)
+      },
+    },
+
     sessions: {
       async create(session) {
         tables.sessions.set(session.id, {
@@ -759,3 +812,10 @@ export {
   type VirtualRegistrationResponse,
   type VirtualRequestOptions,
 } from './webauthn.js'
+
+export {
+  createFakeOidcProvider,
+  type FakeOidcAuthorizeInput,
+  type FakeOidcProvider,
+  type FakeOidcProviderOptions,
+} from './oidc.js'

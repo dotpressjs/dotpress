@@ -46,6 +46,7 @@ export type AuthErrorCode =
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
   | PasskeyErrorCode
+  | OAuthErrorCode
 
 const MFA_CODES = [
   /** Unknown, expired or exhausted challenge (401). */
@@ -84,6 +85,23 @@ const PASSKEY_CODES = [
 
 /** Errors of the passkeys. */
 export type PasskeyErrorCode = (typeof PASSKEY_CODES)[number]
+
+const OAUTH_CODES = [
+  /** Missing, expired or mismatched state of a flow (400). */
+  'OAUTH_STATE_INVALID',
+  /** Refused or invalid answer of the provider (401). */
+  'OAUTH_FAILED',
+  /** Unverified provider address for a sign-up or a link by email (403). */
+  'OAUTH_EMAIL_NOT_VERIFIED',
+  /** An account uses the address: log in and link (`linking: 'explicit'`, 409). */
+  'ACCOUNT_LINK_REQUIRED',
+  /** The provider account is linked to another user (409). */
+  'IDENTITY_ALREADY_LINKED',
+  'IDENTITY_NOT_FOUND',
+] as const
+
+/** Errors of the OAuth logins. */
+export type OAuthErrorCode = (typeof OAUTH_CODES)[number]
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -169,6 +187,7 @@ export type AuthRouteErrorCode =
   | 'SESSION_REJECTED'
   | MfaErrorCode
   | PasskeyErrorCode
+  | OAuthErrorCode
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -311,6 +330,28 @@ const CATALOG: Readonly<
     status: 409,
     message: 'This is the last way to log in to this account.',
   },
+  OAUTH_STATE_INVALID: {
+    status: 400,
+    message: 'This login has expired or was started elsewhere. Try again.',
+  },
+  OAUTH_FAILED: {
+    status: 401,
+    message: 'The login with this provider failed.',
+  },
+  OAUTH_EMAIL_NOT_VERIFIED: {
+    status: 403,
+    message: 'The provider has not verified this email address.',
+  },
+  ACCOUNT_LINK_REQUIRED: {
+    status: 409,
+    message:
+      'An account uses this email address. Log in, then link this provider.',
+  },
+  IDENTITY_ALREADY_LINKED: {
+    status: 409,
+    message: 'This provider account is linked to another user.',
+  },
+  IDENTITY_NOT_FOUND: { status: 404, message: 'Identity not found.' },
   INVALID_TOKEN: {
     status: 400,
     message: 'This link is invalid or has expired.',
@@ -326,7 +367,7 @@ const CATALOG: Readonly<
   },
   PROVIDER_UNAVAILABLE: {
     status: 503,
-    message: 'The message could not be sent. Try again later.',
+    message: 'A required service is unavailable. Try again later.',
   },
   SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
   INVALID_CODE_VERIFIER: {
@@ -373,6 +414,7 @@ const ROUTE_CODES = new Set<string>([
   'REAUTHENTICATION_REQUIRED',
   ...MFA_CODES,
   ...PASSKEY_CODES,
+  ...OAUTH_CODES,
 ])
 
 /**

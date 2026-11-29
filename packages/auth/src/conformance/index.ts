@@ -1,9 +1,44 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import type { TestContext } from 'vitest'
 import type { NewVerificationToken } from '../accounts/types.js'
 import type { NewMfaFactor } from '../mfa/types.js'
 import type { NewPasskey, PasskeyStore } from '../passkeys/types.js'
 import type { IdentityStore, NewIdentity } from '../oauth/types.js'
-import type { DataProvider, NewRefreshToken, NewSession } from '../types.js'
+import type {
+  DataProvider,
+  NewRefreshToken,
+  NewSession,
+  UserStore,
+} from '../types.js'
+
+/**
+ * Optional members of the data provider the suite tests. `true`: the
+ * member must exist, its tests run and fail without it. `false`: its
+ * tests are skipped. Omitted: its tests run when the member exists, and
+ * are skipped otherwise.
+ */
+export interface ConformanceFeatures {
+  /** The `sessions` store. */
+  sessions?: boolean
+  /** The `users` store. Its optional methods are tested when defined. */
+  users?: boolean
+  /** The `tokens` store. Its optional methods are tested when defined. */
+  tokens?: boolean
+  /** The `mfa` store. */
+  mfa?: boolean
+  /** The `trustedDevices` store. */
+  trustedDevices?: boolean
+  /** The `passkeys` store. */
+  passkeys?: boolean
+  /** The `identities` store. */
+  identities?: boolean
+  /** The `transaction()` method. */
+  transaction?: boolean
+  /** The `recordEvent()` method. */
+  recordEvent?: boolean
+  /** The `isSessionRevoked()` method. */
+  isSessionRevoked?: boolean
+}
 
 export interface DescribeDataProviderOptions {
   /** Name of the suite. Defaults to `DataProvider conformance`. */
@@ -12,44 +47,66 @@ export interface DescribeDataProviderOptions {
   create: () => DataProvider | Promise<DataProvider>
   /** Empties the tables of the auth service, before each test. */
   reset?: () => void | Promise<void>
+  /**
+   * The optional stores and methods the data provider implements: a
+   * feature set to `true` fails the suite when the provider lacks it, a
+   * feature set to `false` skips its tests. Omitted features are tested
+   * when the provider defines them.
+   */
+  features?: ConformanceFeatures
+  /**
+   * Creates a user row, for the tables with a foreign key to the users.
+   * The suite seeds its users after `create`, before each test, and
+   * stores their ids in the rows it writes. Without it, the suite uses
+   * fresh random user ids.
+   */
+  seedUser?: (input: { email: string }) => Promise<{ userId: string }>
 }
 
 const OPTIONS = [
   'name',
   'create',
   'reset',
+  'features',
+  'seedUser',
 ] satisfies (keyof DescribeDataProviderOptions)[]
+
+type ConformanceFeature = keyof ConformanceFeatures
+
+const STORES = [
+  'sessions',
+  'users',
+  'tokens',
+  'mfa',
+  'trustedDevices',
+  'passkeys',
+  'identities',
+] satisfies (ConformanceFeature & keyof DataProvider)[]
+
+const METHODS = [
+  'transaction',
+  'recordEvent',
+  'isSessionRevoked',
+] satisfies (ConformanceFeature & keyof DataProvider)[]
+
+const FEATURES: string[] = [...STORES, ...METHODS]
 
 const DAY = 24 * 60 * 60 * 1000
 
-const newToken = (
-  overrides: Partial<NewRefreshToken> = {}
-): NewRefreshToken => {
-  const id = crypto.randomUUID()
-  return {
-    tokenHash: `hash-${id}`,
-    userId: 'conformance-user',
-    accessTokenId: `jti-${id}`,
-    sessionId: `sid-${id}`,
-    expiresAt: new Date(Date.now() + DAY),
-    ...overrides,
-  }
+const META = {
+  ipAddress: '203.0.113.1',
+  userAgent: 'conformance',
+  requestId: 'conformance',
+  clientId: undefined,
 }
 
-/**
- * A Vitest suite asserting the contract of a data provider: refresh token
- * storage, single use, revocation, and `isSessionRevoked()`, the
- * `sessions`, `users`, `tokens`, `mfa` and `trustedDevices` stores,
- * `transaction()` and `recordEvent()` when defined. Run it against the
- * real database, in a test file of the app.
- *
- * @example
- * describeDataProvider({
- *   create: () => createDataProvider(db),
- *   reset: () => db.deleteFrom('refresh_tokens').execute(),
- * })
- */
-export const describeDataProvider = (options: DescribeDataProviderOptions) => {
+const uniqueId = () => `conformance-${crypto.randomUUID()}`
+const uniqueEmail = () => `${uniqueId()}@example.com`
+
+/** Waits until the creation dates of two rows differ. */
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+const validate = (options: DescribeDataProviderOptions) => {
   if (typeof options !== 'object' || options === null) {
     throw new TypeError(
       'describeDataProvider(): expected an object of options.'
@@ -63,14 +120,133 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
   if (typeof options.create !== 'function') {
     throw new TypeError('describeDataProvider(): create must be a function.')
   }
+  const { features } = options
+  if (features !== undefined) {
+    if (typeof features !== 'object' || features === null) {
+      throw new TypeError(
+        'describeDataProvider(): features must be an object of booleans.'
+      )
+    }
+    for (const [key, value] of Object.entries(features)) {
+      if (!FEATURES.includes(key)) {
+        throw new TypeError(`describeDataProvider(): unknown feature "${key}".`)
+      }
+      if (typeof value !== 'boolean') {
+        throw new TypeError(
+          `describeDataProvider(): features.${key} must be a boolean.`
+        )
+      }
+    }
+  }
+  if (
+    options.seedUser !== undefined &&
+    typeof options.seedUser !== 'function'
+  ) {
+    throw new TypeError('describeDataProvider(): seedUser must be a function.')
+  }
+}
+
+/**
+ * A Vitest suite asserting the contract of a data provider: refresh token
+ * storage, single use and revocation, the optional stores (`sessions`,
+ * `users`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`)
+ * and methods (`isSessionRevoked()`, `transaction()`, `recordEvent()`),
+ * and the atomicity of the methods whose contract states it, with
+ * parallel calls. Run it against the real database, in a test file of the
+ * app.
+ *
+ * @example
+ * describeDataProvider({
+ *   name: 'Prisma provider',
+ *   create: () => createPrismaAuthProvider(prisma),
+ *   reset: () => truncateAuthTables(prisma),
+ *   features: {
+ *     sessions: true,
+ *     tokens: true,
+ *     users: true,
+ *     mfa: true,
+ *     trustedDevices: true,
+ *     passkeys: true,
+ *     identities: true,
+ *   },
+ *   seedUser: (input) => createTestUser(prisma, input),
+ * })
+ */
+export const describeDataProvider = (options: DescribeDataProviderOptions) => {
+  validate(options)
+  const features = options.features ?? {}
 
   describe(options.name ?? 'DataProvider conformance', () => {
     let provider: DataProvider
+    /** The seeded users: the main one, another one, a staff member. */
+    let user: string
+    let otherUser: string
+    let staffUser: string
+
+    const seed = async () => {
+      if (!options.seedUser) return uniqueId()
+      const seeded = await options.seedUser({ email: uniqueEmail() })
+      if (typeof seeded?.userId !== 'string') {
+        throw new TypeError(
+          'describeDataProvider(): seedUser must resolve to { userId: string }.'
+        )
+      }
+      return seeded.userId
+    }
 
     beforeEach(async () => {
       await options.reset?.()
       provider = await options.create()
+      user = await seed()
+      otherUser = await seed()
+      staffUser = await seed()
     })
+
+    /**
+     * The member of the provider for `feature`. Without it, fails the
+     * test when `features` requires it, and skips the test otherwise.
+     */
+    const need = <F extends ConformanceFeature>(
+      ctx: TestContext,
+      feature: F
+    ): NonNullable<DataProvider[F]> => {
+      const member = provider[feature]
+      if (member != null) return member
+      const label = (METHODS as string[]).includes(feature)
+        ? `${feature}() method`
+        : `${feature} store`
+      if (features[feature] === true) {
+        throw new Error(
+          `describeDataProvider(): features.${feature} is true, but the data provider has no ${label}.`
+        )
+      }
+      return ctx.skip(`the data provider has no ${label}`)
+    }
+
+    /** A describe block skipped when `features` disables `feature`. */
+    const describeFeature = (
+      feature: ConformanceFeature,
+      title: string,
+      body: () => void
+    ) => describe.skipIf(features[feature] === false)(title, body)
+
+    /** A test skipped when `features` disables `feature`. */
+    const itFeature = (feature: ConformanceFeature) =>
+      it.skipIf(features[feature] === false)
+
+    const newToken = (
+      overrides: Partial<NewRefreshToken> = {}
+    ): NewRefreshToken => {
+      const id = crypto.randomUUID()
+      return {
+        tokenHash: `hash-${id}`,
+        userId: user,
+        accessTokenId: `jti-${id}`,
+        sessionId: `sid-${id}`,
+        expiresAt: new Date(Date.now() + DAY),
+        ...overrides,
+      }
+    }
 
     describe('refresh tokens', () => {
       it('stores a token and finds it by hash, unused and active', async () => {
@@ -106,14 +282,15 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
       })
 
       it('revokes the tokens of one session only', async () => {
-        const first = newToken({ sessionId: 'session-a' })
-        const rotated = newToken({ sessionId: 'session-a' })
-        const other = newToken({ sessionId: 'session-b' })
+        const sessionId = `sid-${crypto.randomUUID()}`
+        const first = newToken({ sessionId })
+        const rotated = newToken({ sessionId })
+        const other = newToken()
         for (const token of [first, rotated, other]) {
           await provider.storeRefreshToken(token)
         }
 
-        await provider.revokeSessionTokens('session-a')
+        await provider.revokeSessionTokens(sessionId)
 
         for (const token of [first, rotated]) {
           expect(
@@ -127,12 +304,12 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
 
       it('revokes every token of a user only', async () => {
         const mine = [newToken(), newToken()]
-        const theirs = newToken({ userId: 'conformance-other' })
+        const theirs = newToken({ userId: otherUser })
         for (const token of [...mine, theirs]) {
           await provider.storeRefreshToken(token)
         }
 
-        await provider.revokeUserTokens('conformance-user')
+        await provider.revokeUserTokens(user)
 
         for (const token of mine) {
           expect(
@@ -144,23 +321,26 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).toBeNull()
       })
 
-      it('reports a revoked session, when isSessionRevoked() is defined', async () => {
-        if (!provider.isSessionRevoked) return
-        const token = newToken({ sessionId: 'session-c' })
-        await provider.storeRefreshToken(token)
+      itFeature('isSessionRevoked')(
+        'reports a revoked session, with isSessionRevoked()',
+        async (ctx) => {
+          const isSessionRevoked = need(ctx, 'isSessionRevoked').bind(provider)
+          const token = newToken()
+          await provider.storeRefreshToken(token)
 
-        expect(await provider.isSessionRevoked('session-c')).toBe(false)
-        await provider.revokeSessionTokens('session-c')
-        expect(await provider.isSessionRevoked('session-c')).toBe(true)
-      })
+          expect(await isSessionRevoked(token.sessionId)).toBe(false)
+          await provider.revokeSessionTokens(token.sessionId)
+          expect(await isSessionRevoked(token.sessionId)).toBe(true)
+        }
+      )
     })
 
-    describe('sessions store, when defined', () => {
+    describeFeature('sessions', 'sessions store', () => {
       const newSession = (overrides: Partial<NewSession> = {}): NewSession => {
         const now = new Date()
         return {
           id: `sid-${crypto.randomUUID()}`,
-          userId: 'conformance-user',
+          userId: user,
           clientId: undefined,
           method: 'password',
           amr: ['pwd'],
@@ -175,86 +355,102 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         }
       }
 
-      it('creates a session and finds it, active', async () => {
-        if (!provider.sessions) return
-        const session = newSession({ actor: { userId: 'conformance-staff' } })
-        await provider.sessions.create(session)
+      it('creates a session and finds it, active', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
+        const session = newSession({ actor: { userId: staffUser } })
+        await sessions.create(session)
 
-        const stored = await provider.sessions.find(session.id)
+        const stored = await sessions.find(session.id)
         expect(stored).toMatchObject({
           id: session.id,
           userId: session.userId,
           method: 'password',
           amr: ['pwd'],
-          actor: { userId: 'conformance-staff' },
+          actor: { userId: staffUser },
         })
         expect(stored?.revokedAt ?? undefined).toBeUndefined()
-        expect(await provider.sessions.find('unknown')).toBeUndefined()
+        expect(await sessions.find('unknown')).toBeUndefined()
       })
 
-      it('lists the active sessions of a user, newest first', async () => {
-        if (!provider.sessions) return
+      it('lists the active sessions of a user, newest first', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
         const older = newSession({ createdAt: new Date(Date.now() - 60_000) })
         const newer = newSession()
         const ended = newSession({ expiresAt: new Date(Date.now() - 1000) })
         const revoked = newSession()
-        const theirs = newSession({ userId: 'conformance-other' })
+        const theirs = newSession({ userId: otherUser })
         for (const session of [older, newer, ended, revoked, theirs]) {
-          await provider.sessions.create(session)
+          await sessions.create(session)
         }
-        await provider.sessions.revoke(revoked.id, 'logout', new Date())
+        await sessions.revoke(revoked.id, 'logout', new Date())
 
-        const list = await provider.sessions.listByUser('conformance-user')
+        const list = await sessions.listByUser(user)
         expect(list.map((session) => session.id)).toEqual([newer.id, older.id])
       })
 
-      it('updates the activity and the recent authentication', async () => {
-        if (!provider.sessions) return
+      it('updates the activity and the recent authentication', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
         const session = newSession()
-        await provider.sessions.create(session)
+        await sessions.create(session)
         const at = new Date(Date.now() + 60_000)
 
-        await provider.sessions.update(session.id, {
+        await sessions.update(session.id, {
           lastActiveAt: at,
           reauthenticatedAt: at,
           mfaVerifiedAt: at,
           amr: ['pwd', 'otp', 'mfa'],
         })
 
-        const stored = await provider.sessions.find(session.id)
+        const stored = await sessions.find(session.id)
         expect(stored?.lastActiveAt.getTime()).toBe(at.getTime())
         expect(stored?.reauthenticatedAt?.getTime()).toBe(at.getTime())
         expect(stored?.mfaVerifiedAt?.getTime()).toBe(at.getTime())
         expect(stored?.amr).toEqual(['pwd', 'otp', 'mfa'])
       })
 
-      it('revokes a session once, with its reason', async () => {
-        if (!provider.sessions) return
+      it('revokes a session once, with its reason', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
         const session = newSession()
-        await provider.sessions.create(session)
+        await sessions.create(session)
 
         expect(
-          await provider.sessions.revoke(session.id, 'user_revoked', new Date())
+          await sessions.revoke(session.id, 'user_revoked', new Date())
         ).toBe(true)
-        expect(
-          await provider.sessions.revoke(session.id, 'admin', new Date())
-        ).toBe(false)
-        expect(await provider.sessions.find(session.id)).toMatchObject({
+        expect(await sessions.revoke(session.id, 'admin', new Date())).toBe(
+          false
+        )
+        expect(await sessions.find(session.id)).toMatchObject({
           revokedReason: 'user_revoked',
         })
       })
 
-      it('revokes the sessions of a user, but the one kept', async () => {
-        if (!provider.sessions) return
+      it('lets one of two parallel revocations win', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
+        const session = newSession()
+        await sessions.create(session)
+
+        const results = await Promise.all([
+          sessions.revoke(session.id, 'logout', new Date()),
+          sessions.revoke(session.id, 'admin', new Date()),
+        ])
+
+        expect([...results].sort()).toEqual([false, true])
+        expect(await sessions.find(session.id)).toMatchObject({
+          revokedReason: results[0] ? 'logout' : 'admin',
+        })
+      })
+
+      it('revokes the sessions of a user, but the one kept', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
         const kept = newSession()
         const others = [newSession(), newSession()]
-        const theirs = newSession({ userId: 'conformance-other' })
+        const theirs = newSession({ userId: otherUser })
         for (const session of [kept, ...others, theirs]) {
-          await provider.sessions.create(session)
+          await sessions.create(session)
         }
 
-        const revoked = await provider.sessions.revokeByUser(
-          'conformance-user',
+        const revoked = await sessions.revokeByUser(
+          user,
           'revoked_others',
           new Date(),
           { exceptSessionId: kept.id }
@@ -264,28 +460,18 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           others.map((session) => session.id).sort()
         )
         expect(
-          (await provider.sessions.listByUser('conformance-user')).map(
-            (session) => session.id
-          )
+          (await sessions.listByUser(user)).map((session) => session.id)
         ).toEqual([kept.id])
-        expect(
-          await provider.sessions.listByUser('conformance-other')
-        ).toHaveLength(1)
+        expect(await sessions.listByUser(otherUser)).toHaveLength(1)
       })
     })
 
-    describe('users store, when defined', () => {
-      const META = {
-        ipAddress: '203.0.113.1',
-        userAgent: 'conformance',
-        requestId: 'conformance',
-        clientId: undefined,
-      }
-      const uniqueEmail = () => `conformance-${crypto.randomUUID()}@example.com`
-
-      /** A new account, when the store creates accounts. */
-      const createUser = async (email = uniqueEmail()) => {
-        const { userId } = await provider.users!.create!(
+    describeFeature('users', 'users store', () => {
+      /** A new account, through the `create` method of the store. */
+      const createUser = async (users: UserStore) => {
+        if (!users.create) throw new Error('conformance: no users.create.')
+        const email = uniqueEmail()
+        const { userId } = await users.create(
           {
             email,
             passwordHash: 'hash-of-the-password',
@@ -298,20 +484,27 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         return { userId, email }
       }
 
-      it('finds no account for an unknown user or address', async () => {
-        const users = provider.users
-        if (users?.findAccount) {
-          expect(await users.findAccount('conformance-unknown')).toBeUndefined()
+      it('finds no account for an unknown user or address', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.findAccount && !users.findByEmail) {
+          return ctx.skip('the users store has no findAccount or findByEmail')
         }
-        if (users?.findByEmail) {
+        if (users.findAccount) {
+          expect(await users.findAccount(uniqueId())).toBeUndefined()
+        }
+        if (users.findByEmail) {
           expect(await users.findByEmail(uniqueEmail())).toBeUndefined()
         }
       })
 
-      it('creates an unverified account, found by id and by address', async () => {
-        const users = provider.users
-        if (!users?.create || !users.findAccount || !users.findByEmail) return
-        const { userId, email } = await createUser()
+      it('creates an unverified account, found by id and by address', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.findAccount || !users.findByEmail) {
+          return ctx.skip(
+            'the users store has no create, findAccount or findByEmail'
+          )
+        }
+        const { userId, email } = await createUser(users)
 
         const account = await users.findAccount(userId)
         expect(account).toMatchObject({
@@ -325,12 +518,14 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect((await users.findByEmail(email))?.userId).toBe(userId)
       })
 
-      it('verifies the address and activates the account', async () => {
-        const users = provider.users
-        if (!users?.create || !users.markEmailVerified || !users.findAccount) {
-          return
+      it('verifies the address and activates the account', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.markEmailVerified || !users.findAccount) {
+          return ctx.skip(
+            'the users store has no create, markEmailVerified or findAccount'
+          )
         }
-        const { userId } = await createUser()
+        const { userId } = await createUser(users)
 
         await users.markEmailVerified(userId, new Date())
 
@@ -340,12 +535,14 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         })
       })
 
-      it('stores a new password hash, or removes it', async () => {
-        const users = provider.users
-        if (!users?.create || !users.setPasswordHash || !users.findAccount) {
-          return
+      it('stores a new password hash, or removes it', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.setPasswordHash || !users.findAccount) {
+          return ctx.skip(
+            'the users store has no create, setPasswordHash or findAccount'
+          )
         }
-        const { userId } = await createUser()
+        const { userId } = await createUser(users)
 
         await users.setPasswordHash(userId, 'new-hash')
         expect(await users.findAccount(userId)).toMatchObject({
@@ -359,11 +556,15 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         })
       })
 
-      it('changes the address, unless another account uses it', async () => {
-        const users = provider.users
-        if (!users?.create || !users.setEmail || !users.findByEmail) return
-        const ada = await createUser()
-        const grace = await createUser()
+      it('changes the address, unless another account uses it', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.setEmail || !users.findByEmail) {
+          return ctx.skip(
+            'the users store has no create, setEmail or findByEmail'
+          )
+        }
+        const ada = await createUser(users)
+        const grace = await createUser(users)
         const next = uniqueEmail()
 
         expect(await users.setEmail(ada.userId, grace.email)).toBe('taken')
@@ -371,15 +572,36 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect((await users.findByEmail(next))?.userId).toBe(ada.userId)
         expect(await users.findByEmail(ada.email)).toBeUndefined()
       })
+
+      it('gives an address to one of two parallel changes', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.setEmail || !users.findByEmail) {
+          return ctx.skip(
+            'the users store has no create, setEmail or findByEmail'
+          )
+        }
+        const ada = await createUser(users)
+        const grace = await createUser(users)
+        const next = uniqueEmail()
+
+        const results = await Promise.all([
+          users.setEmail(ada.userId, next),
+          users.setEmail(grace.userId, next),
+        ])
+
+        expect([...results].sort()).toEqual(['taken', 'updated'])
+        const winner = results[0] === 'updated' ? ada : grace
+        expect((await users.findByEmail(next))?.userId).toBe(winner.userId)
+      })
     })
 
-    describe('tokens store, when defined', () => {
+    describeFeature('tokens', 'tokens store', () => {
       const newLinkToken = (
         overrides: Partial<NewVerificationToken> = {}
       ): NewVerificationToken => ({
         purpose: 'password_reset',
         tokenHash: `hash-${crypto.randomUUID()}`,
-        userId: `conformance-${crypto.randomUUID()}`,
+        userId: user,
         identifier: 'conformance@example.com',
         scope: null,
         payload: {},
@@ -393,40 +615,38 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         at,
       })
 
-      it('finds a valid token, and consumes it once', async () => {
-        if (!provider.tokens) return
+      it('finds a valid token, and consumes it once', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
         const token = newLinkToken()
-        const { id } = await provider.tokens.create(token)
+        const { id } = await tokens.create(token)
 
-        expect(await provider.tokens.find(query(token))).toMatchObject({
+        expect(await tokens.find(query(token))).toMatchObject({
           id,
           userId: token.userId,
           identifier: token.identifier,
           attempts: 0,
         })
-        expect(await provider.tokens.consume(query(token))).toMatchObject({
-          id,
-        })
-        expect(await provider.tokens.consume(query(token))).toBeUndefined()
-        expect(await provider.tokens.find(query(token))).toBeUndefined()
+        expect(await tokens.consume(query(token))).toMatchObject({ id })
+        expect(await tokens.consume(query(token))).toBeUndefined()
+        expect(await tokens.find(query(token))).toBeUndefined()
       })
 
-      it('lets one of two parallel consumptions win', async () => {
-        if (!provider.tokens) return
+      it('lets one of two parallel consumptions win', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
         const token = newLinkToken()
-        await provider.tokens.create(token)
+        await tokens.create(token)
 
         const results = await Promise.all([
-          provider.tokens.consume(query(token)),
-          provider.tokens.consume(query(token)),
+          tokens.consume(query(token)),
+          tokens.consume(query(token)),
         ])
 
         expect(results.filter(Boolean)).toHaveLength(1)
       })
 
-      it('stores tokens without user, replaced within their scope', async () => {
-        if (!provider.tokens) return
-        const scope = `conformance-${crypto.randomUUID()}@example.com`
+      it('stores tokens without user, replaced within their scope', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        const scope = uniqueEmail()
         const first = newLinkToken({
           purpose: 'magic_link',
           userId: null,
@@ -443,126 +663,132 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           scope,
           payload: { codeChallenge: 'challenge' },
         })
-        await provider.tokens.create(first)
-        await provider.tokens.create(other)
-        await provider.tokens.create(second)
+        await tokens.create(first)
+        await tokens.create(other)
+        await tokens.create(second)
 
-        expect(await provider.tokens.find(query(first))).toBeUndefined()
-        expect(await provider.tokens.find(query(other))).toBeDefined()
-        expect(await provider.tokens.consume(query(second))).toMatchObject({
+        expect(await tokens.find(query(first))).toBeUndefined()
+        expect(await tokens.find(query(other))).toBeDefined()
+        expect(await tokens.consume(query(second))).toMatchObject({
           userId: null,
           scope,
           payload: { codeChallenge: 'challenge' },
         })
       })
 
-      it('ignores expired tokens, and tokens of another purpose', async () => {
-        if (!provider.tokens) return
+      it('ignores expired tokens, and tokens of another purpose', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
         const token = newLinkToken()
-        await provider.tokens.create(token)
+        await tokens.create(token)
 
         expect(
-          await provider.tokens.find(
-            query(token, new Date(Date.now() + 120_000))
-          )
+          await tokens.find(query(token, new Date(Date.now() + 120_000)))
         ).toBeUndefined()
         expect(
-          await provider.tokens.find({
-            ...query(token),
-            purpose: 'email_verification',
-          })
+          await tokens.find({ ...query(token), purpose: 'email_verification' })
         ).toBeUndefined()
       })
 
-      it('invalidates the previous tokens of the same purpose and user', async () => {
-        if (!provider.tokens) return
+      it('invalidates the previous tokens of the same purpose and user', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
         const first = newLinkToken()
-        const second = newLinkToken({ userId: first.userId })
-        const other = newLinkToken({
-          userId: first.userId,
-          purpose: 'email_verification',
-        })
-        await provider.tokens.create(first)
-        await provider.tokens.create(other)
-        await provider.tokens.create(second)
+        const second = newLinkToken()
+        const other = newLinkToken({ purpose: 'email_verification' })
+        const theirs = newLinkToken({ userId: otherUser })
+        await tokens.create(first)
+        await tokens.create(other)
+        await tokens.create(theirs)
+        await tokens.create(second)
 
-        expect(await provider.tokens.find(query(first))).toBeUndefined()
-        expect(await provider.tokens.find(query(second))).toBeDefined()
-        expect(await provider.tokens.find(query(other))).toBeDefined()
+        expect(await tokens.find(query(first))).toBeUndefined()
+        expect(await tokens.find(query(second))).toBeDefined()
+        expect(await tokens.find(query(other))).toBeDefined()
+        expect(await tokens.find(query(theirs))).toBeDefined()
       })
 
-      it('invalidates the tokens of a user for some purposes', async () => {
-        if (!provider.tokens) return
+      it('invalidates the tokens of a user for some purposes', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
         const reset = newLinkToken()
-        const verification = newLinkToken({
-          userId: reset.userId,
-          purpose: 'email_verification',
-        })
-        await provider.tokens.create(reset)
-        await provider.tokens.create(verification)
+        const verification = newLinkToken({ purpose: 'email_verification' })
+        const theirs = newLinkToken({ userId: otherUser })
+        await tokens.create(reset)
+        await tokens.create(verification)
+        await tokens.create(theirs)
 
-        await provider.tokens.invalidate({
-          userId: reset.userId!,
+        await tokens.invalidate({
+          userId: user,
           purposes: ['password_reset'],
           at: new Date(),
         })
 
-        expect(await provider.tokens.find(query(reset))).toBeUndefined()
-        expect(await provider.tokens.find(query(verification))).toBeDefined()
+        expect(await tokens.find(query(reset))).toBeUndefined()
+        expect(await tokens.find(query(verification))).toBeDefined()
+        expect(await tokens.find(query(theirs))).toBeDefined()
       })
 
-      it('counts the failed attempts, and refuses the token at the last', async () => {
-        if (!provider.tokens?.recordFailedAttempt) return
+      it('counts the failed attempts, and refuses the token at the last', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        if (!tokens.recordFailedAttempt) {
+          return ctx.skip('the tokens store has no recordFailedAttempt')
+        }
         const token = newLinkToken({ purpose: 'mfa_challenge', maxAttempts: 3 })
-        const { id } = await provider.tokens.create(token)
+        const { id } = await tokens.create(token)
 
-        expect(await provider.tokens.recordFailedAttempt(id)).toBe(1)
-        expect(await provider.tokens.recordFailedAttempt(id)).toBe(2)
-        expect(await provider.tokens.find(query(token))).toMatchObject({
+        expect(await tokens.recordFailedAttempt(id)).toBe(1)
+        expect(await tokens.recordFailedAttempt(id)).toBe(2)
+        expect(await tokens.find(query(token))).toMatchObject({
           id,
           attempts: 2,
         })
-        expect(await provider.tokens.recordFailedAttempt(id)).toBe(3)
-        expect(await provider.tokens.find(query(token))).toBeUndefined()
-        expect(await provider.tokens.consume(query(token))).toBeUndefined()
+        expect(await tokens.recordFailedAttempt(id)).toBe(3)
+        expect(await tokens.find(query(token))).toBeUndefined()
+        expect(await tokens.consume(query(token))).toBeUndefined()
       })
 
-      it('counts parallel failed attempts', async () => {
-        if (!provider.tokens?.recordFailedAttempt) return
+      it('counts every parallel failed attempt', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        if (!tokens.recordFailedAttempt) {
+          return ctx.skip('the tokens store has no recordFailedAttempt')
+        }
         const token = newLinkToken({ purpose: 'mfa_challenge', maxAttempts: 5 })
-        const { id } = await provider.tokens.create(token)
+        const { id } = await tokens.create(token)
 
         const attempts = await Promise.all([
-          provider.tokens.recordFailedAttempt(id),
-          provider.tokens.recordFailedAttempt(id),
+          tokens.recordFailedAttempt(id),
+          tokens.recordFailedAttempt(id),
+          tokens.recordFailedAttempt(id),
         ])
 
-        expect([...attempts].sort()).toEqual([1, 2])
+        expect([...attempts].sort()).toEqual([1, 2, 3])
+        expect(await tokens.find(query(token))).toMatchObject({
+          id,
+          attempts: 3,
+        })
       })
 
-      it('replaces the payload of a token', async () => {
-        if (!provider.tokens?.update) return
+      it('replaces the payload of a token', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        if (!tokens.update) return ctx.skip('the tokens store has no update')
         const token = newLinkToken({
           purpose: 'mfa_challenge',
           payload: { codeHash: 'first' },
         })
-        const { id } = await provider.tokens.create(token)
+        const { id } = await tokens.create(token)
 
-        await provider.tokens.update(id, { codeHash: 'second', sent: 2 })
+        await tokens.update(id, { codeHash: 'second', sent: 2 })
 
-        expect(await provider.tokens.find(query(token))).toMatchObject({
+        expect(await tokens.find(query(token))).toMatchObject({
           id,
           payload: { codeHash: 'second', sent: 2 },
         })
       })
     })
 
-    describe('mfa store, when defined', () => {
-      const newUserId = () => `conformance-${crypto.randomUUID()}`
+    describeFeature('mfa', 'mfa store', () => {
       const newFactor = (
         overrides: Partial<NewMfaFactor> = {}
       ): NewMfaFactor => ({
-        userId: newUserId(),
+        userId: user,
         type: 'totp',
         label: 'Phone',
         secret: 'sealed-secret',
@@ -577,21 +803,20 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           ])
         )
 
-      it('creates a pending factor, listed with its user only', async () => {
-        if (!provider.mfa) return
+      it('creates a pending factor, listed with its user only', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
         const factor = newFactor()
         const sms = newFactor({
-          userId: factor.userId,
           type: 'sms',
           label: null,
           secret: null,
           phoneNumber: '+33600000000',
         })
-        const { factorId } = await provider.mfa.createFactor(factor)
-        const { factorId: smsId } = await provider.mfa.createFactor(sms)
-        await provider.mfa.createFactor(newFactor())
+        const { factorId } = await mfa.createFactor(factor)
+        const { factorId: smsId } = await mfa.createFactor(sms)
+        await mfa.createFactor(newFactor({ userId: otherUser }))
 
-        const factors = await factorsOf(factor.userId)
+        const factors = await factorsOf(user)
         expect(Object.keys(factors).sort()).toEqual([factorId, smsId].sort())
         expect(factors[factorId]).toMatchObject({
           id: factorId,
@@ -603,236 +828,215 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         })
         expect(factors[factorId]?.createdAt).toBeInstanceOf(Date)
         expect(factors[smsId]).toMatchObject({ ...sms, primary: false })
-        expect(await provider.mfa.listFactors(newUserId())).toEqual([])
+        expect(await mfa.listFactors(uniqueId())).toEqual([])
       })
 
-      it('returns copies of the factors', async () => {
-        if (!provider.mfa) return
-        const factor = newFactor()
-        await provider.mfa.createFactor(factor)
+      it('returns copies of the factors', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        await mfa.createFactor(newFactor())
 
-        const [listed] = await provider.mfa.listFactors(factor.userId)
+        const [listed] = await mfa.listFactors(user)
         listed!.primary = true
         listed!.label = 'changed'
 
-        expect(await provider.mfa.listFactors(factor.userId)).toMatchObject([
+        expect(await mfa.listFactors(user)).toMatchObject([
           { primary: false, label: 'Phone' },
         ])
       })
 
-      it('verifies a factor, and makes it primary when asked', async () => {
-        if (!provider.mfa) return
-        const userId = newUserId()
-        const { factorId: first } = await provider.mfa.createFactor(
-          newFactor({ userId })
-        )
-        const { factorId: second } = await provider.mfa.createFactor(
-          newFactor({ userId })
-        )
+      it('verifies a factor, and makes it primary when asked', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        const { factorId: first } = await mfa.createFactor(newFactor())
+        const { factorId: second } = await mfa.createFactor(newFactor())
         const at = new Date()
 
-        await provider.mfa.verifyFactor(first, at, { makePrimary: true })
-        await provider.mfa.verifyFactor(second, at, { makePrimary: false })
+        await mfa.verifyFactor(first, at, { makePrimary: true })
+        await mfa.verifyFactor(second, at, { makePrimary: false })
 
-        let factors = await factorsOf(userId)
+        let factors = await factorsOf(user)
         expect(factors[first]?.verifiedAt?.getTime()).toBe(at.getTime())
         expect(factors[second]?.verifiedAt?.getTime()).toBe(at.getTime())
         expect(factors[first]?.primary).toBe(true)
         expect(factors[second]?.primary).toBe(false)
 
-        await provider.mfa.verifyFactor(second, at, { makePrimary: true })
+        await mfa.verifyFactor(second, at, { makePrimary: true })
 
-        factors = await factorsOf(userId)
+        factors = await factorsOf(user)
         expect(factors[first]?.primary).toBe(false)
         expect(factors[second]?.primary).toBe(true)
       })
 
-      it('keeps one primary factor per user', async () => {
-        if (!provider.mfa) return
-        const userId = newUserId()
+      it('keeps one primary factor per user', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
         const ids: string[] = []
         for (let index = 0; index < 3; index += 1) {
-          const { factorId } = await provider.mfa.createFactor(
-            newFactor({ userId })
-          )
-          await provider.mfa.verifyFactor(factorId, new Date(), {
-            makePrimary: false,
-          })
+          const { factorId } = await mfa.createFactor(newFactor())
+          await mfa.verifyFactor(factorId, new Date(), { makePrimary: false })
           ids.push(factorId)
         }
-        const other = newFactor()
-        const { factorId: otherId } = await provider.mfa.createFactor(other)
-        await provider.mfa.verifyFactor(otherId, new Date(), {
-          makePrimary: true,
-        })
+        const { factorId: otherId } = await mfa.createFactor(
+          newFactor({ userId: otherUser })
+        )
+        await mfa.verifyFactor(otherId, new Date(), { makePrimary: true })
 
-        await provider.mfa.setPrimary(userId, ids[0]!)
-        await provider.mfa.setPrimary(userId, ids[2]!)
+        await mfa.setPrimary(user, ids[0]!)
+        await mfa.setPrimary(user, ids[2]!)
 
-        const factors = await provider.mfa.listFactors(userId)
+        const factors = await mfa.listFactors(user)
         expect(
           factors.filter((factor) => factor.primary).map((factor) => factor.id)
         ).toEqual([ids[2]])
-        expect((await provider.mfa.listFactors(other.userId))[0]?.primary).toBe(
-          true
-        )
+        expect((await mfa.listFactors(otherUser))[0]?.primary).toBe(true)
       })
 
-      it('deletes a factor', async () => {
-        if (!provider.mfa) return
-        const factor = newFactor()
-        const { factorId } = await provider.mfa.createFactor(factor)
-        const { factorId: kept } = await provider.mfa.createFactor(
-          newFactor({ userId: factor.userId })
-        )
+      it('keeps one primary factor through parallel changes', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        const ids: string[] = []
+        for (let index = 0; index < 2; index += 1) {
+          const { factorId } = await mfa.createFactor(newFactor())
+          await mfa.verifyFactor(factorId, new Date(), { makePrimary: false })
+          ids.push(factorId)
+        }
 
-        await provider.mfa.deleteFactor(factorId)
+        await Promise.all(ids.map((id) => mfa.setPrimary(user, id)))
 
-        expect(
-          (await provider.mfa.listFactors(factor.userId)).map((item) => item.id)
-        ).toEqual([kept])
+        const factors = await mfa.listFactors(user)
+        expect(factors.filter((factor) => factor.primary)).toHaveLength(1)
       })
 
-      it('records a use, and refuses a replayed time step', async () => {
-        if (!provider.mfa) return
-        const factor = newFactor()
-        const { factorId } = await provider.mfa.createFactor(factor)
+      it('deletes a factor', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        const { factorId } = await mfa.createFactor(newFactor())
+        const { factorId: kept } = await mfa.createFactor(newFactor())
+
+        await mfa.deleteFactor(factorId)
+
+        expect((await mfa.listFactors(user)).map((item) => item.id)).toEqual([
+          kept,
+        ])
+      })
+
+      it('records a use, and refuses a replayed time step', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        const { factorId } = await mfa.createFactor(newFactor())
         const at = new Date()
 
-        expect(
-          await provider.mfa.touchFactor(factorId, { lastUsedAt: at })
-        ).toBe(true)
-        let [stored] = await provider.mfa.listFactors(factor.userId)
+        expect(await mfa.touchFactor(factorId, { lastUsedAt: at })).toBe(true)
+        let [stored] = await mfa.listFactors(user)
         expect(stored?.lastUsedAt?.getTime()).toBe(at.getTime())
         expect(stored?.lastUsedStep).toBeNull()
 
         const later = new Date(at.getTime() + 30_000)
         expect(
-          await provider.mfa.touchFactor(factorId, {
+          await mfa.touchFactor(factorId, {
             lastUsedAt: later,
             lastUsedStep: 10,
           })
         ).toBe(true)
         for (const step of [10, 9]) {
           expect(
-            await provider.mfa.touchFactor(factorId, {
+            await mfa.touchFactor(factorId, {
               lastUsedAt: new Date(at.getTime() + 60_000),
               lastUsedStep: step,
             })
           ).toBe(false)
         }
-        ;[stored] = await provider.mfa.listFactors(factor.userId)
+        ;[stored] = await mfa.listFactors(user)
         expect(stored?.lastUsedAt?.getTime()).toBe(later.getTime())
         expect(stored?.lastUsedStep).toBe(10)
 
         expect(
-          await provider.mfa.touchFactor(factorId, {
+          await mfa.touchFactor(factorId, {
             lastUsedAt: later,
             lastUsedStep: 11,
           })
         ).toBe(true)
-        ;[stored] = await provider.mfa.listFactors(factor.userId)
+        ;[stored] = await mfa.listFactors(user)
         expect(stored?.lastUsedStep).toBe(11)
       })
 
-      it('lets one of two parallel uses of a time step win', async () => {
-        if (!provider.mfa) return
-        const { factorId } = await provider.mfa.createFactor(newFactor())
+      it('lets one of two parallel uses of a time step win', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        const { factorId } = await mfa.createFactor(newFactor())
         const input = { lastUsedAt: new Date(), lastUsedStep: 20 }
 
         const results = await Promise.all([
-          provider.mfa.touchFactor(factorId, input),
-          provider.mfa.touchFactor(factorId, input),
+          mfa.touchFactor(factorId, input),
+          mfa.touchFactor(factorId, input),
         ])
 
-        expect(results.filter(Boolean)).toHaveLength(1)
+        expect([...results].sort()).toEqual([false, true])
+        expect((await mfa.listFactors(user))[0]?.lastUsedStep).toBe(20)
       })
 
-      it('replaces, uses, counts and deletes the recovery codes', async () => {
-        if (!provider.mfa) return
-        const userId = newUserId()
-        const otherId = newUserId()
-        await provider.mfa.replaceRecoveryCodes(userId, [
-          'k1.a',
-          'k1.b',
-          'k1.c',
-        ])
-        await provider.mfa.replaceRecoveryCodes(otherId, ['k1.a'])
-        expect(await provider.mfa.countRecoveryCodes(userId)).toBe(3)
+      it('replaces, uses, counts and deletes the recovery codes', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        await mfa.replaceRecoveryCodes(user, ['k1.a', 'k1.b', 'k1.c'])
+        await mfa.replaceRecoveryCodes(otherUser, ['k1.a'])
+        expect(await mfa.countRecoveryCodes(user)).toBe(3)
 
         expect(
-          await provider.mfa.useRecoveryCode(
-            userId,
-            ['k0.b', 'k1.b'],
-            new Date()
-          )
+          await mfa.useRecoveryCode(user, ['k0.b', 'k1.b'], new Date())
         ).toEqual({ remaining: 2 })
         expect(
-          await provider.mfa.useRecoveryCode(userId, ['k1.b'], new Date())
+          await mfa.useRecoveryCode(user, ['k1.b'], new Date())
         ).toBeUndefined()
         expect(
-          await provider.mfa.useRecoveryCode(userId, ['k1.z'], new Date())
+          await mfa.useRecoveryCode(user, ['k1.z'], new Date())
         ).toBeUndefined()
         expect(
-          await provider.mfa.useRecoveryCode(otherId, ['k1.b'], new Date())
+          await mfa.useRecoveryCode(otherUser, ['k1.b'], new Date())
         ).toBeUndefined()
-        expect(await provider.mfa.countRecoveryCodes(userId)).toBe(2)
-        expect(await provider.mfa.countRecoveryCodes(otherId)).toBe(1)
+        expect(await mfa.countRecoveryCodes(user)).toBe(2)
+        expect(await mfa.countRecoveryCodes(otherUser)).toBe(1)
 
-        await provider.mfa.replaceRecoveryCodes(userId, ['k1.d', 'k1.e'])
-        expect(await provider.mfa.countRecoveryCodes(userId)).toBe(2)
+        await mfa.replaceRecoveryCodes(user, ['k1.d', 'k1.e'])
+        expect(await mfa.countRecoveryCodes(user)).toBe(2)
         expect(
-          await provider.mfa.useRecoveryCode(userId, ['k1.a'], new Date())
+          await mfa.useRecoveryCode(user, ['k1.a'], new Date())
         ).toBeUndefined()
-        expect(
-          await provider.mfa.useRecoveryCode(userId, ['k1.e'], new Date())
-        ).toEqual({ remaining: 1 })
+        expect(await mfa.useRecoveryCode(user, ['k1.e'], new Date())).toEqual({
+          remaining: 1,
+        })
 
-        await provider.mfa.deleteRecoveryCodes(userId)
-        expect(await provider.mfa.countRecoveryCodes(userId)).toBe(0)
-        expect(await provider.mfa.countRecoveryCodes(otherId)).toBe(1)
+        await mfa.deleteRecoveryCodes(user)
+        expect(await mfa.countRecoveryCodes(user)).toBe(0)
+        expect(await mfa.countRecoveryCodes(otherUser)).toBe(1)
       })
 
-      it('lets one of two parallel uses of a recovery code win', async () => {
-        if (!provider.mfa) return
-        const userId = newUserId()
-        await provider.mfa.replaceRecoveryCodes(userId, ['k1.a', 'k1.b'])
+      it('lets one of two parallel uses of a recovery code win', async (ctx) => {
+        const mfa = need(ctx, 'mfa')
+        await mfa.replaceRecoveryCodes(user, ['k1.a', 'k1.b'])
 
         const results = await Promise.all([
-          provider.mfa.useRecoveryCode(userId, ['k1.a'], new Date()),
-          provider.mfa.useRecoveryCode(userId, ['k1.a'], new Date()),
+          mfa.useRecoveryCode(user, ['k1.a'], new Date()),
+          mfa.useRecoveryCode(user, ['k1.a'], new Date()),
         ])
 
         expect(results.filter(Boolean)).toEqual([{ remaining: 1 }])
-        expect(await provider.mfa.countRecoveryCodes(userId)).toBe(1)
+        expect(await mfa.countRecoveryCodes(user)).toBe(1)
       })
     })
 
-    describe('trustedDevices store, when defined', () => {
-      const META = {
-        ipAddress: '203.0.113.1',
-        userAgent: 'conformance',
-        requestId: 'conformance',
-        clientId: undefined,
-      }
+    describeFeature('trustedDevices', 'trustedDevices store', () => {
       const newDevice = (
-        userId = `conformance-${crypto.randomUUID()}`,
-        expiresAt = new Date(Date.now() + DAY)
+        overrides: { userId?: string; expiresAt?: Date } = {}
       ) => ({
-        userId,
+        userId: user,
         tokenHash: `hash-${crypto.randomUUID()}`,
         label: 'Firefox on macOS',
-        expiresAt,
+        expiresAt: new Date(Date.now() + DAY),
         meta: META,
+        ...overrides,
       })
 
-      it('finds a valid device of the user only', async () => {
-        if (!provider.trustedDevices) return
+      it('finds a valid device of the user only', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
         const device = newDevice()
-        const { id } = await provider.trustedDevices.create(device)
+        const { id } = await devices.create(device)
         const at = new Date()
         const find = (overrides: object = {}) =>
-          provider.trustedDevices!.findValid({
+          devices.findValid({
             userId: device.userId,
             tokenHash: device.tokenHash,
             at,
@@ -840,42 +1044,35 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           })
 
         expect(await find()).toEqual({ id })
-        expect(
-          await find({ userId: `conformance-${crypto.randomUUID()}` })
-        ).toBeUndefined()
+        expect(await find({ userId: otherUser })).toBeUndefined()
         expect(await find({ tokenHash: 'hash-unknown' })).toBeUndefined()
         expect(
           await find({ at: new Date(device.expiresAt.getTime() + 1000) })
         ).toBeUndefined()
 
-        await provider.trustedDevices.revoke(id, new Date())
+        await devices.revoke(id, new Date())
         expect(await find()).toBeUndefined()
       })
 
-      it('lists the active devices of a user, newest first', async () => {
-        if (!provider.trustedDevices) return
-        const older = newDevice()
-        const { userId } = older
-        const { id: olderId } = await provider.trustedDevices.create(older)
-        // The creation dates of the two devices differ.
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        const newer = newDevice(userId)
-        const { id: newerId } = await provider.trustedDevices.create(newer)
-        await provider.trustedDevices.create(
-          newDevice(userId, new Date(Date.now() - 1000))
+      it('lists the active devices of a user, newest first', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
+        const { id: olderId } = await devices.create(newDevice())
+        await tick()
+        const newer = newDevice()
+        const { id: newerId } = await devices.create(newer)
+        await devices.create(
+          newDevice({ expiresAt: new Date(Date.now() - 1000) })
         )
-        const { id: revokedId } = await provider.trustedDevices.create(
-          newDevice(userId)
-        )
-        await provider.trustedDevices.revoke(revokedId, new Date())
-        await provider.trustedDevices.create(newDevice())
+        const { id: revokedId } = await devices.create(newDevice())
+        await devices.revoke(revokedId, new Date())
+        await devices.create(newDevice({ userId: otherUser }))
 
-        const list = await provider.trustedDevices.list(userId)
+        const list = await devices.list(user)
 
         expect(list.map((device) => device.id)).toEqual([newerId, olderId])
         expect(list[0]).toEqual({
           id: newerId,
-          userId,
+          userId: user,
           label: newer.label,
           createdAt: expect.any(Date),
           expiresAt: expect.any(Date),
@@ -883,48 +1080,37 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(list[0]?.expiresAt.getTime()).toBe(newer.expiresAt.getTime())
       })
 
-      it('revokes a device once', async () => {
-        if (!provider.trustedDevices) return
-        const { id } = await provider.trustedDevices.create(newDevice())
+      it('revokes a device once', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
+        const { id } = await devices.create(newDevice())
 
-        expect(await provider.trustedDevices.revoke(id, new Date())).toBe(true)
-        expect(await provider.trustedDevices.revoke(id, new Date())).toBe(false)
+        expect(await devices.revoke(id, new Date())).toBe(true)
+        expect(await devices.revoke(id, new Date())).toBe(false)
       })
 
-      it('revokes the active devices of a user, and counts them', async () => {
-        if (!provider.trustedDevices) return
-        const first = newDevice()
-        const { userId } = first
-        await provider.trustedDevices.create(first)
-        await provider.trustedDevices.create(newDevice(userId))
-        const { id: revokedId } = await provider.trustedDevices.create(
-          newDevice(userId)
-        )
-        await provider.trustedDevices.revoke(revokedId, new Date())
-        const theirs = newDevice()
-        await provider.trustedDevices.create(theirs)
+      it('revokes the active devices of a user, and counts them', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
+        await devices.create(newDevice())
+        await devices.create(newDevice())
+        const { id: revokedId } = await devices.create(newDevice())
+        await devices.revoke(revokedId, new Date())
+        await devices.create(newDevice({ userId: otherUser }))
 
-        expect(
-          await provider.trustedDevices.revokeAll(userId, new Date())
-        ).toBe(2)
-        expect(await provider.trustedDevices.list(userId)).toEqual([])
-        expect(await provider.trustedDevices.list(theirs.userId)).toHaveLength(
-          1
-        )
-        expect(
-          await provider.trustedDevices.revokeAll(userId, new Date())
-        ).toBe(0)
+        expect(await devices.revokeAll(user, new Date())).toBe(2)
+        expect(await devices.list(user)).toEqual([])
+        expect(await devices.list(otherUser)).toHaveLength(1)
+        expect(await devices.revokeAll(user, new Date())).toBe(0)
       })
     })
 
-    describe('passkeys store, when defined', () => {
-      const newPasskey = (userId = `conformance-${crypto.randomUUID()}`) => ({
+    describeFeature('passkeys', 'passkeys store', () => {
+      const newPasskey = (userId = user): NewPasskey => ({
         userId,
         credentialId: `cred-${crypto.randomUUID()}`,
         publicKey: 'pQECAyYgASFYIA',
         counter: 0,
         transports: ['internal', 'hybrid'],
-        deviceType: 'multiDevice' as const,
+        deviceType: 'multiDevice',
         backedUp: true,
         name: 'MacBook',
         aaguid: '00000000-0000-0000-0000-000000000000',
@@ -938,107 +1124,114 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         return created.id
       }
 
-      it('stores a passkey and finds it by credential ID', async () => {
-        if (!provider.passkeys) return
+      it('stores a passkey and finds it by credential ID', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
         const input = newPasskey()
 
-        const id = await createPasskey(provider.passkeys, input)
+        const id = await createPasskey(passkeys, input)
 
-        const found = await provider.passkeys.findByCredentialId(
-          input.credentialId
-        )
-        expect(found).toEqual({
+        expect(await passkeys.findByCredentialId(input.credentialId)).toEqual({
           ...input,
           id,
           createdAt: expect.any(Date),
           lastUsedAt: null,
         })
         expect(
-          await provider.passkeys.findByCredentialId('cred-unknown')
+          await passkeys.findByCredentialId('cred-unknown')
         ).toBeUndefined()
       })
 
-      it('refuses a credential ID already stored', async () => {
-        if (!provider.passkeys) return
+      it('refuses a credential ID already stored', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
         const input = newPasskey()
-        await provider.passkeys.create(input)
+        await passkeys.create(input)
 
-        expect(await provider.passkeys.create(newPasskey())).not.toBe('taken')
+        expect(await passkeys.create(newPasskey())).not.toBe('taken')
         expect(
-          await provider.passkeys.create({
-            ...newPasskey(),
+          await passkeys.create({
+            ...newPasskey(otherUser),
             credentialId: input.credentialId,
           })
         ).toBe('taken')
       })
 
-      it('lists the passkeys of a user, oldest first', async () => {
-        if (!provider.passkeys) return
-        const first = newPasskey()
-        const { userId } = first
-        const olderId = await createPasskey(provider.passkeys, first)
-        // The creation dates of the two passkeys differ.
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        const newerId = await createPasskey(
-          provider.passkeys,
-          newPasskey(userId)
-        )
-        const theirs = newPasskey()
-        await provider.passkeys.create(theirs)
+      it('stores one of two parallel creations of a credential ID', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
+        const input = newPasskey()
 
-        const list = await provider.passkeys.list(userId)
+        const results = await Promise.all([
+          passkeys.create(input),
+          passkeys.create({
+            ...newPasskey(otherUser),
+            credentialId: input.credentialId,
+          }),
+        ])
+
+        const created = results.filter((result) => result !== 'taken')
+        expect(created).toHaveLength(1)
+        expect(results.filter((result) => result === 'taken')).toHaveLength(1)
+        expect(
+          (await passkeys.findByCredentialId(input.credentialId))?.id
+        ).toBe(created[0]?.id)
+      })
+
+      it('lists the passkeys of a user, oldest first', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
+        const first = newPasskey()
+        const olderId = await createPasskey(passkeys, first)
+        await tick()
+        const newerId = await createPasskey(passkeys, newPasskey())
+        await passkeys.create(newPasskey(otherUser))
+
+        const list = await passkeys.list(user)
 
         expect(list.map((passkey) => passkey.id)).toEqual([olderId, newerId])
         expect(list[0]).toMatchObject({
-          userId,
+          userId: user,
           credentialId: first.credentialId,
         })
-        expect(await provider.passkeys.list(theirs.userId)).toHaveLength(1)
-        expect(
-          await provider.passkeys.list(`conformance-${crypto.randomUUID()}`)
-        ).toEqual([])
+        expect(await passkeys.list(otherUser)).toHaveLength(1)
+        expect(await passkeys.list(uniqueId())).toEqual([])
       })
 
-      it('records the usage of a passkey', async () => {
-        if (!provider.passkeys) return
+      it('records the usage of a passkey', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
         const input = newPasskey()
-        const id = await createPasskey(provider.passkeys, input)
+        const id = await createPasskey(passkeys, input)
         const lastUsedAt = new Date(Date.now() + 1000)
 
-        await provider.passkeys.updateUsage(id, {
+        await passkeys.updateUsage(id, {
           counter: 7,
           lastUsedAt,
           backedUp: false,
         })
 
-        const found = await provider.passkeys.findByCredentialId(
-          input.credentialId
-        )
+        const found = await passkeys.findByCredentialId(input.credentialId)
         expect(found?.counter).toBe(7)
         expect(found?.backedUp).toBe(false)
         expect(found?.lastUsedAt?.getTime()).toBe(lastUsedAt.getTime())
       })
 
-      it('renames and deletes a passkey', async () => {
-        if (!provider.passkeys) return
+      it('renames and deletes a passkey', async (ctx) => {
+        const passkeys = need(ctx, 'passkeys')
         const input = newPasskey()
-        const id = await createPasskey(provider.passkeys, input)
+        const id = await createPasskey(passkeys, input)
 
-        await provider.passkeys.rename(id, 'YubiKey')
+        await passkeys.rename(id, 'YubiKey')
         expect(
-          (await provider.passkeys.findByCredentialId(input.credentialId))?.name
+          (await passkeys.findByCredentialId(input.credentialId))?.name
         ).toBe('YubiKey')
 
-        await provider.passkeys.delete(id)
+        await passkeys.delete(id)
         expect(
-          await provider.passkeys.findByCredentialId(input.credentialId)
+          await passkeys.findByCredentialId(input.credentialId)
         ).toBeUndefined()
-        expect(await provider.passkeys.list(input.userId)).toEqual([])
+        expect(await passkeys.list(user)).toEqual([])
       })
     })
 
-    describe('identities store, when defined', () => {
-      const newIdentity = (userId = `conformance-${crypto.randomUUID()}`) => ({
+    describeFeature('identities', 'identities store', () => {
+      const newIdentity = (userId = user): NewIdentity => ({
         userId,
         provider: 'google',
         subject: `sub-${crypto.randomUUID()}`,
@@ -1057,14 +1250,14 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         return created.id
       }
 
-      it('stores an identity and finds it by provider and subject', async () => {
-        if (!provider.identities) return
+      it('stores an identity and finds it by provider and subject', async (ctx) => {
+        const identities = need(ctx, 'identities')
         const input = newIdentity()
 
-        const id = await createIdentity(provider.identities, input)
+        const id = await createIdentity(identities, input)
 
         expect(
-          await provider.identities.find({
+          await identities.find({
             provider: input.provider,
             subject: input.subject,
           })
@@ -1075,27 +1268,27 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           lastUsedAt: null,
         })
         expect(
-          await provider.identities.find({
+          await identities.find({
             provider: input.provider,
             subject: 'sub-unknown',
           })
         ).toBeUndefined()
       })
 
-      it('refuses a provider account already linked', async () => {
-        if (!provider.identities) return
+      it('refuses a provider account already linked', async (ctx) => {
+        const identities = need(ctx, 'identities')
         const input = newIdentity()
-        await provider.identities.create(input)
+        await identities.create(input)
 
-        expect(await provider.identities.create({ ...input })).toBe('taken')
+        expect(await identities.create({ ...input })).toBe('taken')
         expect(
-          await provider.identities.create({
-            ...newIdentity(),
+          await identities.create({
+            ...newIdentity(otherUser),
             subject: input.subject,
           })
         ).toBe('taken')
         expect(
-          await provider.identities.create({
+          await identities.create({
             ...newIdentity(),
             provider: 'github',
             subject: input.subject,
@@ -1103,125 +1296,158 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).not.toBe('taken')
       })
 
-      it('lists the identities of a user, oldest first', async () => {
-        if (!provider.identities) return
-        const first = newIdentity()
-        const { userId } = first
-        const olderId = await createIdentity(provider.identities, first)
-        // The creation dates of the two identities differ.
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        const newerId = await createIdentity(provider.identities, {
-          ...newIdentity(userId),
-          provider: 'github',
-        })
-        const theirs = newIdentity()
-        await provider.identities.create(theirs)
+      it('links a provider account to one of two parallel creations', async (ctx) => {
+        const identities = need(ctx, 'identities')
+        const input = newIdentity()
 
-        const list = await provider.identities.listByUser(userId)
+        const results = await Promise.all([
+          identities.create(input),
+          identities.create({
+            ...newIdentity(otherUser),
+            subject: input.subject,
+          }),
+        ])
 
-        expect(list.map((identity) => identity.id)).toEqual([olderId, newerId])
-        expect(list[0]).toMatchObject({ userId, subject: first.subject })
+        const created = results.filter((result) => result !== 'taken')
+        expect(created).toHaveLength(1)
+        expect(results.filter((result) => result === 'taken')).toHaveLength(1)
         expect(
-          await provider.identities.listByUser(theirs.userId)
-        ).toHaveLength(1)
-        expect(
-          await provider.identities.listByUser(
-            `conformance-${crypto.randomUUID()}`
-          )
-        ).toEqual([])
+          (
+            await identities.find({
+              provider: input.provider,
+              subject: input.subject,
+            })
+          )?.id
+        ).toBe(created[0]?.id)
       })
 
-      it('records a login, with or without tokens', async () => {
-        if (!provider.identities) return
+      it('lists the identities of a user, oldest first', async (ctx) => {
+        const identities = need(ctx, 'identities')
+        const first = newIdentity()
+        const olderId = await createIdentity(identities, first)
+        await tick()
+        const newerId = await createIdentity(identities, {
+          ...newIdentity(),
+          provider: 'github',
+        })
+        await identities.create(newIdentity(otherUser))
+
+        const list = await identities.listByUser(user)
+
+        expect(list.map((identity) => identity.id)).toEqual([olderId, newerId])
+        expect(list[0]).toMatchObject({ userId: user, subject: first.subject })
+        expect(await identities.listByUser(otherUser)).toHaveLength(1)
+        expect(await identities.listByUser(uniqueId())).toEqual([])
+      })
+
+      it('records a login, with or without tokens', async (ctx) => {
+        const identities = need(ctx, 'identities')
         const input = newIdentity()
-        const id = await createIdentity(provider.identities, input)
+        const id = await createIdentity(identities, input)
         const key = { provider: input.provider, subject: input.subject }
         const lastUsedAt = new Date(Date.now() + 1000)
 
-        await provider.identities.update(id, {
+        await identities.update(id, {
           lastUsedAt,
           email: 'ada@new.example.com',
         })
-        let found = await provider.identities.find(key)
+        let found = await identities.find(key)
         expect(found?.lastUsedAt?.getTime()).toBe(lastUsedAt.getTime())
         expect(found?.email).toBe('ada@new.example.com')
         expect(found?.tokens).toBe('sealed-tokens')
 
-        await provider.identities.update(id, {
-          lastUsedAt,
-          email: null,
-          tokens: null,
-        })
-        found = await provider.identities.find(key)
+        await identities.update(id, { lastUsedAt, email: null, tokens: null })
+        found = await identities.find(key)
         expect(found?.email).toBeNull()
         expect(found?.tokens).toBeNull()
 
-        await provider.identities.update(id, {
+        await identities.update(id, {
           lastUsedAt,
           email: null,
           tokens: 'sealed-new',
         })
-        expect((await provider.identities.find(key))?.tokens).toBe('sealed-new')
+        expect((await identities.find(key))?.tokens).toBe('sealed-new')
       })
 
-      it('deletes an identity', async () => {
-        if (!provider.identities) return
+      it('deletes an identity', async (ctx) => {
+        const identities = need(ctx, 'identities')
         const input = newIdentity()
-        const id = await createIdentity(provider.identities, input)
+        const id = await createIdentity(identities, input)
 
-        await provider.identities.delete(id)
+        await identities.delete(id)
 
         expect(
-          await provider.identities.find({
+          await identities.find({
             provider: input.provider,
             subject: input.subject,
           })
         ).toBeUndefined()
-        expect(await provider.identities.listByUser(input.userId)).toEqual([])
+        expect(await identities.listByUser(user)).toEqual([])
       })
     })
 
-    describe('transactions', () => {
-      it('runs fn with a provider and returns its result', async () => {
-        if (!provider.transaction) return
-        const token = newToken()
+    describe('transactions and events', () => {
+      itFeature('transaction')(
+        'runs fn with a provider and returns its result',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+          const token = newToken()
 
-        const result = await provider.transaction(async (tx) => {
-          await tx.storeRefreshToken(token)
-          return 'done'
-        })
-
-        expect(result).toBe('done')
-        expect(await provider.findRefreshToken(token.tokenHash)).toBeDefined()
-      })
-
-      it('discards the writes of a failed fn', async () => {
-        if (!provider.transaction) return
-        const token = newToken()
-
-        await expect(
-          provider.transaction(async (tx) => {
+          const result = await transaction(async (tx) => {
             await tx.storeRefreshToken(token)
-            throw new Error('rollback')
+            return 'done'
           })
-        ).rejects.toThrow('rollback')
 
-        expect(await provider.findRefreshToken(token.tokenHash)).toBeUndefined()
-      })
+          expect(result).toBe('done')
+          expect(await provider.findRefreshToken(token.tokenHash)).toBeDefined()
+        }
+      )
 
-      it('records events inside a transaction', async () => {
-        if (!provider.recordEvent) return
-        const event = {
-          type: 'session.revoked',
-          occurredAt: new Date(),
-          userId: 'conformance-user',
-          sessionId: 'session-d',
-          reason: 'logout',
-        } as const
-        await (provider.transaction
-          ? provider.transaction((tx) => tx.recordEvent!(event))
-          : provider.recordEvent(event))
-      })
+      itFeature('transaction')(
+        'discards the writes of a failed fn',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+          const token = newToken()
+
+          await expect(
+            transaction(async (tx) => {
+              await tx.storeRefreshToken(token)
+              throw new Error('rollback')
+            })
+          ).rejects.toThrow('rollback')
+
+          expect(
+            await provider.findRefreshToken(token.tokenHash)
+          ).toBeUndefined()
+        }
+      )
+
+      itFeature('recordEvent')(
+        'records events, inside a transaction when supported',
+        async (ctx) => {
+          const recordEvent = need(ctx, 'recordEvent').bind(provider)
+          const event = {
+            type: 'session.revoked',
+            occurredAt: new Date(),
+            userId: user,
+            sessionId: `sid-${crypto.randomUUID()}`,
+            reason: 'logout',
+          } as const
+
+          if (!provider.transaction) {
+            await recordEvent(event)
+            return
+          }
+          await provider.transaction(async (tx) => {
+            if (!tx.recordEvent) {
+              throw new Error(
+                'describeDataProvider(): the provider of transaction() has no recordEvent() method.'
+              )
+            }
+            await tx.recordEvent(event)
+          })
+        }
+      )
     })
   })
 }

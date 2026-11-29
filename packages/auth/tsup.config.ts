@@ -6,6 +6,7 @@ export default defineConfig({
     argon2: 'src/argon2/index.ts',
     testing: 'src/testing/index.ts',
     conformance: 'src/conformance/index.ts',
+    mailer: 'src/mailer/index.ts',
   },
   format: ['esm'],
   target: 'es2022',

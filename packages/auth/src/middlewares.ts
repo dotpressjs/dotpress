@@ -70,7 +70,7 @@ const seconds = (fn: string, maxAge: unknown) =>
   wholeSeconds('maxAge', maxAge, 1, fn)
 
 /** Time of the last authentication of a session, in milliseconds. */
-const lastAuthentication = (auth: AuthSession) =>
+export const lastAuthentication = (auth: AuthSession) =>
   Math.max(
     auth.authTime.getTime(),
     auth.session?.reauthenticatedAt?.getTime() ?? 0

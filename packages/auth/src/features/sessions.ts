@@ -21,8 +21,8 @@ const SESSION_STORE_METHODS = [
  */
 export const sessionsFeature: AuthFeature<true> = {
   name: 'the sessions store',
-  resolve: (input) =>
-    input.dataProvider?.sessions === undefined ? undefined : true,
+  resolve: (settings) =>
+    settings.dataProvider.sessions === undefined ? undefined : true,
   stores: () => SESSION_STORE_METHODS,
   routes: {
     sessions: registerListSessionsRoute,

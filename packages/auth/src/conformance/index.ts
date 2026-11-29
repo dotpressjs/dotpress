@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import type { NewVerificationToken } from '../accounts/types.js'
 import type { DataProvider, NewRefreshToken, NewSession } from '../types.js'
 
 export interface DescribeDataProviderOptions {
@@ -35,8 +36,9 @@ const newToken = (
 /**
  * A Vitest suite asserting the contract of a data provider: refresh token
  * storage, single use, revocation, and `isSessionRevoked()`, the
- * `sessions` store, `transaction()` and `recordEvent()` when defined. Run
- * it against the real database, in a test file of the app.
+ * `sessions`, `users` and `tokens` stores, `transaction()` and
+ * `recordEvent()` when defined. Run it against the real database, in a
+ * test file of the app.
  *
  * @example
  * describeDataProvider({
@@ -266,6 +268,212 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(
           await provider.sessions.listByUser('conformance-other')
         ).toHaveLength(1)
+      })
+    })
+
+    describe('users store, when defined', () => {
+      const META = {
+        ipAddress: '203.0.113.1',
+        userAgent: 'conformance',
+        requestId: 'conformance',
+        clientId: undefined,
+      }
+      const uniqueEmail = () => `conformance-${crypto.randomUUID()}@example.com`
+
+      /** A new account, when the store creates accounts. */
+      const createUser = async (email = uniqueEmail()) => {
+        const { userId } = await provider.users!.create!(
+          {
+            email,
+            passwordHash: 'hash-of-the-password',
+            emailVerified: false,
+            method: 'password',
+            extra: {},
+          },
+          META
+        )
+        return { userId, email }
+      }
+
+      it('finds no account for an unknown user or address', async () => {
+        const users = provider.users
+        if (users?.findAccount) {
+          expect(await users.findAccount('conformance-unknown')).toBeUndefined()
+        }
+        if (users?.findByEmail) {
+          expect(await users.findByEmail(uniqueEmail())).toBeUndefined()
+        }
+      })
+
+      it('creates an unverified account, found by id and by address', async () => {
+        const users = provider.users
+        if (!users?.create || !users.findAccount || !users.findByEmail) return
+        const { userId, email } = await createUser()
+
+        const account = await users.findAccount(userId)
+        expect(account).toMatchObject({
+          userId,
+          email,
+          emailVerified: false,
+          hasPassword: true,
+          passwordHash: 'hash-of-the-password',
+        })
+        expect(['unverified', 'active']).toContain(account?.status)
+        expect((await users.findByEmail(email))?.userId).toBe(userId)
+      })
+
+      it('verifies the address and activates the account', async () => {
+        const users = provider.users
+        if (!users?.create || !users.markEmailVerified || !users.findAccount) {
+          return
+        }
+        const { userId } = await createUser()
+
+        await users.markEmailVerified(userId, new Date())
+
+        expect(await users.findAccount(userId)).toMatchObject({
+          emailVerified: true,
+          status: 'active',
+        })
+      })
+
+      it('stores a new password hash, or removes it', async () => {
+        const users = provider.users
+        if (!users?.create || !users.setPasswordHash || !users.findAccount) {
+          return
+        }
+        const { userId } = await createUser()
+
+        await users.setPasswordHash(userId, 'new-hash')
+        expect(await users.findAccount(userId)).toMatchObject({
+          passwordHash: 'new-hash',
+          hasPassword: true,
+        })
+        await users.setPasswordHash(userId, null)
+        expect(await users.findAccount(userId)).toMatchObject({
+          passwordHash: null,
+          hasPassword: false,
+        })
+      })
+
+      it('changes the address, unless another account uses it', async () => {
+        const users = provider.users
+        if (!users?.create || !users.setEmail || !users.findByEmail) return
+        const ada = await createUser()
+        const grace = await createUser()
+        const next = uniqueEmail()
+
+        expect(await users.setEmail(ada.userId, grace.email)).toBe('taken')
+        expect(await users.setEmail(ada.userId, next)).toBe('updated')
+        expect((await users.findByEmail(next))?.userId).toBe(ada.userId)
+        expect(await users.findByEmail(ada.email)).toBeUndefined()
+      })
+    })
+
+    describe('tokens store, when defined', () => {
+      const newLinkToken = (
+        overrides: Partial<NewVerificationToken> = {}
+      ): NewVerificationToken => ({
+        purpose: 'password_reset',
+        tokenHash: `hash-${crypto.randomUUID()}`,
+        userId: `conformance-${crypto.randomUUID()}`,
+        identifier: 'conformance@example.com',
+        scope: null,
+        payload: {},
+        expiresAt: new Date(Date.now() + 60_000),
+        maxAttempts: 1,
+        ...overrides,
+      })
+      const query = (token: NewVerificationToken, at = new Date()) => ({
+        tokenHash: token.tokenHash,
+        purpose: token.purpose,
+        at,
+      })
+
+      it('finds a valid token, and consumes it once', async () => {
+        if (!provider.tokens) return
+        const token = newLinkToken()
+        const { id } = await provider.tokens.create(token)
+
+        expect(await provider.tokens.find(query(token))).toMatchObject({
+          id,
+          userId: token.userId,
+          identifier: token.identifier,
+          attempts: 0,
+        })
+        expect(await provider.tokens.consume(query(token))).toMatchObject({
+          id,
+        })
+        expect(await provider.tokens.consume(query(token))).toBeUndefined()
+        expect(await provider.tokens.find(query(token))).toBeUndefined()
+      })
+
+      it('lets one of two parallel consumptions win', async () => {
+        if (!provider.tokens) return
+        const token = newLinkToken()
+        await provider.tokens.create(token)
+
+        const results = await Promise.all([
+          provider.tokens.consume(query(token)),
+          provider.tokens.consume(query(token)),
+        ])
+
+        expect(results.filter(Boolean)).toHaveLength(1)
+      })
+
+      it('ignores expired tokens, and tokens of another purpose', async () => {
+        if (!provider.tokens) return
+        const token = newLinkToken()
+        await provider.tokens.create(token)
+
+        expect(
+          await provider.tokens.find(
+            query(token, new Date(Date.now() + 120_000))
+          )
+        ).toBeUndefined()
+        expect(
+          await provider.tokens.find({
+            ...query(token),
+            purpose: 'email_verification',
+          })
+        ).toBeUndefined()
+      })
+
+      it('invalidates the previous tokens of the same purpose and user', async () => {
+        if (!provider.tokens) return
+        const first = newLinkToken()
+        const second = newLinkToken({ userId: first.userId })
+        const other = newLinkToken({
+          userId: first.userId,
+          purpose: 'email_verification',
+        })
+        await provider.tokens.create(first)
+        await provider.tokens.create(other)
+        await provider.tokens.create(second)
+
+        expect(await provider.tokens.find(query(first))).toBeUndefined()
+        expect(await provider.tokens.find(query(second))).toBeDefined()
+        expect(await provider.tokens.find(query(other))).toBeDefined()
+      })
+
+      it('invalidates the tokens of a user for some purposes', async () => {
+        if (!provider.tokens) return
+        const reset = newLinkToken()
+        const verification = newLinkToken({
+          userId: reset.userId,
+          purpose: 'email_verification',
+        })
+        await provider.tokens.create(reset)
+        await provider.tokens.create(verification)
+
+        await provider.tokens.invalidate({
+          userId: reset.userId!,
+          purposes: ['password_reset'],
+          at: new Date(),
+        })
+
+        expect(await provider.tokens.find(query(reset))).toBeUndefined()
+        expect(await provider.tokens.find(query(verification))).toBeDefined()
       })
     })
 

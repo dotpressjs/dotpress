@@ -10,6 +10,22 @@ import type { PasswordPolicyOptions } from './password/policy.js'
 import type { ResolvedPasswordOptions } from './password/service.js'
 import type { SecretKeyMaterial } from './core/secrets.js'
 import type { AuthEvent } from './core/events.js'
+import type {
+  EmailChangeOptions,
+  EmailVerificationOptions,
+  LinksOptions,
+  MessagesOptions,
+  NewUser,
+  PasswordResetOptions,
+  RedirectsOptions,
+  ResolvedEmailChangeOptions,
+  ResolvedEmailVerificationOptions,
+  ResolvedMessagesOptions,
+  ResolvedPasswordResetOptions,
+  ResolvedSignUpOptions,
+  SignUpOptions,
+  VerificationTokenStore,
+} from './accounts/types.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -184,6 +200,26 @@ export interface UserStore {
    * starts; `undefined` when it does not exist.
    */
   findAccount?(userId: string): Promise<AuthAccount | undefined>
+  /**
+   * The account of an email address, normalized by Dotpress (trimmed,
+   * lowercase); `undefined` when none uses it.
+   */
+  findByEmail?(email: string): Promise<AuthAccount | undefined>
+  /**
+   * Creates an account at sign-up, inside the transaction of the step:
+   * consume an invitation, record consents there. Throw
+   * `signUpRejected(reason)` to reject the sign-up.
+   */
+  create?(user: NewUser, meta: RequestMeta): Promise<{ userId: string }>
+  /** Marks the email verified, and activates an `unverified` account. */
+  markEmailVerified?(userId: string, at: Date): Promise<void>
+  /** Stores the password hash of a user (reset, change); `null` removes it. */
+  setPasswordHash?(userId: string, passwordHash: string | null): Promise<void>
+  /**
+   * Changes the email of a user, verified. Atomic: `'taken'` when another
+   * account uses it (unique constraint).
+   */
+  setEmail?(userId: string, email: string): Promise<'updated' | 'taken'>
 }
 
 export interface KeyPairOptions {
@@ -276,9 +312,10 @@ export type LoginErrorType =
   | 'invalid_role'
   /** Blocked by a login rate limit, before checking the password. */
   | 'too_many_attempts'
-  /** Valid password, account suspended or disabled (account gate). */
+  /** Valid password, account rejected by the account gate. */
   | 'account_suspended'
   | 'account_disabled'
+  | 'email_not_verified'
 
 export interface LoginFailedEvent {
   username: string
@@ -347,6 +384,24 @@ export interface RateLimitsOptions {
   store?: RateLimitStore
   /** Limits of `POST /auth/login`. */
   login?: LoginRateLimits
+  /** Sign-ups per IP address. Defaults to 5 per hour. */
+  signUp?: { ip?: RateLimits }
+  /**
+   * Requests that send an email: verification resend, forgotten password,
+   * email change. Defaults to 3 per hour per address, 10 per hour per IP
+   * address.
+   */
+  emailRequests?: { email?: RateLimits; ip?: RateLimits }
+  /**
+   * Checks of the links of the emails (verification, reset, email
+   * change). Defaults to 10 per 15 minutes per IP address.
+   */
+  tokenChecks?: { ip?: RateLimits }
+  /**
+   * Wrong current passwords (password and email change) per user.
+   * Defaults to 10 failures per 15 minutes.
+   */
+  stepUp?: { user?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -356,9 +411,17 @@ export interface ResolvedRateLimit {
   count: 'attempts' | 'failures'
 }
 
+type ResolvedGroup<Keys extends string> = Readonly<
+  Record<Keys, readonly ResolvedRateLimit[]>
+>
+
 export interface ResolvedRateLimits {
   store: RateLimitStore
-  login: Readonly<Record<keyof LoginRateLimits, readonly ResolvedRateLimit[]>>
+  login: ResolvedGroup<keyof LoginRateLimits>
+  signUp: ResolvedGroup<'ip'>
+  emailRequests: ResolvedGroup<'email' | 'ip'>
+  tokenChecks: ResolvedGroup<'ip'>
+  stepUp: ResolvedGroup<'user'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -491,6 +554,8 @@ export interface DataProvider {
   users?: UserStore
   /** Optional. Session records: see `SessionStore`. */
   sessions?: SessionStore
+  /** Optional. Single-use tokens of the links sent by email. */
+  tokens?: VerificationTokenStore
 }
 
 /**
@@ -694,6 +759,23 @@ export interface AuthOptions {
   beforeSession?: (
     event: BeforeSessionEvent
   ) => Promise<HttpError | void> | HttpError | void
+  /**
+   * Delivery of the messages of the account features (verification,
+   * reset, email change links). Required by these features.
+   */
+  messages?: MessagesOptions
+  /** URLs of the links of the messages. Required with `messages`. */
+  links?: LinksOptions
+  /** URLs accepted for the `redirectTo` fields. */
+  redirects?: RedirectsOptions
+  /** `POST /auth/sign-up`. Off by default. */
+  signUp?: SignUpOptions | boolean
+  /** `POST /auth/email/verify` and `/auth/email/resend`. Off by default. */
+  emailVerification?: EmailVerificationOptions | boolean
+  /** `POST /auth/password/forgot` and `/auth/password/reset`. Off by default. */
+  passwordReset?: PasswordResetOptions | boolean
+  /** `POST /auth/email/change` and `/auth/email/change/confirm`. Off by default. */
+  emailChange?: EmailChangeOptions | boolean
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -729,6 +811,13 @@ export interface ResolvedAuthOptions extends Required<
     | 'beforeSession'
     | 'accessTokenTTL'
     | 'refreshTokenReuseInterval'
+    | 'messages'
+    | 'links'
+    | 'redirects'
+    | 'signUp'
+    | 'emailVerification'
+    | 'passwordReset'
+    | 'emailChange'
   >
 > {
   /** In seconds. */
@@ -751,6 +840,14 @@ export interface ResolvedAuthOptions extends Required<
   password: ResolvedPasswordOptions
   /** Decoded keys of the `secrets` setting, when set. */
   secrets: readonly SecretKeyMaterial[] | undefined
+  messages: ResolvedMessagesOptions | undefined
+  links: LinksOptions | undefined
+  /** Allowed `redirectTo` URLs, parsed. */
+  redirects: readonly URL[]
+  signUp: ResolvedSignUpOptions | undefined
+  emailVerification: ResolvedEmailVerificationOptions | undefined
+  passwordReset: ResolvedPasswordResetOptions | undefined
+  emailChange: ResolvedEmailChangeOptions | undefined
 }
 
 /**

@@ -1,4 +1,5 @@
 import { HttpError } from '@dotpress/core'
+import type { PasswordRule } from '../password/policy.js'
 import type { AuthMethod } from '../types.js'
 
 export type AuthErrorCode =
@@ -9,18 +10,54 @@ export type AuthErrorCode =
   | 'REFRESH_TOKEN_REUSED'
   /** Valid access token of a revoked session (`isSessionRevoked()`). */
   | 'SESSION_REVOKED'
+  /** A password against the policy, with `data.rule`. */
+  | 'WEAK_PASSWORD'
+  | 'SIGN_UP_DISABLED'
+  /** Rejected by `users.create()` (`signUpRejected()`), with `data.reason`. */
+  | 'SIGN_UP_REJECTED'
+  /** Unknown, expired or consumed link token. */
+  | 'INVALID_TOKEN'
+  /** Wrong current password. */
+  | 'INVALID_PASSWORD'
+  /** An account without password. */
+  | 'PASSWORD_NOT_SET'
+  /** An address used by another account. */
+  | 'EMAIL_TAKEN'
+  /** `messages.send()` failed. */
+  | 'PROVIDER_UNAVAILABLE'
+  /** Unknown, suspended or disabled account. */
+  | 'ACCOUNT_NOT_FOUND'
 
 /**
- * Error raised by the token helpers.
+ * Error raised by the services of the auth service. `data` carries the
+ * details of `WEAK_PASSWORD` (`rule`) and `SIGN_UP_REJECTED` (`reason`).
  */
 export class AuthError extends Error {
+  readonly data: Readonly<Record<string, unknown>> | undefined
+
   constructor(
     readonly code: AuthErrorCode,
-    options?: ErrorOptions
+    options?: ErrorOptions & { data?: Record<string, unknown> }
   ) {
     super(code, options)
     this.name = 'AuthError'
+    this.data = options?.data
   }
+}
+
+/**
+ * Thrown by `users.create()` to reject a sign-up: the route answers `400
+ * SIGN_UP_REJECTED` with `data.reason`, and the transaction of the step
+ * is rolled back.
+ *
+ * @example
+ * if (!invitation) throw signUpRejected('INVITATION_INVALID')
+ */
+export const signUpRejected = (reason: string): AuthError => {
+  if (typeof reason !== 'string' || reason === '') {
+    throw new TypeError('signUpRejected(): reason must be a non-empty string.')
+  }
+  return new AuthError('SIGN_UP_REJECTED', { data: { reason } })
 }
 
 /**
@@ -61,6 +98,26 @@ export type AuthRouteErrorCode =
   | 'MFA_REQUIRED'
   /** `DELETE /auth/sessions/:sessionId` of an unknown or foreign session. */
   | 'SESSION_NOT_FOUND'
+  /** Over a rate limit other than login, with `Retry-After`. */
+  | 'TOO_MANY_REQUESTS'
+  /** Valid password, unverified email (`emailVerification.required`). */
+  | 'EMAIL_NOT_VERIFIED'
+  /** A password against the policy, with `data.rule`. */
+  | 'WEAK_PASSWORD'
+  /** `signUp.mode: 'closed'`. */
+  | 'SIGN_UP_DISABLED'
+  /** Rejected by `users.create()`, with `data.reason`. */
+  | 'SIGN_UP_REJECTED'
+  /** Unknown, expired or consumed link token. */
+  | 'INVALID_TOKEN'
+  /** Wrong current password. */
+  | 'INVALID_PASSWORD'
+  /** Password change of an account without password. */
+  | 'PASSWORD_NOT_SET'
+  /** The new address is used by another account. */
+  | 'EMAIL_TAKEN'
+  /** The message could not be delivered. */
+  | 'PROVIDER_UNAVAILABLE'
 
 /** Details of the codes that carry some, in the `data` field. */
 export interface AuthRouteErrorData {
@@ -72,6 +129,9 @@ export interface AuthRouteErrorData {
   }
   /** `maxAgeSeconds` when an age applies. */
   MFA_REQUIRED: { maxAgeSeconds?: number }
+  TOO_MANY_REQUESTS: { retryAfterSeconds: number }
+  WEAK_PASSWORD: { rule: PasswordRule }
+  SIGN_UP_REJECTED: { reason: string }
 }
 
 /** Status and message of each route error code. */
@@ -123,6 +183,37 @@ const CATALOG: Readonly<
     status: 403,
     message: 'Multi-factor authentication is required.',
   },
+  TOO_MANY_REQUESTS: {
+    status: 429,
+    message: 'Too many requests. Try again later.',
+  },
+  EMAIL_NOT_VERIFIED: {
+    status: 403,
+    message: 'Verify your email address to log in.',
+  },
+  WEAK_PASSWORD: {
+    status: 400,
+    message: 'This password does not meet the password policy.',
+  },
+  SIGN_UP_DISABLED: { status: 403, message: 'Sign-up is disabled.' },
+  SIGN_UP_REJECTED: { status: 400, message: 'The sign-up was rejected.' },
+  INVALID_TOKEN: {
+    status: 400,
+    message: 'This link is invalid or has expired.',
+  },
+  INVALID_PASSWORD: { status: 401, message: 'Invalid password.' },
+  PASSWORD_NOT_SET: {
+    status: 409,
+    message: 'This account has no password.',
+  },
+  EMAIL_TAKEN: {
+    status: 409,
+    message: 'This email address is already used.',
+  },
+  PROVIDER_UNAVAILABLE: {
+    status: 503,
+    message: 'The message could not be sent. Try again later.',
+  },
   SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
 }
 
@@ -138,4 +229,33 @@ export const authRouteError = <Code extends AuthRouteErrorCode>(
 ): HttpError => {
   const { status, message } = CATALOG[code]
   return new HttpError(status, code, message, data && { data })
+}
+
+/** Codes of the services that are also route codes. */
+const ROUTE_CODES = new Set<string>([
+  'WEAK_PASSWORD',
+  'SIGN_UP_DISABLED',
+  'SIGN_UP_REJECTED',
+  'INVALID_TOKEN',
+  'INVALID_PASSWORD',
+  'PASSWORD_NOT_SET',
+  'EMAIL_TAKEN',
+  'PROVIDER_UNAVAILABLE',
+])
+
+/**
+ * The route error of an `AuthError` of the account services; other errors
+ * are thrown again (internal errors).
+ */
+export const routeErrorOf = (error: unknown): HttpError => {
+  if (!(error instanceof AuthError) || !ROUTE_CODES.has(error.code)) {
+    throw error
+  }
+  const { status, message } = CATALOG[error.code as AuthRouteErrorCode]
+  return new HttpError(
+    status,
+    error.code,
+    message,
+    error.data && { data: error.data }
+  )
 }

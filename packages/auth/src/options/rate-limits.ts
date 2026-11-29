@@ -1,6 +1,5 @@
 import { createMemoryRateLimitStore } from '@dotpress/core'
 import type {
-  LoginRateLimits,
   RateLimit,
   RateLimits,
   RateLimitsOptions,
@@ -9,11 +8,26 @@ import type {
 } from '../types.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 
-const DEFAULT_LOGIN_LIMITS: Required<LoginRateLimits> = {
-  usernameAndIp: { max: 5, window: 60 },
-  username: { max: 100, window: 60 * 60 },
-  ip: false,
-}
+/** Default limits of each group, by key. */
+const DEFAULT_LIMITS = {
+  login: {
+    usernameAndIp: { max: 5, window: 60 },
+    username: { max: 100, window: 60 * 60 },
+    ip: false,
+  },
+  signUp: { ip: { max: 5, window: 60 * 60 } },
+  emailRequests: {
+    email: { max: 3, window: 60 * 60 },
+    ip: { max: 10, window: 60 * 60 },
+  },
+  tokenChecks: { ip: { max: 10, window: 15 * 60 } },
+  stepUp: { user: { max: 10, window: 15 * 60, count: 'failures' } },
+} as const satisfies Record<
+  Exclude<keyof RateLimitsOptions, 'store'>,
+  Record<string, RateLimits>
+>
+
+type Group = keyof typeof DEFAULT_LIMITS
 
 const LIMIT_OPTIONS = ['max', 'window', 'count'] satisfies (keyof RateLimit)[]
 
@@ -56,22 +70,8 @@ export const resolveRateLimits = (
   input: RateLimitsOptions | false | undefined
 ): ResolvedRateLimits | undefined => {
   if (input === false) return undefined
-  assertKnown(input, ['store', 'login'], 'rateLimits.')
-  assertKnown(
-    input?.login,
-    Object.keys(DEFAULT_LOGIN_LIMITS),
-    'rateLimits.login.'
-  )
-
-  const login = Object.fromEntries(
-    Object.entries(DEFAULT_LOGIN_LIMITS).map(([name, fallback]) => [
-      name,
-      resolveLimits(
-        input?.login?.[name as keyof LoginRateLimits] ?? fallback,
-        `rateLimits.login.${name}`
-      ),
-    ])
-  ) as ResolvedRateLimits['login']
+  const groups = Object.keys(DEFAULT_LIMITS) as Group[]
+  assertKnown(input, ['store', ...groups], 'rateLimits.')
 
   const store = input?.store ?? createMemoryRateLimitStore()
   if (
@@ -82,15 +82,35 @@ export const resolveRateLimits = (
       'createAuth(): rateLimits.store must have increment() and reset() methods.'
     )
   }
-  const counted = Object.values(login).flat()
-  if (
-    counted.some((limit) => limit.count === 'failures') &&
-    typeof store.peek !== 'function'
-  ) {
-    throw new TypeError(
-      'createAuth(): rateLimits: limits with count: "failures" need a store with a peek() method.'
+
+  const resolveGroup = (group: Group) => {
+    const defaults: Record<string, RateLimits> = DEFAULT_LIMITS[group]
+    const values = input?.[group] as Record<string, RateLimits> | undefined
+    assertKnown(values, Object.keys(defaults), `rateLimits.${group}.`)
+    const resolved = Object.fromEntries(
+      Object.entries(defaults).map(([key, fallback]) => [
+        key,
+        resolveLimits(values?.[key] ?? fallback, `rateLimits.${group}.${key}`),
+      ])
     )
+    // A `failures` limit needs `peek()`. The default ones (stepUp) are
+    // checked by the features that use them.
+    const configured = Object.keys(values ?? {}).flatMap(
+      (key) => resolved[key]!
+    )
+    if (
+      configured.some((limit) => limit.count === 'failures') &&
+      typeof store.peek !== 'function'
+    ) {
+      throw new TypeError(
+        'createAuth(): rateLimits: limits with count: "failures" need a store with a peek() method.'
+      )
+    }
+    return resolved
   }
 
-  return { store, login }
+  return {
+    store,
+    ...Object.fromEntries(groups.map((group) => [group, resolveGroup(group)])),
+  } as unknown as ResolvedRateLimits
 }

@@ -718,6 +718,81 @@
           }
         ]
       }
+    },
+    "/auth/password/change": {
+      "post": {
+        "summary": "Change the password of the user, and revoke the other sessions",
+        "tags": [
+          "auth"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "currentPassword": {
+                    "type": "string"
+                  },
+                  "newPassword": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "currentPassword",
+                  "newPassword"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "password_changed"
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Password against the policy (`WEAK_PASSWORD`, `data.rule`)."
+          },
+          "401": {
+            "description": "Wrong current password (`INVALID_PASSWORD`)."
+          },
+          "403": {
+            "description": "Impersonation session (`IMPERSONATION_FORBIDDEN`)."
+          },
+          "409": {
+            "description": "Account without password (`PASSWORD_NOT_SET`)."
+          },
+          "429": {
+            "description": "Over a rate limit (`TOO_MANY_REQUESTS`), with a `Retry-After` header."
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
     }
   },
   "components": {

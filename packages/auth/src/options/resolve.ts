@@ -6,6 +6,15 @@ import type {
   ResolvedAuthOptions,
   ResolvedSessionOptions,
 } from '../types.js'
+import {
+  resolveEmailChange,
+  resolveEmailVerification,
+  resolveLinks,
+  resolveMessages,
+  resolvePasswordReset,
+  resolveRedirects,
+  resolveSignUp,
+} from './accounts.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
 import { resolvePassword } from './password.js'
@@ -35,6 +44,13 @@ const OPTIONS = [
   'getUserRoles',
   'claims',
   'beforeSession',
+  'messages',
+  'links',
+  'redirects',
+  'signUp',
+  'emailVerification',
+  'passwordReset',
+  'emailChange',
 ] satisfies (keyof AuthOptions)[]
 
 const KEY_OPTIONS = [
@@ -167,6 +183,7 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     settings[label] === undefined
       ? fallback
       : wholeSeconds(label, settings[label], min)
+  const emailVerification = resolveEmailVerification(settings.emailVerification)
 
   return {
     keys: settings.keys,
@@ -191,5 +208,12 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     claims: settings.claims,
     beforeSession: settings.beforeSession,
     getUserRoles: settings.getUserRoles ?? defaultUserRoles,
+    messages: resolveMessages(settings.messages),
+    links: resolveLinks(settings.links),
+    redirects: resolveRedirects(settings.redirects),
+    signUp: resolveSignUp(settings.signUp, emailVerification),
+    emailVerification,
+    passwordReset: resolvePasswordReset(settings.passwordReset),
+    emailChange: resolveEmailChange(settings.emailChange),
   }
 }

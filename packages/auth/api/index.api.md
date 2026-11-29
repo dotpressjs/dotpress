@@ -10,11 +10,13 @@ import type {
   DotpressResponse,
   Duration,
   HttpError,
+  Logger,
   Middleware,
   PluginAPI,
   RateLimitStore,
 } from '@dotpress/core'
 import type { JWK } from 'jose'
+import type { ZodType } from 'zod'
 
 export declare const AUTH_SECURITY_SCHEMES: {
   readonly bearerAuth: {
@@ -22,6 +24,14 @@ export declare const AUTH_SECURITY_SCHEMES: {
     readonly scheme: 'bearer'
     readonly bearerFormat: 'JWT'
   }
+}
+
+export interface AccountServices {
+  signUp: SignUpService | undefined
+  emailVerification: EmailVerificationService | undefined
+  passwordReset: PasswordResetService | undefined
+  emailChange: EmailChangeService | undefined
+  changePassword: ChangePassword
 }
 
 export type AccountStatus = 'active' | 'unverified' | 'suspended' | 'disabled'
@@ -63,7 +73,7 @@ export interface Auth {
   ): void
   clearAuthCookies(res: DotpressResponse): void
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
-  readonly passwords: PasswordService
+  readonly passwords: AuthPasswords
   readonly sessions: SessionsService
 }
 
@@ -93,7 +103,13 @@ export interface AuthCookieOptions {
 
 export declare class AuthError extends Error {
   readonly code: AuthErrorCode
-  constructor(code: AuthErrorCode, options?: ErrorOptions)
+  readonly data: Readonly<Record<string, unknown>> | undefined
+  constructor(
+    code: AuthErrorCode,
+    options?: ErrorOptions & {
+      data?: Record<string, unknown>
+    }
+  )
 }
 
 export type AuthErrorCode =
@@ -102,6 +118,15 @@ export type AuthErrorCode =
   | 'EXPIRED_REFRESH_TOKEN'
   | 'REFRESH_TOKEN_REUSED'
   | 'SESSION_REVOKED'
+  | 'WEAK_PASSWORD'
+  | 'SIGN_UP_DISABLED'
+  | 'SIGN_UP_REJECTED'
+  | 'INVALID_TOKEN'
+  | 'INVALID_PASSWORD'
+  | 'PASSWORD_NOT_SET'
+  | 'EMAIL_TAKEN'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'ACCOUNT_NOT_FOUND'
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -112,6 +137,58 @@ export type AuthEvent =
   | SessionRevokedEvent
   | SessionRevokedAllEvent
   | SessionTokenReuseDetectedEvent
+  | UserSignedUpEvent
+  | UserEmailVerifiedEvent
+  | PasswordResetRequestedEvent
+  | PasswordResetEvent
+  | PasswordChangedEvent
+  | UserEmailChangeRequestedEvent
+  | UserEmailChangedEvent
+
+export type AuthMessage =
+  | {
+      type: 'email_verification'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | {
+      type: 'sign_up_existing_account'
+      to: string
+      userId: string
+      resetUrl: string | undefined
+    }
+  | {
+      type: 'password_reset'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | {
+      type: 'password_changed'
+      to: string
+      userId: string
+    }
+  | {
+      type: 'email_change'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | {
+      type: 'email_changed'
+      to: string
+      userId: string
+      newEmail: string
+    }
+
+export type AuthMessageType = AuthMessage['type']
 
 export type AuthMethod =
   | 'password'
@@ -150,6 +227,17 @@ export interface AuthOptions {
   beforeSession?: (
     event: BeforeSessionEvent
   ) => Promise<HttpError | void> | HttpError | void
+  messages?: MessagesOptions
+  links?: LinksOptions
+  redirects?: RedirectsOptions
+  signUp?: SignUpOptions | boolean
+  emailVerification?: EmailVerificationOptions | boolean
+  passwordReset?: PasswordResetOptions | boolean
+  emailChange?: EmailChangeOptions | boolean
+}
+
+export interface AuthPasswords extends PasswordService {
+  change: ChangePassword
 }
 
 export interface AuthPluginOptions {
@@ -175,6 +263,16 @@ export type AuthRouteErrorCode =
   | 'REAUTHENTICATION_REQUIRED'
   | 'MFA_REQUIRED'
   | 'SESSION_NOT_FOUND'
+  | 'TOO_MANY_REQUESTS'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'WEAK_PASSWORD'
+  | 'SIGN_UP_DISABLED'
+  | 'SIGN_UP_REJECTED'
+  | 'INVALID_TOKEN'
+  | 'INVALID_PASSWORD'
+  | 'PASSWORD_NOT_SET'
+  | 'EMAIL_TAKEN'
+  | 'PROVIDER_UNAVAILABLE'
 
 export type AuthRouteName =
   | 'login'
@@ -185,6 +283,23 @@ export type AuthRouteName =
   | 'sessions'
   | 'revokeSession'
   | 'revokeOtherSessions'
+  | 'signUp'
+  | 'verifyEmail'
+  | 'resendVerification'
+  | 'forgotPassword'
+  | 'resetPassword'
+  | 'changePassword'
+  | 'changeEmail'
+  | 'confirmEmailChange'
+
+export type AuthServices<O extends AuthOptions> = Service<
+  O,
+  'signUp',
+  SignUpService
+> &
+  Service<O, 'emailVerification', EmailVerificationService> &
+  Service<O, 'passwordReset', PasswordResetService> &
+  Service<O, 'emailChange', EmailChangeService>
 
 export interface AuthSession {
   readonly userId: string
@@ -228,6 +343,11 @@ export interface BeforeSessionEvent {
   meta: RequestMeta
 }
 
+export type ChangePassword = (
+  input: PasswordChangeInput,
+  context?: ServiceContext
+) => Promise<void>
+
 export interface ClaimsInput {
   userId: string
   clientId: string | undefined
@@ -265,6 +385,68 @@ export interface DataProvider {
   recordEvent?(event: AuthEvent): Promise<void>
   users?: UserStore
   sessions?: SessionStore
+  tokens?: VerificationTokenStore
+}
+
+export interface EmailChangeOptions {
+  ttl?: Duration
+  notifyOldAddress?: boolean
+  revokeSessions?: boolean
+}
+
+export interface EmailChangeService {
+  request(
+    input: {
+      userId: string
+      newEmail: string
+      redirectTo?: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<void>
+  confirm(
+    input: {
+      token: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<{
+    status: 'email_changed'
+    userId: string
+  }>
+}
+
+export interface EmailVerificationOptions {
+  required?: boolean
+  ttl?: Duration
+  autoLogin?: boolean
+}
+
+export interface EmailVerificationResult {
+  status: 'verified'
+  userId: string
+  tokens: IssuedTokens | undefined
+}
+
+export interface EmailVerificationService {
+  resend(
+    input: {
+      email: string
+      redirectTo?: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<void>
+  verify(
+    input: {
+      token: string
+      meta?: RequestMeta
+    },
+    context?: ServiceContext
+  ): Promise<EmailVerificationResult>
 }
 
 export interface HashPasswordOptions {
@@ -293,6 +475,18 @@ export interface KeyPairOptions {
   additionalPublicKeys?: readonly (string | AdditionalPublicKey)[]
 }
 
+export type LinkType = 'email_verification' | 'password_reset' | 'email_change'
+
+export interface LinksOptions {
+  baseUrl?: string
+  paths?: Partial<Record<LinkType, string>>
+  build?: (input: {
+    type: LinkType
+    token: string
+    redirectTo: string | undefined
+  }) => string
+}
+
 export type LoginErrorType =
   | 'invalid_username'
   | 'invalid_password'
@@ -300,6 +494,7 @@ export type LoginErrorType =
   | 'too_many_attempts'
   | 'account_suspended'
   | 'account_disabled'
+  | 'email_not_verified'
 
 export interface LoginFailedEvent {
   username: string
@@ -322,6 +517,7 @@ export type LoginFailureReason =
   | 'locked'
   | 'account_suspended'
   | 'account_disabled'
+  | 'email_not_verified'
 
 export interface LoginLockedEvent extends EventBase {
   type: 'login.locked'
@@ -351,6 +547,17 @@ export interface LoginSuccessEvent {
 
 export type LogoutScope = 'current' | 'all'
 
+export interface MessageContext {
+  provider: DataProvider
+  locale: string | undefined
+  meta: RequestMeta | undefined
+}
+
+export interface MessagesOptions {
+  send(message: AuthMessage, context: MessageContext): Promise<void>
+  timing?: 'after_commit' | 'in_transaction'
+}
+
 export interface NewRefreshToken {
   tokenHash: string
   userId: string
@@ -372,6 +579,40 @@ export interface NewSession {
   actor: SessionActor | undefined
   ipAddress: string
   userAgent: string
+}
+
+export interface NewUser {
+  email: string
+  passwordHash: string | null
+  emailVerified: boolean
+  method: AuthMethod
+  extra: Record<string, unknown>
+}
+
+export interface NewVerificationToken {
+  purpose: VerificationPurpose
+  tokenHash: string
+  userId: string | null
+  identifier: string | null
+  scope: string | null
+  payload: Record<string, unknown>
+  expiresAt: Date
+  maxAttempts: number
+}
+
+export interface PasswordChangeInput {
+  userId: string
+  currentPassword: string
+  newPassword: string
+  sessionId?: string
+  meta?: RequestMeta
+  locale?: string
+}
+
+export interface PasswordChangedEvent extends EventBase {
+  type: 'password.changed'
+  userId: string
+  via: 'change' | 'reset'
 }
 
 export type PasswordCheck =
@@ -417,8 +658,55 @@ export interface PasswordRehashedEvent extends EventBase {
   toHasher: string
 }
 
+export interface PasswordResetEvent extends EventBase {
+  type: 'password.reset'
+  userId: string
+}
+
+export interface PasswordResetOptions {
+  ttl?: Duration
+  revokeSessions?: boolean
+  autoLogin?: boolean
+}
+
+export interface PasswordResetRequestedEvent extends EventBase {
+  type: 'password.reset_requested'
+  userId: string
+}
+
+export interface PasswordResetResult {
+  status: 'password_reset'
+  userId: string
+  tokens: IssuedTokens | undefined
+}
+
+export interface PasswordResetService {
+  request(
+    input: {
+      email: string
+      redirectTo?: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<void>
+  complete(
+    input: {
+      token: string
+      password: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<PasswordResetResult>
+}
+
 export type PasswordRule =
-  'min_length' | 'max_length' | 'contains_identifier' | 'compromised'
+  | 'min_length'
+  | 'max_length'
+  | 'contains_identifier'
+  | 'compromised'
+  | 'same_as_current'
 
 export interface PasswordService {
   hash(password: string): Promise<string>
@@ -442,6 +730,23 @@ export type RateLimits =
 export interface RateLimitsOptions {
   store?: RateLimitStore
   login?: LoginRateLimits
+  signUp?: {
+    ip?: RateLimits
+  }
+  emailRequests?: {
+    email?: RateLimits
+    ip?: RateLimits
+  }
+  tokenChecks?: {
+    ip?: RateLimits
+  }
+  stepUp?: {
+    user?: RateLimits
+  }
+}
+
+export interface RedirectsOptions {
+  allowed: readonly string[]
 }
 
 export interface RefreshTokenData {
@@ -480,6 +785,8 @@ export interface SecretKey {
 export interface SecretsOptions {
   keys: readonly [SecretKey, ...SecretKey[]]
 }
+
+export type ServiceContext = Pick<AccountContext, 'logger' | 'background'>
 
 export interface SessionActor {
   userId: string
@@ -594,10 +901,48 @@ export interface SessionsService {
   endImpersonation(sessionId: string): Promise<void>
 }
 
+export interface SignUpInput {
+  email: string
+  password: string
+  extra?: Record<string, unknown>
+  redirectTo?: string
+  meta?: RequestMeta
+  locale?: string
+}
+
+export interface SignUpOptions {
+  mode?: 'open' | 'invite_only' | 'closed'
+  schema?: (zod: typeof z) => Record<string, z.ZodType>
+  autoLogin?: boolean
+}
+
+export type SignUpResult =
+  | {
+      status: 'verification_sent'
+    }
+  | {
+      status: 'accepted'
+    }
+  | {
+      status: 'authenticated'
+      userId: string
+      tokens: IssuedTokens
+    }
+
+export interface SignUpService {
+  register(input: SignUpInput, context?: ServiceContext): Promise<SignUpResult>
+}
+
 export interface StoredSession extends NewSession {
   reauthenticatedAt: Date | undefined
   revokedAt: Date | undefined
   revokedReason: SessionRevocationReason | undefined
+}
+
+export interface StoredVerificationToken extends NewVerificationToken {
+  id: string
+  attempts: number
+  createdAt: Date
 }
 
 export interface TokenPair {
@@ -614,6 +959,22 @@ export interface TokenSubject {
   meta?: RequestMeta
 }
 
+export interface UserEmailChangeRequestedEvent extends EventBase {
+  type: 'user.email_change_requested'
+  userId: string
+  newEmailHash: string
+}
+
+export interface UserEmailChangedEvent extends EventBase {
+  type: 'user.email_changed'
+  userId: string
+}
+
+export interface UserEmailVerifiedEvent extends EventBase {
+  type: 'user.email_verified'
+  userId: string
+}
+
 export interface UserIdentifiers {
   userId: string
   passwordHash: string | null
@@ -622,8 +983,50 @@ export interface UserIdentifiers {
   email?: string
 }
 
+export interface UserSignedUpEvent extends EventBase {
+  type: 'user.signed_up'
+  userId: string
+  method: AuthMethod
+}
+
 export interface UserStore {
   findAccount?(userId: string): Promise<AuthAccount | undefined>
+  findByEmail?(email: string): Promise<AuthAccount | undefined>
+  create?(
+    user: NewUser,
+    meta: RequestMeta
+  ): Promise<{
+    userId: string
+  }>
+  markEmailVerified?(userId: string, at: Date): Promise<void>
+  setPasswordHash?(userId: string, passwordHash: string | null): Promise<void>
+  setEmail?(userId: string, email: string): Promise<'updated' | 'taken'>
+}
+
+export type VerificationPurpose =
+  'email_verification' | 'password_reset' | 'email_change'
+
+export interface VerificationTokenQuery {
+  tokenHash: string
+  purpose: VerificationPurpose
+  at: Date
+}
+
+export interface VerificationTokenStore {
+  create(token: NewVerificationToken): Promise<{
+    id: string
+  }>
+  find(
+    query: VerificationTokenQuery
+  ): Promise<StoredVerificationToken | undefined>
+  consume(
+    query: VerificationTokenQuery
+  ): Promise<StoredVerificationToken | undefined>
+  invalidate(input: {
+    userId: string
+    purposes: readonly VerificationPurpose[]
+    at: Date
+  }): Promise<void>
 }
 
 export declare const authPlugin: (
@@ -642,7 +1045,9 @@ export declare const authPlugin: (
   readonly setup: (api: _dotpress_core.PluginAPI) => Promise<void>
 }
 
-export declare const createAuth: (input: AuthOptions) => Auth
+export declare const createAuth: <const O extends AuthOptions>(
+  input: O
+) => Auth & AuthServices<O>
 
 export declare const createBcryptHasher: (
   options?: BcryptHasherOptions
@@ -680,6 +1085,8 @@ export declare const requireRecentAuth: ({
 export declare const requireRole: (
   ...roles: [string, ...string[]]
 ) => _dotpress_core.Middleware<AuthenticatedContext>
+
+export declare const signUpRejected: (reason: string) => AuthError
 ```
 
 ## Not exported
@@ -687,10 +1094,35 @@ export declare const requireRole: (
 Declarations that the exports refer to, without exporting them.
 
 ```ts
+interface AccountContext extends StepContext {
+  locale?: string | undefined
+  background?: boolean
+}
+
+type Enabled<O, Key extends string> = O extends {
+  [K in Key]: infer Option
+}
+  ? Option extends false | undefined
+    ? false
+    : true
+  : false
+
 interface EventBase {
   occurredAt: Date
   userId?: string
   sessionId?: string
   meta?: RequestMeta
+}
+
+type Service<O, Key extends string, S> =
+  Enabled<O, Key> extends true
+    ? {
+        readonly [K in Key]: S
+      }
+    : unknown
+
+interface StepContext {
+  meta?: RequestMeta
+  logger?: Logger
 }
 ```

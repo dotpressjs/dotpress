@@ -3,7 +3,7 @@ import {
   type KeyPairOptions,
   type PasswordHasher,
 } from '@dotpress/auth'
-import { createMailerMessages } from '@dotpress/auth/mailer'
+import { createAuthMessages } from '@dotpress/auth/messages'
 import type { Mailer } from '@dotpress/mailer'
 import type { Store } from './store.ts'
 
@@ -52,7 +52,7 @@ export const createAuthService = ({
     cookies: { enabled: true, accessTokenInCookie: true },
     // Account features, over the users and tokens stores of the data
     // provider. The emails use the default templates, in English.
-    messages: createMailerMessages(mailer),
+    messages: createAuthMessages({ mailer }),
     links: { baseUrl: appUrl },
     // POST /auth/sign-up. The session starts at login, once the email is
     // verified.

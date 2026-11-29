@@ -17,6 +17,7 @@ export type {
   LinksOptions,
   MagicLinkOptions,
   LinkType,
+  MessageChannel,
   MessageContext,
   MessagesOptions,
   NewUser,

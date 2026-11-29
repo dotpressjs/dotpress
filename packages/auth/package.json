@@ -36,9 +36,9 @@
       "types": "./dist/conformance.d.ts",
       "default": "./dist/conformance.js"
     },
-    "./mailer": {
-      "types": "./dist/mailer.d.ts",
-      "default": "./dist/mailer.js"
+    "./messages": {
+      "types": "./dist/messages.d.ts",
+      "default": "./dist/messages.js"
     }
   },
   "engines": {

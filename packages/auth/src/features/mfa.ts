@@ -19,6 +19,11 @@ export const mfaFeature: AuthFeature<ResolvedMfaOptions> = {
         'createAuth(): mfa.email and mfa.sms require messages (messages.send()).'
       )
     }
+    if (mfa.sms && !settings.messages!.channels.includes('sms')) {
+      throw new TypeError(
+        'createAuth(): mfa.sms requires messages that deliver SMS: createAuthMessages({ mailer, sms }), or messages.channels with "sms".'
+      )
+    }
     if ((mfa.totp || mfa.recoveryCodes) && !settings.secrets) {
       throw new TypeError(
         'createAuth(): mfa.totp and mfa.recoveryCodes require secrets.keys (encryption of the TOTP secrets, hashes of the recovery codes).'

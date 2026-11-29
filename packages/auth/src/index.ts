@@ -59,6 +59,7 @@ export {
   type AuthErrorCode,
   type AuthRouteErrorCode,
   type MfaErrorCode,
+  type PasskeyErrorCode,
 } from './core/errors.js'
 
 export type {
@@ -91,6 +92,9 @@ export type {
   SessionStepUpEvent,
   TrustedDeviceCreatedEvent,
   TrustedDeviceRevokedEvent,
+  PasskeyCounterInvalidEvent,
+  PasskeyRegisteredEvent,
+  PasskeyRemovedEvent,
 } from './core/events.js'
 
 export type {
@@ -138,6 +142,24 @@ export type {
   StepUpService,
   TrustedDevicesService,
 } from './mfa/service.js'
+export type {
+  NewPasskey,
+  PasskeyDescriptor,
+  PasskeyDeviceType,
+  PasskeysFeature,
+  PasskeysOptions,
+  PasskeyStore,
+  ResolvedPasskeysOptions,
+  StoredPasskey,
+  VerifiedPasskeyAssertion,
+  VerifiedPasskeyRegistration,
+  WebAuthnJson,
+} from './passkeys/types.js'
+export type {
+  PasskeyChallenge,
+  PasskeyInfo,
+  PasskeysService,
+} from './passkeys/service.js'
 
 export {
   forbidImpersonation,

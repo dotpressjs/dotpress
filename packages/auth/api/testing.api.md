@@ -14,8 +14,10 @@ import type {
   MessagesOptions,
   MfaFactor,
   MfaStore,
+  PasskeyStore,
   RefreshTokenData,
   SessionStore,
+  StoredPasskey,
   StoredSession,
   StoredVerificationToken,
   TrustedDevice,
@@ -30,6 +32,7 @@ export interface MemoryDataProvider extends DataProvider {
   tokens: Required<VerificationTokenStore>
   mfa: MfaStore
   trustedDevices: TrustedDeviceStore
+  passkeys: PasskeyStore
   readonly tables: MemoryTables
   readonly events: AuthEvent[]
 }
@@ -37,6 +40,8 @@ export interface MemoryDataProvider extends DataProvider {
 export interface MemoryDataProviderOptions {
   users?: readonly MemoryUser[]
 }
+
+export type MemoryPasskey = StoredPasskey
 
 export interface MemoryRecoveryCode {
   userId: string
@@ -52,6 +57,7 @@ export interface MemoryTables {
   mfaFactors: Map<string, MfaFactor>
   recoveryCodes: Map<string, MemoryRecoveryCode>
   trustedDevices: Map<string, MemoryTrustedDevice>
+  passkeys: Map<string, MemoryPasskey>
 }
 
 export interface MemoryTrustedDevice extends TrustedDevice {
@@ -90,11 +96,95 @@ export interface MessageOutbox {
     | undefined
 }
 
+export interface VirtualAssertionInput {
+  credentialId?: string
+  origin?: string
+  rpId?: string
+  userVerification?: boolean
+}
+
+export interface VirtualAuthenticationResponse {
+  id: string
+  rawId: string
+  type: 'public-key'
+  clientExtensionResults: Record<string, never>
+  authenticatorAttachment: 'platform'
+  response: {
+    clientDataJSON: string
+    authenticatorData: string
+    signature: string
+    userHandle: string
+  }
+}
+
+export interface VirtualAuthenticator {
+  createCredential(
+    options: VirtualCreationOptions
+  ): Promise<VirtualRegistrationResponse>
+  getAssertion(
+    options: VirtualRequestOptions,
+    input?: VirtualAssertionInput
+  ): Promise<VirtualAuthenticationResponse>
+  setCounter(credentialId: string, counter: number): void
+  readonly credentials: readonly VirtualCredential[]
+}
+
+export interface VirtualAuthenticatorOptions {
+  rpId: string
+  origin: string
+  userVerification?: boolean
+  backedUp?: boolean
+}
+
+export interface VirtualCreationOptions {
+  challenge: string
+  rp: {
+    id?: string
+  }
+  user: {
+    id: string
+  }
+}
+
+export interface VirtualCredential {
+  id: string
+  userHandle: string
+  counter: number
+}
+
+export interface VirtualRegistrationResponse {
+  id: string
+  rawId: string
+  type: 'public-key'
+  clientExtensionResults: Record<string, never>
+  authenticatorAttachment: 'platform'
+  response: {
+    clientDataJSON: string
+    attestationObject: string
+    authenticatorData: string
+    transports: string[]
+    publicKeyAlgorithm: number
+    publicKey: string
+  }
+}
+
+export interface VirtualRequestOptions {
+  challenge: string
+  rpId?: string
+  allowCredentials?: readonly {
+    id: string
+  }[]
+}
+
 export declare const createMemoryDataProvider: (
   options?: MemoryDataProviderOptions
 ) => MemoryDataProvider
 
 export declare const createMessageOutbox: () => MessageOutbox
+
+export declare const createVirtualAuthenticator: (
+  options: VirtualAuthenticatorOptions
+) => VirtualAuthenticator
 
 export declare const generateTotp: (
   secret: string,

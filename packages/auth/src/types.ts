@@ -36,6 +36,7 @@ import type {
   ResolvedMfaOptions,
   TrustedDeviceStore,
 } from './mfa/types.js'
+import type { PasskeysFeature, PasskeyStore } from './passkeys/types.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -420,6 +421,8 @@ export interface RateLimitsOptions {
   stepUp?: { user?: RateLimits }
   /** Codes sent by email or SMS per user. Defaults to 5 per 15 minutes. */
   mfa?: { sendCode?: RateLimits }
+  /** Passkey login challenges per IP address. Defaults to 30 per 15 minutes. */
+  passkeys?: { ip?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -441,6 +444,7 @@ export interface ResolvedRateLimits {
   tokenChecks: ResolvedGroup<'ip'>
   stepUp: ResolvedGroup<'user'>
   mfa: ResolvedGroup<'sendCode'>
+  passkeys: ResolvedGroup<'ip'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -579,6 +583,8 @@ export interface DataProvider {
   mfa?: MfaStore
   /** Optional. Trusted devices, with `mfa.trustedDevices`. */
   trustedDevices?: TrustedDeviceStore
+  /** Optional. Passkeys, with `passkeys`. */
+  passkeys?: PasskeyStore
 }
 
 /**
@@ -822,6 +828,12 @@ export interface AuthOptions {
    * devices, and step-up. Off by default.
    */
   mfa?: MfaOptions
+  /**
+   * Passkeys (WebAuthn): login without password, second factor and
+   * step-up. `createPasskeys()` of `@dotpress/auth/passkeys`. Off by
+   * default.
+   */
+  passkeys?: PasskeysFeature
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -867,6 +879,7 @@ export interface ResolvedAuthOptions extends Required<
     | 'magicLink'
     | 'handoff'
     | 'mfa'
+    | 'passkeys'
   >
 > {
   /** In seconds. */
@@ -900,6 +913,7 @@ export interface ResolvedAuthOptions extends Required<
   magicLink: ResolvedMagicLinkOptions | undefined
   handoff: ResolvedHandoffOptions | undefined
   mfa: ResolvedMfaOptions | undefined
+  passkeys: PasskeysFeature | undefined
 }
 
 /**

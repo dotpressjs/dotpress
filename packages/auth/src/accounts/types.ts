@@ -22,6 +22,7 @@ export type VerificationPurpose =
   | 'login_handoff'
   | 'mfa_challenge'
   | 'mfa_enrollment'
+  | 'passkey_challenge'
 
 /** A verification token to store: only its hash is given. */
 export interface NewVerificationToken {

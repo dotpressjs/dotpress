@@ -14,9 +14,9 @@ const PACKAGES = {
   },
   // Main entry only: the stores of Node.js clients have their own entries.
   cache: { imports: new Set(['@dotpress/core']), entryOnly: true },
-  // Main and testing entries: argon2 (node:crypto), conformance (Vitest)
-  // and mailer (@dotpress/mailer) have their own. zod: the types of
-  // signUp.schema.
+  // Main and testing entries: argon2 (node:crypto), conformance (Vitest),
+  // messages (@dotpress/mailer) and passkeys (@simplewebauthn/server) have
+  // their own. zod: the types of signUp.schema.
   auth: {
     imports: new Set(['@dotpress/core', 'jose', 'bcryptjs', 'zod']),
     entryOnly: true,

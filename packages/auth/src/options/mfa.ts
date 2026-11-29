@@ -142,10 +142,5 @@ export const resolveMfa = (
       ),
     },
   }
-  if (!resolved.totp && !resolved.email && !resolved.sms) {
-    throw new TypeError(
-      'createAuth(): mfa needs at least one factor: mfa.totp, mfa.email or mfa.sms.'
-    )
-  }
   return resolved
 }

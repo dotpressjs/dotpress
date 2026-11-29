@@ -38,7 +38,7 @@ export type AuthErrorCode =
   | 'EMAIL_NOT_VERIFIED'
   /** `clients.isUserRoleAllowed` refused the client of a login. */
   | 'CLIENT_NOT_ALLOWED'
-  /** `beforeSession` rejected a login: its answer is the `cause`. */
+  /** `beforeSession` rejected a login, with `data.reason`. */
   | 'SESSION_REJECTED'
 
 /**
@@ -121,6 +121,8 @@ export type AuthRouteErrorCode =
   | 'SIGN_UP_DISABLED'
   /** Rejected by `users.create()`, with `data.reason`. */
   | 'SIGN_UP_REJECTED'
+  /** Rejected by `beforeSession`, with `data.reason`. */
+  | 'SESSION_REJECTED'
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -149,6 +151,7 @@ export interface AuthRouteErrorData {
   TOO_MANY_REQUESTS: { retryAfterSeconds: number }
   WEAK_PASSWORD: { rule: PasswordRule }
   SIGN_UP_REJECTED: { reason: string }
+  SESSION_REJECTED: { reason: string }
 }
 
 /** Status and message of each route error code. */
@@ -214,6 +217,7 @@ const CATALOG: Readonly<
   },
   SIGN_UP_DISABLED: { status: 403, message: 'Sign-up is disabled.' },
   SIGN_UP_REJECTED: { status: 400, message: 'The sign-up was rejected.' },
+  SESSION_REJECTED: { status: 403, message: 'The login was rejected.' },
   INVALID_TOKEN: {
     status: 400,
     message: 'This link is invalid or has expired.',
@@ -271,18 +275,15 @@ const ROUTE_CODES = new Set<string>([
   'ACCOUNT_SUSPENDED',
   'ACCOUNT_DISABLED',
   'EMAIL_NOT_VERIFIED',
+  'SESSION_REJECTED',
 ])
 
 /**
- * The route error of an `AuthError` of the services: the answer of
- * `beforeSession` for `SESSION_REJECTED`. Other errors are thrown again
- * (internal errors).
+ * The route error of an `AuthError` of the services; other errors are
+ * thrown again (internal errors).
  */
 export const routeErrorOf = (error: unknown): HttpError => {
   if (!(error instanceof AuthError)) throw error
-  if (error.code === 'SESSION_REJECTED' && error.cause instanceof HttpError) {
-    return error.cause
-  }
   // A refused client answers like a wrong password at login.
   if (error.code === 'CLIENT_NOT_ALLOWED')
     return authRouteError('INVALID_LOGIN')

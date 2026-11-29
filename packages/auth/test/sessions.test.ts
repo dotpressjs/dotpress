@@ -1,4 +1,4 @@
-import { createRouter, forbiddenError } from '@dotpress/core'
+import { createRouter } from '@dotpress/core'
 import { createTestApp } from '@dotpress/testing'
 import { decodeJwt } from 'jose'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -589,13 +589,16 @@ describe('account gate', () => {
 
   it('lets beforeSession reject the session', async () => {
     const beforeSession = vi.fn(({ userId }: { userId: string }) =>
-      userId === 'u1' ? forbiddenError('OUTSIDE_WORKING_HOURS') : undefined
+      userId === 'u1' ? { reject: 'OUTSIDE_WORKING_HOURS' } : undefined
     )
     const { fetch } = await setup({ beforeSession })
 
     const { res, body } = await login(fetch)
     expect(res.status).toBe(403)
-    expect(body).toMatchObject({ message: 'OUTSIDE_WORKING_HOURS' })
+    expect(body).toMatchObject({
+      error: 'SESSION_REJECTED',
+      data: { reason: 'OUTSIDE_WORKING_HOURS' },
+    })
     expect(beforeSession).toHaveBeenCalledWith({
       userId: 'u1',
       method: 'password',

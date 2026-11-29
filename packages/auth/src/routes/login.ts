@@ -60,7 +60,7 @@ export const registerLoginRoute = (
       summary: 'Log in with a username and a password',
       responses: {
         401: 'Invalid credentials (`INVALID_LOGIN`).',
-        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession`.',
+        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`).',
         429: 'Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header.',
       },
     },

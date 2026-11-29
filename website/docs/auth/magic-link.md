@@ -54,7 +54,7 @@ With the [`clients` setting](./clients), the `clientId` sent with the request be
 
 ## Service
 
-`auth.magicLink.request({ email, redirectTo?, codeChallenge?, clientId? })` and `auth.magicLink.verify({ token, codeVerifier? })` do the same outside the routes. A rejected login throws an `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` with the answer of `beforeSession` as `cause`.
+`auth.magicLink.request({ email, redirectTo?, codeChallenge?, clientId? })` and `auth.magicLink.verify({ token, codeVerifier? })` do the same outside the routes. A rejected login throws an `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
 
 ## Handoff codes
 

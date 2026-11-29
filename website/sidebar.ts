@@ -70,6 +70,7 @@ const guides: SidebarGroup[] = [
       { text: 'Multi-factor authentication', link: '/auth/mfa' },
       { text: 'Step-up', link: '/auth/step-up' },
       { text: 'Passkeys', link: '/auth/passkeys' },
+      { text: 'Social login (OAuth)', link: '/auth/oauth' },
       { text: 'Messages and links', link: '/auth/messages' },
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },

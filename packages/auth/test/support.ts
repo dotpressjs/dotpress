@@ -3,7 +3,7 @@ import { createTestApp } from '@dotpress/testing'
 import bcrypt from 'bcryptjs'
 import { decodeJwt, exportPKCS8, exportSPKI, generateKeyPair } from 'jose'
 import { internalsOf, type AuthInternals } from '../src/auth.js'
-import { sha256, toHex } from '../src/crypto.js'
+import { sha256, toHex } from '../src/core/secrets.js'
 import type { AuthInitOptions } from '../src/types.js'
 import {
   authPlugin,

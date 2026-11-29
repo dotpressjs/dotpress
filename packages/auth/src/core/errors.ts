@@ -1,5 +1,27 @@
 import { HttpError } from '@dotpress/core'
 
+export type AuthErrorCode =
+  | 'INVALID_ACCESS_TOKEN'
+  | 'INVALID_REFRESH_TOKEN'
+  | 'EXPIRED_REFRESH_TOKEN'
+  /** A used refresh token was presented again: its session is revoked. */
+  | 'REFRESH_TOKEN_REUSED'
+  /** Valid access token of a revoked session (`isSessionRevoked()`). */
+  | 'SESSION_REVOKED'
+
+/**
+ * Error raised by the token helpers.
+ */
+export class AuthError extends Error {
+  constructor(
+    readonly code: AuthErrorCode,
+    options?: ErrorOptions
+  ) {
+    super(code, options)
+    this.name = 'AuthError'
+  }
+}
+
 /**
  * Code of an error of the authentication routes, in the `error` field of
  * the response: test it, or the status, never the message. New codes may

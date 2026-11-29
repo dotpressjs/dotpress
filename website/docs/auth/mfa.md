@@ -79,21 +79,22 @@ await post(`/auth/mfa/factors/${factorId}/confirm`, { code, challengeToken })
 
 The `challengeToken` alone opens nothing: the code is still needed, wrong codes are counted (`rateLimits.stepUp.user`, and 5 per login challenge), and a code works once. Sending a new code replaces the previous one. Keep the `challengeToken` in the memory of the page, like the code: no need to store it.
 
-The codes reach the user as `mfa_code` [messages](./messages), with `channel: 'email'` or `channel: 'sms'`. `createMailerMessages()` sends emails only: the app delivers the SMS with its own service, in `messages.send`:
+The codes reach the user as `mfa_code` [messages](./messages), with `channel: 'email'` or `channel: 'sms'`. [`createAuthMessages()`](./messages#with-createauthmessages) sends the email codes with the mailer, and the SMS codes with its `sms` sender:
 
 ```ts
-const mails = createMailerMessages(mailer)
+import { createAuthMessages } from '@dotpress/auth/messages'
 
 createAuth({
   // …
-  messages: {
-    send: (message, context) =>
-      message.type === 'mfa_code' && message.channel === 'sms'
-        ? sendSms(message.to, `Your code: ${message.code}`) // your SMS provider
-        : mails.send(message, context),
-  },
+  messages: createAuthMessages({
+    mailer,
+    sms: { send: ({ to, text }) => smsProvider.send(to, text) }, // Twilio, Telnyx…
+  }),
+  mfa: { sms: true },
 })
 ```
+
+Without an `sms` sender, `createAuth()` refuses `mfa.sms` at startup.
 
 ## Trusted devices
 

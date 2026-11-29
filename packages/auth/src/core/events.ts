@@ -1,4 +1,5 @@
 import type { Logger } from '@dotpress/core'
+import type { MfaFactorType, MfaMethod } from '../mfa/types.js'
 import type {
   AmrValue,
   AuthMethod,
@@ -148,6 +149,87 @@ export interface MagicLinkRequestedEvent extends EventBase {
   type: 'magic_link.requested'
 }
 
+/** A login needs a second factor, or a step-up code was sent. */
+export interface MfaChallengeCreatedEvent extends EventBase {
+  type: 'mfa.challenge_created'
+  userId: string
+  kind: 'login' | 'step_up'
+}
+
+export interface MfaSucceededEvent extends EventBase {
+  type: 'mfa.succeeded'
+  userId: string
+  method: MfaMethod
+  factorId: string | undefined
+}
+
+/** A wrong code of a second factor. */
+export interface MfaFailedEvent extends EventBase {
+  type: 'mfa.failed'
+  userId: string
+  method: MfaMethod
+  factorId: string | undefined
+}
+
+/** A factor confirmed. */
+export interface MfaFactorAddedEvent extends EventBase {
+  type: 'mfa.factor_added'
+  userId: string
+  factorId: string
+  factorType: MfaFactorType
+}
+
+export interface MfaFactorRemovedEvent extends EventBase {
+  type: 'mfa.factor_removed'
+  userId: string
+  factorId: string
+  factorType: MfaFactorType
+}
+
+export interface MfaPrimaryChangedEvent extends EventBase {
+  type: 'mfa.primary_changed'
+  userId: string
+  factorId: string
+}
+
+export interface MfaRecoveryCodeUsedEvent extends EventBase {
+  type: 'mfa.recovery_code_used'
+  userId: string
+  /** Unused codes left. */
+  remaining: number
+}
+
+export interface MfaRecoveryCodesRegeneratedEvent extends EventBase {
+  type: 'mfa.recovery_codes_regenerated'
+  userId: string
+}
+
+export interface TrustedDeviceCreatedEvent extends EventBase {
+  type: 'trusted_device.created'
+  userId: string
+  deviceId: string
+}
+
+/**
+ * Trusted devices revoked: one (`deviceId`), or every device of the user
+ * (`count`), by the user or after a change of factors or password.
+ */
+export interface TrustedDeviceRevokedEvent extends EventBase {
+  type: 'trusted_device.revoked'
+  userId: string
+  deviceId: string | undefined
+  count: number
+  reason: 'user' | 'factors_changed' | 'password_changed'
+}
+
+/** A session authenticated again: password or second factor. */
+export interface SessionStepUpEvent extends EventBase {
+  type: 'session.step_up'
+  userId: string
+  sessionId: string
+  method: 'password' | MfaMethod
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -165,6 +247,17 @@ export type AuthEvent =
   | UserEmailChangeRequestedEvent
   | UserEmailChangedEvent
   | MagicLinkRequestedEvent
+  | MfaChallengeCreatedEvent
+  | MfaSucceededEvent
+  | MfaFailedEvent
+  | MfaFactorAddedEvent
+  | MfaFactorRemovedEvent
+  | MfaPrimaryChangedEvent
+  | MfaRecoveryCodeUsedEvent
+  | MfaRecoveryCodesRegeneratedEvent
+  | TrustedDeviceCreatedEvent
+  | TrustedDeviceRevokedEvent
+  | SessionStepUpEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

@@ -30,6 +30,12 @@ import type {
   SignUpOptions,
   VerificationTokenStore,
 } from './accounts/types.js'
+import type {
+  MfaOptions,
+  MfaStore,
+  ResolvedMfaOptions,
+  TrustedDeviceStore,
+} from './mfa/types.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -299,6 +305,12 @@ export interface AuthCookieOptions {
    * cookie (`__Secure-` with the default path).
    */
   refreshTokenName?: string
+  /**
+   * Cookie of the trusted device token (`mfa.trustedDevices`), sent to the
+   * auth routes only. Defaults to `dotpress_trusted_device`, prefixed like
+   * the refresh token cookie.
+   */
+  trustedDeviceName?: string
   /** Also stores the access token in a cookie. Defaults to `false`. */
   accessTokenInCookie?: boolean
 }
@@ -406,6 +418,8 @@ export interface RateLimitsOptions {
    * Defaults to 10 failures per 15 minutes.
    */
   stepUp?: { user?: RateLimits }
+  /** Codes sent by email or SMS per user. Defaults to 5 per 15 minutes. */
+  mfa?: { sendCode?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -426,6 +440,7 @@ export interface ResolvedRateLimits {
   emailRequests: ResolvedGroup<'email' | 'ip'>
   tokenChecks: ResolvedGroup<'ip'>
   stepUp: ResolvedGroup<'user'>
+  mfa: ResolvedGroup<'sendCode'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -560,6 +575,10 @@ export interface DataProvider {
   sessions?: SessionStore
   /** Optional. Single-use tokens of the links sent by email. */
   tokens?: VerificationTokenStore
+  /** Optional. Second factors and recovery codes, with `mfa`. */
+  mfa?: MfaStore
+  /** Optional. Trusted devices, with `mfa.trustedDevices`. */
+  trustedDevices?: TrustedDeviceStore
 }
 
 /**
@@ -674,6 +693,9 @@ export interface SessionRejection {
   reject: string
 }
 
+/** What `beforeSession` decides: reject the login, or require a second factor. */
+export type BeforeSessionResult = SessionRejection | { requireMfa: true }
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -764,12 +786,13 @@ export interface AuthOptions {
   /**
    * Called after a valid first factor and the account gate, before the
    * session starts: return `{ reject: reason }` to reject the login (a
-   * workspace policy, a time window…). The route answers `403
-   * SESSION_REJECTED` with `data.reason`.
+   * workspace policy, a time window…), answered `403 SESSION_REJECTED`
+   * with `data.reason`, or `{ requireMfa: true }` to require a second
+   * factor (with `mfa`).
    */
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<SessionRejection | void> | SessionRejection | void
+  ) => Promise<BeforeSessionResult | void> | BeforeSessionResult | void
   /**
    * Delivery of the messages of the account features (verification,
    * reset, email change links). Required by these features.
@@ -794,6 +817,11 @@ export interface AuthOptions {
    * flows (`auth.handoff.issue()`). Off by default.
    */
   handoff?: HandoffOptions | boolean
+  /**
+   * Second factors: TOTP, codes by email or SMS, recovery codes, trusted
+   * devices, and step-up. Off by default.
+   */
+  mfa?: MfaOptions
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -838,6 +866,7 @@ export interface ResolvedAuthOptions extends Required<
     | 'emailChange'
     | 'magicLink'
     | 'handoff'
+    | 'mfa'
   >
 > {
   /** In seconds. */
@@ -870,6 +899,7 @@ export interface ResolvedAuthOptions extends Required<
   emailChange: ResolvedEmailChangeOptions | undefined
   magicLink: ResolvedMagicLinkOptions | undefined
   handoff: ResolvedHandoffOptions | undefined
+  mfa: ResolvedMfaOptions | undefined
 }
 
 /**
@@ -920,6 +950,12 @@ export interface PasswordOptions {
   legacyHashers?: readonly PasswordHasher[]
   /** Rules of `auth.passwords.check()`. */
   policy?: PasswordPolicyOptions
+  /**
+   * `POST /auth/password/change` of a user with a second factor requires
+   * a second factor within 10 minutes (`403 MFA_REQUIRED`): at login, or
+   * by step-up. Defaults to `true`, with `mfa`.
+   */
+  changeRequiresMfa?: boolean
 }
 
 export interface TokenPair {

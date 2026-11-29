@@ -39,6 +39,7 @@ export interface ResolvedPasswordOptions {
   hasher: PasswordHasher
   legacyHashers: readonly PasswordHasher[]
   policy: ResolvedPasswordPolicy
+  changeRequiresMfa: boolean
 }
 
 export interface InternalPasswordService extends PasswordService {

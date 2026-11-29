@@ -1,3 +1,4 @@
+import { revokeTrustedDevices } from '../mfa/service.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
   assertPassword,
@@ -123,6 +124,7 @@ export const createPasswordResetService = (
       }
       await record({ type: 'password.reset', userId })
       await record({ type: 'password.changed', userId, via: 'reset' })
+      await revokeTrustedDevices(provider, record, userId, 'password_changed')
       if (account.email !== undefined && settings.messages) {
         await outbox.add({
           type: 'password_changed',

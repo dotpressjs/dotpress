@@ -7,6 +7,7 @@ import { z } from 'zod'
 import type {
   AuthMessage,
   AuthMessageType,
+  MessageContext,
   MessagesOptions,
 } from '../accounts/types.js'
 
@@ -21,6 +22,11 @@ export interface AuthMailData {
   email_change: { url: string; expiresAt: string }
   email_changed: { newEmail: string }
   magic_link: { url: string; expiresAt: string }
+  mfa_code: {
+    code: string
+    purpose: 'login' | 'step_up' | 'enrollment'
+    expiresAt: string
+  }
 }
 
 /** A template for each message type, with its data. */
@@ -104,6 +110,20 @@ export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
       'This link expires on {{expiresAt}} and works once. If you did not ask for it, ignore this email.'
     ),
   }),
+  mfa_code: defineTemplate({
+    name: 'auth.mfa_code',
+    schema: z.object({
+      code: z.string(),
+      purpose: z.enum(['login', 'step_up', 'enrollment']),
+      expiresAt: z.string(),
+    }),
+    subject: 'Your verification code',
+    html: paragraphs(
+      'Your verification code is:',
+      '<strong style="font-size: 24px; letter-spacing: 4px">{{code}}</strong>',
+      'It expires on {{expiresAt}}. If you did not ask for it, change your password: someone knows it.'
+    ),
+  }),
 }
 
 export interface MailerMessagesOptions {
@@ -113,6 +133,14 @@ export interface MailerMessagesOptions {
    * `AuthMailData`.
    */
   templates?: Partial<AuthMailTemplates>
+  /**
+   * Delivers the codes of the SMS factors (`mfa.sms`): the mailer sends
+   * the email messages only.
+   */
+  sms?: (
+    message: Extract<AuthMessage, { type: 'mfa_code' }>,
+    context: MessageContext
+  ) => Promise<void>
 }
 
 /** Data of the template of a message. */
@@ -131,6 +159,12 @@ const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
       return {}
     case 'email_changed':
       return { newEmail: message.newEmail }
+    case 'mfa_code':
+      return {
+        code: message.code,
+        purpose: message.purpose,
+        expiresAt: message.expiresAt.toISOString(),
+      }
   }
 }
 
@@ -160,7 +194,7 @@ export const createMailerMessages = (
     throw new TypeError('createMailerMessages(): options must be an object.')
   }
   for (const key of Object.keys(options)) {
-    if (key !== 'templates') {
+    if (key !== 'templates' && key !== 'sms') {
       throw new TypeError(`createMailerMessages(): unknown option "${key}".`)
     }
   }
@@ -177,7 +211,17 @@ export const createMailerMessages = (
   }
 
   return {
-    async send(message, { locale }) {
+    async send(message, context) {
+      if (message.type === 'mfa_code' && message.channel === 'sms') {
+        if (!options.sms) {
+          throw new Error(
+            'createMailerMessages(): an SMS code needs the sms option.'
+          )
+        }
+        await options.sms(message, context)
+        return
+      }
+      const { locale } = context
       const template = templates[message.type] as MailTemplate<
         AuthMailData[AuthMessageType]
       >

@@ -37,7 +37,7 @@ const needsMessages = (name: string, settings: ResolvedAuthOptions) => {
  * A feature checking current passwords counts the wrong ones with
  * `rateLimits.stepUp`: its default `failures` limit needs `peek()`.
  */
-const needsPeek = (name: string, settings: ResolvedAuthOptions) => {
+export const needsPeek = (name: string, settings: ResolvedAuthOptions) => {
   const limits = settings.rateLimits
   if (
     limits?.stepUp.user.some((limit) => limit.count === 'failures') &&

@@ -1,4 +1,5 @@
 import { AuthError } from '../core/errors.js'
+import { revokeTrustedDevices } from '../mfa/service.js'
 import type { RequestMeta } from '../types.js'
 import {
   assertPassword,
@@ -14,14 +15,23 @@ export interface PasswordChangeInput {
   sessionId?: string
   meta?: RequestMeta
   locale?: string
+  /**
+   * Last second factor of the session (`mfaVerifiedAt`, or `authTime` of
+   * a session whose `amr` has `mfa`): with `password.changeRequiresMfa`,
+   * a user with factors needs one within 10 minutes.
+   */
+  mfaVerifiedAt?: Date
 }
+
+/** Age of the second factor that allows a password change. */
+const CHANGE_MFA_MAX_AGE = 10 * 60 * 1000
 
 /**
  * Changes the password of a user, after checking the current one: the
- * other sessions are revoked (`password_changed`), and the user notified
- * (`password_changed` message, with `messages`). Throws
- * `ACCOUNT_NOT_FOUND`, `PASSWORD_NOT_SET`, `INVALID_PASSWORD` or
- * `WEAK_PASSWORD`.
+ * other sessions and the trusted devices are revoked (`password_changed`),
+ * and the user notified (`password_changed` message, with `messages`).
+ * Throws `ACCOUNT_NOT_FOUND`, `PASSWORD_NOT_SET`, `INVALID_PASSWORD`,
+ * `WEAK_PASSWORD` or `MFA_REQUIRED`.
  */
 export type ChangePassword = (
   input: PasswordChangeInput,
@@ -39,6 +49,7 @@ export const createPasswordChange =
       )
     }
     const account = await users.findAccount(input.userId)
+    const userId = input.userId
     if (!account) throw new AuthError('ACCOUNT_NOT_FOUND')
     if (!account.passwordHash) throw new AuthError('PASSWORD_NOT_SET')
     if (
@@ -52,9 +63,20 @@ export const createPasswordChange =
       })
     }
     await assertPassword(passwords, input.newPassword, account.email)
+    if (
+      settings.mfa &&
+      settings.password.changeRequiresMfa &&
+      (input.mfaVerifiedAt === undefined ||
+        Date.now() - input.mfaVerifiedAt.getTime() > CHANGE_MFA_MAX_AGE) &&
+      settings.dataProvider.mfa &&
+      (await settings.dataProvider.mfa.listFactors(userId)).some(
+        (factor) => factor.verifiedAt !== null
+      )
+    ) {
+      throw new AuthError('MFA_REQUIRED')
+    }
     const passwordHash = await passwords.hash(input.newPassword)
 
-    const { userId } = account
     await runWithMessages(
       { ...context, meta: input.meta, locale: input.locale, background: true },
       async (provider, record, outbox) => {
@@ -66,6 +88,7 @@ export const createPasswordChange =
           ...(keep !== undefined && { exceptSessionId: keep }),
         })
         await record({ type: 'password.changed', userId, via: 'change' })
+        await revokeTrustedDevices(provider, record, userId, 'password_changed')
         if (account.email !== undefined && settings.messages) {
           await outbox.add({
             type: 'password_changed',

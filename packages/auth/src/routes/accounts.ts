@@ -15,6 +15,7 @@ import {
 import {
   forbidImpersonation,
   lastAuthentication,
+  lastMfaVerification,
   requireAuth,
 } from '../middlewares.js'
 import type { ResolvedRateLimit, ResolvedRateLimits } from '../types.js'
@@ -23,7 +24,10 @@ import {
   bodyTokens,
   clientIp,
   issuedExpiration,
+  loginAnswer,
+  loginResponse,
   requestMeta,
+  trustedDeviceTokenOf,
   type RouteContext,
 } from './shared.js'
 
@@ -43,7 +47,9 @@ type Check = readonly [
 ]
 
 /** Counters of the limits of a request; values that are empty are not counted. */
-const countersFor = async (checks: readonly Check[]): Promise<Counter[]> =>
+export const countersFor = async (
+  checks: readonly Check[]
+): Promise<Counter[]> =>
   (
     await Promise.all(
       checks
@@ -56,7 +62,7 @@ const countersFor = async (checks: readonly Check[]): Promise<Counter[]> =>
  * Counts a request: `429 TOO_MANY_REQUESTS` with `Retry-After` when one of
  * its limits is reached, else `undefined`.
  */
-const countRequest = async (
+export const countRequest = async (
   rateLimits: ResolvedRateLimits | undefined,
   res: DotpressResponse,
   counters: readonly Counter[]
@@ -69,7 +75,7 @@ const countRequest = async (
 }
 
 /** Counts a request against the limits of its values. */
-const limitRequest = async (
+export const limitRequest = async (
   rateLimits: ResolvedRateLimits | undefined,
   res: DotpressResponse,
   checks: readonly Check[]
@@ -403,9 +409,14 @@ export const registerResetPasswordRoute = (
     },
   })
 }
+const dateOf = (time: number | undefined) =>
+  time === undefined ? undefined : new Date(time)
 
 /** Counters of the wrong current passwords of a user (`rateLimits.stepUp`). */
-const stepUpCounters = (settings: RouteContext['settings'], userId: string) =>
+export const stepUpCounters = (
+  settings: RouteContext['settings'],
+  userId: string
+) =>
   countersFor([
     ['step-up:user', settings.rateLimits?.stepUp.user ?? [], userId],
   ])
@@ -427,7 +438,7 @@ export const registerChangePasswordRoute = (
       responses: {
         400: WEAK_PASSWORD,
         401: 'Wrong current password (`INVALID_PASSWORD`).',
-        403: 'Impersonation session (`IMPERSONATION_FORBIDDEN`).',
+        403: 'Impersonation session (`IMPERSONATION_FORBIDDEN`), or a user with second factors without one in the last 10 minutes (`MFA_REQUIRED`, see `password.changeRequiresMfa`).',
         409: 'Account without password (`PASSWORD_NOT_SET`).',
         429: TOO_MANY,
       },
@@ -450,6 +461,7 @@ export const registerChangePasswordRoute = (
           currentPassword: req.body.currentPassword,
           newPassword: req.body.newPassword,
           sessionId: auth.sessionId,
+          mfaVerifiedAt: dateOf(lastMfaVerification(auth)),
           meta: requestMeta(req, requestId, auth.clientId),
           locale: localeOf(req),
         })
@@ -610,19 +622,7 @@ export const registerConfirmEmailChangeRoute = (
 }
 
 const LOGIN_REJECTED =
-  'Account suspended or disabled, or rejected by `beforeSession` or `clients.isUserRoleAllowed`.'
-
-/** The answer of a route that starts a session. */
-const loginResponse = (zod: typeof z) =>
-  zod.object({
-    status: zod.literal('authenticated'),
-    userId: zod.string(),
-    accessToken: zod.string().optional(),
-    refreshToken: zod.string().optional(),
-    expiresIn: zod.number(),
-    expiresAt: zod.string(),
-    sessionExpiresAt: zod.string().optional(),
-  })
+  'Account suspended or disabled, or rejected by `beforeSession` or `clients.isUserRoleAllowed`. No second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`).'
 
 /** PKCE challenge (S256, base64url SHA-256). */
 const codeChallenge = (zod: typeof z) =>
@@ -721,6 +721,7 @@ export const registerVerifyMagicLinkRoute = (
         token: zod.string(),
         codeVerifier: codeVerifier(zod as typeof z),
         mode: zod.enum(['body', 'cookie']).optional(),
+        trustedDeviceToken: zod.string().optional(),
       }),
       response: loginResponse(zod as typeof z),
     }),
@@ -738,15 +739,13 @@ export const registerVerifyMagicLinkRoute = (
           token: req.body.token,
           codeVerifier: req.body.codeVerifier,
           meta: requestMeta(req, requestId),
+          trustedDeviceToken: trustedDeviceTokenOf(
+            req,
+            cookies,
+            req.body.trustedDeviceToken
+          ),
         })
-        const inCookies = req.body.mode === 'cookie' && cookies.enabled
-        if (inCookies) auth.setAuthCookies(res, result.tokens)
-        return {
-          status: result.status,
-          userId: result.userId,
-          ...bodyTokens(cookies, result.tokens, inCookies),
-          ...issuedExpiration(result.tokens),
-        }
+        return loginAnswer({ auth, settings }, res, result, req.body.mode)
       } catch (error) {
         return routeErrorOf(error)
       }
@@ -780,6 +779,7 @@ export const registerExchangeHandoffRoute = (
         code: zod.string(),
         codeVerifier: codeVerifier(zod as typeof z),
         mode: zod.enum(['body', 'cookie']).optional(),
+        trustedDeviceToken: zod.string().optional(),
       }),
       response: loginResponse(zod as typeof z),
     }),
@@ -797,15 +797,13 @@ export const registerExchangeHandoffRoute = (
           code: req.body.code,
           codeVerifier: req.body.codeVerifier,
           meta: requestMeta(req, requestId),
+          trustedDeviceToken: trustedDeviceTokenOf(
+            req,
+            cookies,
+            req.body.trustedDeviceToken
+          ),
         })
-        const inCookies = req.body.mode === 'cookie' && cookies.enabled
-        if (inCookies) auth.setAuthCookies(res, result.tokens)
-        return {
-          status: result.status,
-          userId: result.userId,
-          ...bodyTokens(cookies, result.tokens, inCookies),
-          ...issuedExpiration(result.tokens),
-        }
+        return loginAnswer({ auth, settings }, res, result, req.body.mode)
       } catch (error) {
         return routeErrorOf(error)
       }

@@ -1,28 +1,33 @@
 import { AuthError } from '../core/errors.js'
 import type { FirstFactor } from '../core/flow.js'
 import { sha256 } from '../core/secrets.js'
+import type { MfaChallenge } from '../mfa/types.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import { normalizeEmail, NO_REQUEST, type AccountsKit } from './shared.js'
 
-/** A login completed by a service. */
-export interface LoginResult {
-  status: 'authenticated'
-  userId: string
-  tokens: IssuedTokens
-}
+/** A login completed by a service: a session, or a second step. */
+export type LoginResult =
+  | { status: 'authenticated'; userId: string; tokens: IssuedTokens }
+  /** `POST /auth/mfa/verify` with the challenge starts the session. */
+  | { status: 'mfa_required'; challenge: MfaChallenge }
 
 /**
  * Starts the session of a first factor other than the password: the
  * account gate, `clients.isUserRoleAllowed` (with `role: undefined`),
- * `beforeSession`, then the session and the login events. Throws an
- * `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`,
- * `CLIENT_NOT_ALLOWED`, or `SESSION_REJECTED` (`beforeSession`, with
- * `data.reason`).
+ * `beforeSession`, the second factor with `mfa`, then the session and the
+ * login events. Throws an `AuthError`: `ACCOUNT_SUSPENDED`,
+ * `ACCOUNT_DISABLED`, `CLIENT_NOT_ALLOWED`, `MFA_ENROLLMENT_REQUIRED`, or
+ * `SESSION_REJECTED` (`beforeSession`, with `data.reason`).
  */
 export const completeLogin = async (
   kit: AccountsKit,
   factor: Omit<FirstFactor, 'username' | 'status'>,
-  input: { identifier: string; meta: RequestMeta | undefined }
+  input: {
+    identifier: string
+    meta: RequestMeta | undefined
+    /** Skips the second factor while valid. */
+    trustedDeviceToken?: string
+  }
 ): Promise<LoginResult> => {
   const { settings, run, flow } = kit
   const meta = input.meta ?? NO_REQUEST
@@ -52,7 +57,7 @@ export const completeLogin = async (
 
   const outcome = await flow.complete(
     factor,
-    { meta },
+    { meta, trustedDeviceToken: input.trustedDeviceToken },
     (_provider, record, issued) =>
       record({
         type: 'login.succeeded',
@@ -77,6 +82,7 @@ export const completeLogin = async (
     }
     throw outcome.error
   }
+  if (outcome.status === 'mfa_required') return outcome
   return {
     status: 'authenticated',
     userId: factor.userId,

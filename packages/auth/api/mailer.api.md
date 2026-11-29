@@ -5,7 +5,12 @@
 ## Exports
 
 ```ts
-import type { AuthMessageType, MessagesOptions } from '@dotpress/auth'
+import type {
+  AuthMessage,
+  AuthMessageType,
+  MessageContext,
+  MessagesOptions,
+} from '@dotpress/auth'
 import type { MailTemplate, Mailer } from '@dotpress/mailer'
 
 export interface AuthMailData {
@@ -32,6 +37,11 @@ export interface AuthMailData {
     url: string
     expiresAt: string
   }
+  mfa_code: {
+    code: string
+    purpose: 'login' | 'step_up' | 'enrollment'
+    expiresAt: string
+  }
 }
 
 export type AuthMailTemplates = {
@@ -42,6 +52,15 @@ export declare const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates
 
 export interface MailerMessagesOptions {
   templates?: Partial<AuthMailTemplates>
+  sms?: (
+    message: Extract<
+      AuthMessage,
+      {
+        type: 'mfa_code'
+      }
+    >,
+    context: MessageContext
+  ) => Promise<void>
 }
 
 export declare const createMailerMessages: (

@@ -41,7 +41,7 @@ export interface MagicLinkService {
    * address. With `magicLink.signUp`, creates the account of an unknown
    * address (`users.create()`, verified). Throws `INVALID_TOKEN`,
    * `INVALID_CODE_VERIFIER` (the link stays usable), `SIGN_UP_REJECTED`,
-   * or the `HttpError` of the account gate or `beforeSession`.
+   * or the rejections of the login (account gate, client, `beforeSession`).
    */
   verify(input: {
     token: string

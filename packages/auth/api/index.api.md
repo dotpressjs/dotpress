@@ -131,6 +131,11 @@ export type AuthErrorCode =
   | 'ACCOUNT_NOT_FOUND'
   | 'INVALID_CODE_VERIFIER'
   | 'CODE_CHALLENGE_REQUIRED'
+  | 'ACCOUNT_SUSPENDED'
+  | 'ACCOUNT_DISABLED'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'CLIENT_NOT_ALLOWED'
+  | 'SESSION_REJECTED'
 
 export type AuthEvent =
   | LoginSucceededEvent

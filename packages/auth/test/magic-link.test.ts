@@ -374,18 +374,25 @@ describe('handoff', () => {
     }
   })
 
-  it('passes the rejection of beforeSession', async () => {
+  it('rejects with an AuthError in the service, with the answer of beforeSession in the route', async () => {
+    const locked = new HttpError(403, 'WORKSPACE_LOCKED', 'Locked')
     const { auth, fetch } = await setup({
       handoff: { pkce: 'optional' },
-      beforeSession: () => new HttpError(403, 'WORKSPACE_LOCKED', 'Locked'),
+      beforeSession: () => locked,
     })
-    const { code } = await auth.handoff.issue({
-      userId: 'u1',
-      method: 'oauth',
-      amr: [],
-    })
+    const issue = () =>
+      auth.handoff.issue({ userId: 'u1', method: 'oauth', amr: [] })
 
-    const { res, body } = await post(fetch, '/auth/token', { code })
+    await expect(
+      auth.handoff.exchange({ code: (await issue()).code })
+    ).rejects.toMatchObject({
+      name: 'AuthError',
+      code: 'SESSION_REJECTED',
+      cause: locked,
+    })
+    const { res, body } = await post(fetch, '/auth/token', {
+      code: (await issue()).code,
+    })
     expect([res.status, body.error]).toEqual([403, 'WORKSPACE_LOCKED'])
   })
 })

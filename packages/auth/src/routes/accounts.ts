@@ -608,3 +608,207 @@ export const registerConfirmEmailChangeRoute = (
     },
   })
 }
+
+const LOGIN_REJECTED =
+  'Account suspended or disabled, or rejected by `beforeSession` or `clients.isUserRoleAllowed`.'
+
+/** The answer of a route that starts a session. */
+const loginResponse = (zod: typeof z) =>
+  zod.object({
+    status: zod.literal('authenticated'),
+    userId: zod.string(),
+    accessToken: zod.string().optional(),
+    refreshToken: zod.string().optional(),
+    expiresIn: zod.number(),
+    expiresAt: zod.string(),
+    sessionExpiresAt: zod.string().optional(),
+  })
+
+/** PKCE challenge (S256, base64url SHA-256). */
+const codeChallenge = (zod: typeof z) =>
+  zod
+    .string()
+    .regex(/^[\w-]{43}$/, 'Expected a base64url SHA-256 (S256).')
+    .optional()
+
+/** PKCE verifier (RFC 7636: 43 to 128 characters). */
+const codeVerifier = (zod: typeof z) =>
+  zod
+    .string()
+    .regex(/^[\w.~-]{43,128}$/)
+    .optional()
+
+/** `POST /magic-link`. */
+export const registerRequestMagicLinkRoute = (
+  group: RouteGroup,
+  { settings, internal }: RouteContext
+) => {
+  const magicLink = internal.accounts.magicLink!
+  const { clients } = settings
+
+  group.defineRoute({
+    method: 'post',
+    path: '/magic-link',
+    status: 202,
+    meta: {
+      ...ROUTE_META,
+      summary: 'Send a login link',
+      responses: { 429: TOO_MANY },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        email: zod.email(),
+        redirectTo: zod.string().optional(),
+        codeChallenge: codeChallenge(zod as typeof z),
+        ...(clients && {
+          clientId: clients.required
+            ? zod.enum(clients.allowed as [string, ...string[]])
+            : zod.enum(clients.allowed as [string, ...string[]]).optional(),
+        }),
+      }),
+      response: zod.object({ status: zod.literal('accepted') }),
+    }),
+    handler: async ({ req, res, logger, requestId }) => {
+      const { email, redirectTo, codeChallenge: challenge } = req.body
+      const clientId = (req.body as { clientId?: string }).clientId
+      const limited = await limitRequest(
+        settings.rateLimits,
+        res,
+        emailRequestChecks(settings, email, clientIp(req))
+      )
+      if (limited) return limited
+      await neutral(() =>
+        magicLink.request(
+          {
+            email,
+            redirectTo: allowedRedirect(settings.redirects, redirectTo),
+            codeChallenge: challenge,
+            clientId,
+            meta: requestMeta(req, requestId, clientId),
+            locale: localeOf(req),
+          },
+          { logger, background: true }
+        )
+      )
+      return { status: 'accepted' as const }
+    },
+  })
+}
+
+/** `POST /magic-link/verify`. */
+export const registerVerifyMagicLinkRoute = (
+  group: RouteGroup,
+  { auth, settings, internal }: RouteContext
+) => {
+  const magicLink = internal.accounts.magicLink!
+  const { cookies } = settings
+
+  group.defineRoute({
+    method: 'post',
+    path: '/magic-link/verify',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Log in with the token of a login link',
+      responses: {
+        400: `${INVALID_TOKEN} Missing or wrong \`codeVerifier\` (\`INVALID_CODE_VERIFIER\`). Rejected by \`users.create()\` (\`SIGN_UP_REJECTED\`).`,
+        401: LOGIN_REJECTED,
+        403: LOGIN_REJECTED,
+        429: TOO_MANY,
+      },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        token: zod.string(),
+        codeVerifier: codeVerifier(zod as typeof z),
+        mode: zod.enum(['body', 'cookie']).optional(),
+      }),
+      response: loginResponse(zod as typeof z),
+    }),
+    handler: async ({ req, res, requestId }) => {
+      const limited = await limitRequest(settings.rateLimits, res, [
+        [
+          'token-checks:ip',
+          settings.rateLimits?.tokenChecks.ip ?? [],
+          clientIp(req),
+        ],
+      ])
+      if (limited) return limited
+      try {
+        const result = await magicLink.verify({
+          token: req.body.token,
+          codeVerifier: req.body.codeVerifier,
+          meta: requestMeta(req, requestId),
+        })
+        const inCookies = req.body.mode === 'cookie' && cookies.enabled
+        if (inCookies) auth.setAuthCookies(res, result.tokens)
+        return {
+          status: result.status,
+          userId: result.userId,
+          ...bodyTokens(cookies, result.tokens, inCookies),
+          ...issuedExpiration(result.tokens),
+        }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}
+
+/** `POST /token`: exchange of a handoff code. */
+export const registerExchangeHandoffRoute = (
+  group: RouteGroup,
+  { auth, settings, internal }: RouteContext
+) => {
+  const handoff = internal.accounts.handoff!
+  const { cookies } = settings
+
+  group.defineRoute({
+    method: 'post',
+    path: '/token',
+    meta: {
+      ...ROUTE_META,
+      summary: 'Exchange a handoff code for a session',
+      responses: {
+        400: 'Unknown, expired or used code (`INVALID_TOKEN`). Missing or wrong `codeVerifier` (`INVALID_CODE_VERIFIER`).',
+        401: LOGIN_REJECTED,
+        403: LOGIN_REJECTED,
+        429: TOO_MANY,
+      },
+    },
+    schema: (zod) => ({
+      body: zod.object({
+        code: zod.string(),
+        codeVerifier: codeVerifier(zod as typeof z),
+        mode: zod.enum(['body', 'cookie']).optional(),
+      }),
+      response: loginResponse(zod as typeof z),
+    }),
+    handler: async ({ req, res, requestId }) => {
+      const limited = await limitRequest(settings.rateLimits, res, [
+        [
+          'token-checks:ip',
+          settings.rateLimits?.tokenChecks.ip ?? [],
+          clientIp(req),
+        ],
+      ])
+      if (limited) return limited
+      try {
+        const result = await handoff.exchange({
+          code: req.body.code,
+          codeVerifier: req.body.codeVerifier,
+          meta: requestMeta(req, requestId),
+        })
+        const inCookies = req.body.mode === 'cookie' && cookies.enabled
+        if (inCookies) auth.setAuthCookies(res, result.tokens)
+        return {
+          status: result.status,
+          userId: result.userId,
+          ...bodyTokens(cookies, result.tokens, inCookies),
+          ...issuedExpiration(result.tokens),
+        }
+      } catch (error) {
+        return routeErrorOf(error)
+      }
+    },
+  })
+}

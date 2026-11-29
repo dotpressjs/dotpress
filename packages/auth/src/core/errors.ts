@@ -27,6 +27,19 @@ export type AuthErrorCode =
   | 'PROVIDER_UNAVAILABLE'
   /** Unknown, suspended or disabled account. */
   | 'ACCOUNT_NOT_FOUND'
+  /** A PKCE `codeVerifier` missing, or not matching the `codeChallenge`. */
+  | 'INVALID_CODE_VERIFIER'
+  /** A handoff code without `codeChallenge`, with `handoff.pkce: 'required'`. */
+  | 'CODE_CHALLENGE_REQUIRED'
+  /** The account gate rejected a login. */
+  | 'ACCOUNT_SUSPENDED'
+  | 'ACCOUNT_DISABLED'
+  /** Password login of an unverified account (`emailVerification.required`). */
+  | 'EMAIL_NOT_VERIFIED'
+  /** `clients.isUserRoleAllowed` refused the client of a login. */
+  | 'CLIENT_NOT_ALLOWED'
+  /** `beforeSession` rejected a login, with `data.reason`. */
+  | 'SESSION_REJECTED'
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -108,6 +121,8 @@ export type AuthRouteErrorCode =
   | 'SIGN_UP_DISABLED'
   /** Rejected by `users.create()`, with `data.reason`. */
   | 'SIGN_UP_REJECTED'
+  /** Rejected by `beforeSession`, with `data.reason`. */
+  | 'SESSION_REJECTED'
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -118,6 +133,10 @@ export type AuthRouteErrorCode =
   | 'EMAIL_TAKEN'
   /** The message could not be delivered. */
   | 'PROVIDER_UNAVAILABLE'
+  /** A PKCE `codeVerifier` missing, or not matching the `codeChallenge`. */
+  | 'INVALID_CODE_VERIFIER'
+  /** A handoff code without `codeChallenge`, with `handoff.pkce: 'required'`. */
+  | 'CODE_CHALLENGE_REQUIRED'
 
 /** Details of the codes that carry some, in the `data` field. */
 export interface AuthRouteErrorData {
@@ -132,6 +151,7 @@ export interface AuthRouteErrorData {
   TOO_MANY_REQUESTS: { retryAfterSeconds: number }
   WEAK_PASSWORD: { rule: PasswordRule }
   SIGN_UP_REJECTED: { reason: string }
+  SESSION_REJECTED: { reason: string }
 }
 
 /** Status and message of each route error code. */
@@ -197,6 +217,7 @@ const CATALOG: Readonly<
   },
   SIGN_UP_DISABLED: { status: 403, message: 'Sign-up is disabled.' },
   SIGN_UP_REJECTED: { status: 400, message: 'The sign-up was rejected.' },
+  SESSION_REJECTED: { status: 403, message: 'The login was rejected.' },
   INVALID_TOKEN: {
     status: 400,
     message: 'This link is invalid or has expired.',
@@ -215,6 +236,14 @@ const CATALOG: Readonly<
     message: 'The message could not be sent. Try again later.',
   },
   SESSION_NOT_FOUND: { status: 404, message: 'Session not found.' },
+  INVALID_CODE_VERIFIER: {
+    status: 400,
+    message: 'The code verifier does not match the code challenge.',
+  },
+  CODE_CHALLENGE_REQUIRED: {
+    status: 400,
+    message: 'A PKCE code challenge is required.',
+  },
 }
 
 /**
@@ -241,16 +270,24 @@ const ROUTE_CODES = new Set<string>([
   'PASSWORD_NOT_SET',
   'EMAIL_TAKEN',
   'PROVIDER_UNAVAILABLE',
+  'INVALID_CODE_VERIFIER',
+  'CODE_CHALLENGE_REQUIRED',
+  'ACCOUNT_SUSPENDED',
+  'ACCOUNT_DISABLED',
+  'EMAIL_NOT_VERIFIED',
+  'SESSION_REJECTED',
 ])
 
 /**
- * The route error of an `AuthError` of the account services; other errors
- * are thrown again (internal errors).
+ * The route error of an `AuthError` of the services; other errors are
+ * thrown again (internal errors).
  */
 export const routeErrorOf = (error: unknown): HttpError => {
-  if (!(error instanceof AuthError) || !ROUTE_CODES.has(error.code)) {
-    throw error
-  }
+  if (!(error instanceof AuthError)) throw error
+  // A refused client answers like a wrong password at login.
+  if (error.code === 'CLIENT_NOT_ALLOWED')
+    return authRouteError('INVALID_LOGIN')
+  if (!ROUTE_CODES.has(error.code)) throw error
   const { status, message } = CATALOG[error.code as AuthRouteErrorCode]
   return new HttpError(
     status,

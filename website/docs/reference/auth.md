@@ -23,7 +23,7 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.touchInterval` | `'5m'` | With the sessions store: the least delay between two writes of `lastActiveAt`. |
 | `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
 | `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
-| `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => HttpError \| void`, after the credentials and the account status check: returning an error rejects the session. |
+| `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => { reject: reason } \| void`, after the first factor and the account status check: returning `{ reject }` rejects the login with `403 SESSION_REJECTED` and `data.reason`. |
 | `messages` | — | `{ send(message, { provider, locale, meta }), timing? }`: delivery of the messages of the account features. See [Messages and links](/auth/messages). |
 | `links` | — | `{ baseUrl, paths?, build? }`: the URLs of the links of the messages. |
 | `redirects` | — | `{ allowed }`: the URLs accepted for `redirectTo`. |
@@ -31,6 +31,8 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `emailVerification` | off | `true`, or `{ required?, ttl?, autoLogin? }`. See [Email verification](/auth/email-verification). |
 | `passwordReset` | off | `true`, or `{ ttl?, revokeSessions?, autoLogin? }`. See [Password reset](/auth/password-reset). |
 | `emailChange` | off | `true`, or `{ ttl?, notifyOldAddress?, revokeSessions? }`. See [Email change](/auth/email-verification#email-change). |
+| `magicLink` | off | `true`, or `{ ttl?, signUp? }`. See [Magic link](/auth/magic-link). |
+| `handoff` | off | `true`, or `{ ttl?, pkce? }`: `POST /auth/token`. See [Handoff codes](/auth/magic-link#handoff-codes). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
 | `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
@@ -99,6 +101,8 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 | `POST /auth/password/forgot`, `POST /auth/password/reset` | `{ email, redirectTo? }`, `{ token, password, mode? }` | See [Password reset](/auth/password-reset). |
 | `POST /auth/password/change` | `{ currentPassword, newPassword }` | With `users.setPasswordHash()`. See [Password change](/auth/password-reset#change). |
 | `POST /auth/email/change`, `POST /auth/email/change/confirm` | `{ newEmail, currentPassword?, redirectTo? }`, `{ token }` | See [Email change](/auth/email-verification#email-change). |
+| `POST /auth/magic-link`, `POST /auth/magic-link/verify` | `{ email, redirectTo?, codeChallenge?, clientId? }`, `{ token, codeVerifier?, mode? }` | `202 { status: 'accepted' }`; the answer of a login. See [Magic link](/auth/magic-link). |
+| `POST /auth/token` | `{ code, codeVerifier?, mode? }` | The answer of a login. See [Handoff codes](/auth/magic-link#handoff-codes). |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -143,6 +147,9 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
 | `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
 | `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change) |
+| `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
+| `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, with `handoff.pkce: 'required'` |
+| `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -177,7 +184,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `passwords.needsRehash(hash)` | Whether a hash comes from a legacy hasher, or from the active one with other parameters. |
 | `passwords.check(password, { email?, username? })` | `{ valid: true }`, or `{ valid: false, rule }` against the policy. |
 | `passwords.change({ userId, currentPassword, newPassword, sessionId? })` | Changes a password and revokes the other sessions. See [Password change](/auth/password-reset#change). |
-| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError` with the code of the route error. |
+| `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |

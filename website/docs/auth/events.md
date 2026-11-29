@@ -54,6 +54,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `password.changed` | `via` (`change`, `reset`) |
 | `user.email_change_requested` | `newEmailHash`: SHA-256 of the new address |
 | `user.email_changed` | —: the addresses are the data of the app |
+| `magic_link.requested` | —: a login link sent; without `userId` for an address without account |
 
 `identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
 

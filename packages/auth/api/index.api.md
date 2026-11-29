@@ -31,6 +31,8 @@ export interface AccountServices {
   emailVerification: EmailVerificationService | undefined
   passwordReset: PasswordResetService | undefined
   emailChange: EmailChangeService | undefined
+  magicLink: MagicLinkService | undefined
+  handoff: HandoffService | undefined
   changePassword: ChangePassword
 }
 
@@ -127,6 +129,13 @@ export type AuthErrorCode =
   | 'EMAIL_TAKEN'
   | 'PROVIDER_UNAVAILABLE'
   | 'ACCOUNT_NOT_FOUND'
+  | 'INVALID_CODE_VERIFIER'
+  | 'CODE_CHALLENGE_REQUIRED'
+  | 'ACCOUNT_SUSPENDED'
+  | 'ACCOUNT_DISABLED'
+  | 'EMAIL_NOT_VERIFIED'
+  | 'CLIENT_NOT_ALLOWED'
+  | 'SESSION_REJECTED'
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -144,6 +153,7 @@ export type AuthEvent =
   | PasswordChangedEvent
   | UserEmailChangeRequestedEvent
   | UserEmailChangedEvent
+  | MagicLinkRequestedEvent
 
 export type AuthMessage =
   | {
@@ -187,6 +197,14 @@ export type AuthMessage =
       userId: string
       newEmail: string
     }
+  | {
+      type: 'magic_link'
+      to: string
+      userId: string | null
+      url: string
+      token: string
+      expiresAt: Date
+    }
 
 export type AuthMessageType = AuthMessage['type']
 
@@ -226,7 +244,7 @@ export interface AuthOptions {
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<HttpError | void> | HttpError | void
+  ) => Promise<SessionRejection | void> | SessionRejection | void
   messages?: MessagesOptions
   links?: LinksOptions
   redirects?: RedirectsOptions
@@ -234,6 +252,8 @@ export interface AuthOptions {
   emailVerification?: EmailVerificationOptions | boolean
   passwordReset?: PasswordResetOptions | boolean
   emailChange?: EmailChangeOptions | boolean
+  magicLink?: MagicLinkOptions | boolean
+  handoff?: HandoffOptions | boolean
 }
 
 export interface AuthPasswords extends PasswordService {
@@ -268,11 +288,14 @@ export type AuthRouteErrorCode =
   | 'WEAK_PASSWORD'
   | 'SIGN_UP_DISABLED'
   | 'SIGN_UP_REJECTED'
+  | 'SESSION_REJECTED'
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
   | 'EMAIL_TAKEN'
   | 'PROVIDER_UNAVAILABLE'
+  | 'INVALID_CODE_VERIFIER'
+  | 'CODE_CHALLENGE_REQUIRED'
 
 export type AuthRouteName =
   | 'login'
@@ -291,6 +314,9 @@ export type AuthRouteName =
   | 'changePassword'
   | 'changeEmail'
   | 'confirmEmailChange'
+  | 'requestMagicLink'
+  | 'verifyMagicLink'
+  | 'exchangeHandoff'
 
 export type AuthServices<O extends AuthOptions> = Service<
   O,
@@ -299,7 +325,9 @@ export type AuthServices<O extends AuthOptions> = Service<
 > &
   Service<O, 'emailVerification', EmailVerificationService> &
   Service<O, 'passwordReset', PasswordResetService> &
-  Service<O, 'emailChange', EmailChangeService>
+  Service<O, 'emailChange', EmailChangeService> &
+  Service<O, 'magicLink', MagicLinkService> &
+  Service<O, 'handoff', HandoffService>
 
 export interface AuthSession {
   readonly userId: string
@@ -449,6 +477,32 @@ export interface EmailVerificationService {
   ): Promise<EmailVerificationResult>
 }
 
+export interface HandoffIssueInput {
+  userId: string
+  method: AuthMethod
+  amr: readonly AmrValue[]
+  clientId?: string
+  identifier?: string
+  codeChallenge?: string
+}
+
+export interface HandoffOptions {
+  ttl?: Duration
+  pkce?: 'required' | 'optional'
+}
+
+export interface HandoffService {
+  issue(input: HandoffIssueInput): Promise<{
+    code: string
+    expiresAt: Date
+  }>
+  exchange(input: {
+    code: string
+    codeVerifier?: string
+    meta?: RequestMeta
+  }): Promise<LoginResult>
+}
+
 export interface HashPasswordOptions {
   hasher?: PasswordHasher
 }
@@ -475,7 +529,8 @@ export interface KeyPairOptions {
   additionalPublicKeys?: readonly (string | AdditionalPublicKey)[]
 }
 
-export type LinkType = 'email_verification' | 'password_reset' | 'email_change'
+export type LinkType =
+  'email_verification' | 'password_reset' | 'email_change' | 'magic_link'
 
 export interface LinksOptions {
   baseUrl?: string
@@ -530,6 +585,12 @@ export interface LoginRateLimits {
   ip?: RateLimits
 }
 
+export interface LoginResult {
+  status: 'authenticated'
+  userId: string
+  tokens: IssuedTokens
+}
+
 export interface LoginSucceededEvent extends EventBase {
   type: 'login.succeeded'
   userId: string
@@ -546,6 +607,34 @@ export interface LoginSuccessEvent {
 }
 
 export type LogoutScope = 'current' | 'all'
+
+export interface MagicLinkOptions {
+  ttl?: Duration
+  signUp?: boolean
+}
+
+export interface MagicLinkRequestedEvent extends EventBase {
+  type: 'magic_link.requested'
+}
+
+export interface MagicLinkService {
+  request(
+    input: {
+      email: string
+      redirectTo?: string
+      codeChallenge?: string
+      clientId?: string
+      meta?: RequestMeta
+      locale?: string
+    },
+    context?: ServiceContext
+  ): Promise<void>
+  verify(input: {
+    token: string
+    codeVerifier?: string
+    meta?: RequestMeta
+  }): Promise<LoginResult>
+}
 
 export interface MessageContext {
   provider: DataProvider
@@ -807,6 +896,10 @@ export interface SessionOptions {
   absoluteTimeout?: Duration | undefined
 }
 
+export interface SessionRejection {
+  reject: string
+}
+
 export type SessionRevocationReason =
   | 'logout'
   | 'logout_all'
@@ -1004,7 +1097,11 @@ export interface UserStore {
 }
 
 export type VerificationPurpose =
-  'email_verification' | 'password_reset' | 'email_change'
+  | 'email_verification'
+  | 'password_reset'
+  | 'email_change'
+  | 'magic_link'
+  | 'login_handoff'
 
 export interface VerificationTokenQuery {
   tokenHash: string

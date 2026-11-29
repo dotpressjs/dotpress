@@ -104,7 +104,7 @@ The session has `method: 'impersonation'` and the `act: { sub }` claim (`ctx.aut
 
 ## Account status
 
-After a valid password, the login checks the account: `users.findAccount(userId)` of the data provider when defined, else the `status` returned by `findUserIdentifiers()`. A `suspended` account gets `403 ACCOUNT_SUSPENDED`, a `disabled` or unknown one `403 ACCOUNT_DISABLED`; a wrong password still gets `401 INVALID_LOGIN`, so the status is never revealed without the password. `beforeSession({ userId, method, amr, clientId, account, meta })` then rejects a session by returning an `HttpError`.
+After a valid password, the login checks the account: `users.findAccount(userId)` of the data provider when defined, else the `status` returned by `findUserIdentifiers()`. A `suspended` account gets `403 ACCOUNT_SUSPENDED`, a `disabled` or unknown one `403 ACCOUNT_DISABLED`; a wrong password still gets `401 INVALID_LOGIN`, so the status is never revealed without the password. `beforeSession({ userId, method, amr, clientId, account, meta })` then rejects a session by returning `{ reject: reason }`: the login answers `403 SESSION_REJECTED` with `data.reason`.
 
 ## Logout
 

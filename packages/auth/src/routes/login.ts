@@ -1,5 +1,5 @@
 import type { RouteGroup } from '@dotpress/core'
-import { authRouteError } from '../core/errors.js'
+import { authRouteError, routeErrorOf } from '../core/errors.js'
 import type { LoginFailureReason } from '../core/events.js'
 import {
   countAttempt,
@@ -60,7 +60,7 @@ export const registerLoginRoute = (
       summary: 'Log in with a username and a password',
       responses: {
         401: 'Invalid credentials (`INVALID_LOGIN`).',
-        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession`.',
+        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`).',
         429: 'Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header.',
       },
     },
@@ -228,7 +228,7 @@ export const registerLoginRoute = (
           )
           await settings.onLoginFailed?.({ ...event, errorType: reason })
         }
-        return outcome.error
+        return routeErrorOf(outcome.error)
       }
       const { tokens } = outcome
 

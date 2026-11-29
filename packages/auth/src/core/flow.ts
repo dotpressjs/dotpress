@@ -1,4 +1,4 @@
-import type { HttpError, Logger } from '@dotpress/core'
+import type { Logger } from '@dotpress/core'
 import type {
   AccountStatus,
   AmrValue,
@@ -8,7 +8,7 @@ import type {
   RequestMeta,
   ResolvedAuthOptions,
 } from '../types.js'
-import { authRouteError } from './errors.js'
+import { AuthError } from './errors.js'
 import type { RecordEvent, RunStep } from './events.js'
 import type { SessionService } from './session-service.js'
 
@@ -35,7 +35,11 @@ export type FlowOutcome =
   | { status: 'authenticated'; tokens: IssuedTokens }
   | {
       status: 'rejected'
-      error: HttpError
+      /**
+       * `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, or
+       * `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
+       */
+      error: AuthError
       /** Set when the account gate rejected the login. */
       reason?: GateReason
     }
@@ -106,7 +110,7 @@ export const createAuthenticationFlow = (
     if (gate) {
       return {
         status: 'rejected',
-        error: authRouteError(gate.code),
+        error: new AuthError(gate.code),
         reason: gate.reason,
       }
     }
@@ -119,7 +123,19 @@ export const createAuthenticationFlow = (
       account,
       meta: context.meta,
     })
-    if (rejected) return { status: 'rejected', error: rejected }
+    if (rejected) {
+      if (typeof rejected.reject !== 'string' || rejected.reject === '') {
+        throw new TypeError(
+          'beforeSession(): reject must be a non-empty string.'
+        )
+      }
+      return {
+        status: 'rejected',
+        error: new AuthError('SESSION_REJECTED', {
+          data: { reason: rejected.reject },
+        }),
+      }
+    }
 
     const tokens = await run(context, async (provider, record) => {
       const issued = await sessions.start(

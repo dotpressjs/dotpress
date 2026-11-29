@@ -13,13 +13,17 @@ import type { AuthEvent } from './core/events.js'
 import type {
   EmailChangeOptions,
   EmailVerificationOptions,
+  HandoffOptions,
   LinksOptions,
+  MagicLinkOptions,
   MessagesOptions,
   NewUser,
   PasswordResetOptions,
   RedirectsOptions,
   ResolvedEmailChangeOptions,
   ResolvedEmailVerificationOptions,
+  ResolvedHandoffOptions,
+  ResolvedMagicLinkOptions,
   ResolvedMessagesOptions,
   ResolvedPasswordResetOptions,
   ResolvedSignUpOptions,
@@ -664,6 +668,12 @@ export interface BeforeSessionEvent {
   meta: RequestMeta
 }
 
+/** Rejection of a login by `beforeSession`. */
+export interface SessionRejection {
+  /** Code of the app, returned in `data.reason`: `OUTSIDE_WORKING_HOURS`… */
+  reject: string
+}
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -752,13 +762,14 @@ export interface AuthOptions {
     input: ClaimsInput
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
   /**
-   * Called after a valid first factor (password) and the account gate,
-   * before the session starts: return an `HttpError` to reject the
-   * login (a workspace policy, a time window…).
+   * Called after a valid first factor and the account gate, before the
+   * session starts: return `{ reject: reason }` to reject the login (a
+   * workspace policy, a time window…). The route answers `403
+   * SESSION_REJECTED` with `data.reason`.
    */
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<HttpError | void> | HttpError | void
+  ) => Promise<SessionRejection | void> | SessionRejection | void
   /**
    * Delivery of the messages of the account features (verification,
    * reset, email change links). Required by these features.
@@ -776,6 +787,13 @@ export interface AuthOptions {
   passwordReset?: PasswordResetOptions | boolean
   /** `POST /auth/email/change` and `/auth/email/change/confirm`. Off by default. */
   emailChange?: EmailChangeOptions | boolean
+  /** `POST /auth/magic-link` and `/auth/magic-link/verify`. Off by default. */
+  magicLink?: MagicLinkOptions | boolean
+  /**
+   * `POST /auth/token`: exchange of the one-time codes of the redirect
+   * flows (`auth.handoff.issue()`). Off by default.
+   */
+  handoff?: HandoffOptions | boolean
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -818,6 +836,8 @@ export interface ResolvedAuthOptions extends Required<
     | 'emailVerification'
     | 'passwordReset'
     | 'emailChange'
+    | 'magicLink'
+    | 'handoff'
   >
 > {
   /** In seconds. */
@@ -848,6 +868,8 @@ export interface ResolvedAuthOptions extends Required<
   emailVerification: ResolvedEmailVerificationOptions | undefined
   passwordReset: ResolvedPasswordResetOptions | undefined
   emailChange: ResolvedEmailChangeOptions | undefined
+  magicLink: ResolvedMagicLinkOptions | undefined
+  handoff: ResolvedHandoffOptions | undefined
 }
 
 /**

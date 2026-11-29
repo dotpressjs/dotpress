@@ -140,6 +140,14 @@ export interface UserEmailChangedEvent extends EventBase {
   userId: string
 }
 
+/**
+ * A login link sent. Without `userId` for an address without account
+ * (`magicLink.signUp`).
+ */
+export interface MagicLinkRequestedEvent extends EventBase {
+  type: 'magic_link.requested'
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -156,6 +164,7 @@ export type AuthEvent =
   | PasswordChangedEvent
   | UserEmailChangeRequestedEvent
   | UserEmailChangedEvent
+  | MagicLinkRequestedEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

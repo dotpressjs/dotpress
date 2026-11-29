@@ -421,6 +421,38 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(results.filter(Boolean)).toHaveLength(1)
       })
 
+      it('stores tokens without user, replaced within their scope', async () => {
+        if (!provider.tokens) return
+        const scope = `conformance-${crypto.randomUUID()}@example.com`
+        const first = newLinkToken({
+          purpose: 'magic_link',
+          userId: null,
+          scope,
+        })
+        const other = newLinkToken({
+          purpose: 'magic_link',
+          userId: null,
+          scope: `other-${scope}`,
+        })
+        const second = newLinkToken({
+          purpose: 'magic_link',
+          userId: null,
+          scope,
+          payload: { codeChallenge: 'challenge' },
+        })
+        await provider.tokens.create(first)
+        await provider.tokens.create(other)
+        await provider.tokens.create(second)
+
+        expect(await provider.tokens.find(query(first))).toBeUndefined()
+        expect(await provider.tokens.find(query(other))).toBeDefined()
+        expect(await provider.tokens.consume(query(second))).toMatchObject({
+          userId: null,
+          scope,
+          payload: { codeChallenge: 'challenge' },
+        })
+      })
+
       it('ignores expired tokens, and tokens of another purpose', async () => {
         if (!provider.tokens) return
         const token = newLinkToken()

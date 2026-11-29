@@ -49,6 +49,9 @@ The features beyond login read and write more: optional stores, objects of the d
 | | `setEmail(userId, email)` | [Email change](./email-verification#email-change): `'updated'`, or `'taken'` (unique constraint) |
 | `sessions` | `create`, `find`, `listByUser`, `update`, `revoke`, `revokeByUser` | [Session records](./sessions#the-sessions-store) |
 | `tokens` | `create`, `find`, `consume`, `invalidate` | The links of the [messages](./messages) |
+| | `recordFailedAttempt(id)`, `update(id, payload)` | The codes of [MFA](./mfa): a wrong code counts an attempt, a sent code is kept (hashed) in the payload |
+| `mfa` | `listFactors`, `createFactor`, `verifyFactor`, `setPrimary`, `deleteFactor`, `touchFactor`, `replaceRecoveryCodes`, `useRecoveryCode`, `countRecoveryCodes`, `deleteRecoveryCodes` | [Multi-factor authentication](./mfa) |
+| `trustedDevices` | `create`, `findValid`, `list`, `revoke`, `revokeAll` | [Trusted devices](./mfa#trusted-devices), with `mfa.trustedDevices` |
 
 `findAccount()` and `findByEmail()` return `{ userId, email, emailVerified, status, hasPassword, passwordHash }`.
 
@@ -75,6 +78,15 @@ CREATE TABLE verification_tokens (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
+
+The `mfa` store keeps the factors and the recovery codes:
+
+- A factor is `{ id, userId, type, label, secret, phoneNumber, primary, verifiedAt, createdAt, lastUsedAt, lastUsedStep }`. `secret` is the TOTP secret, encrypted with `secrets.keys`.
+- `setPrimary()` and `verifyFactor(id, at, { makePrimary })` leave one primary factor per user.
+- `touchFactor(id, { lastUsedAt, lastUsedStep? })` records a use. With `lastUsedStep`, it writes only when the stored step is lower, and returns `false` otherwise: a conditional `UPDATE … WHERE last_used_step IS NULL OR last_used_step < $step` blocks the replay of a TOTP code.
+- The recovery codes are stored as keyed hashes. `useRecoveryCode(userId, hashes, at)` marks as used the unused code whose hash is one of `hashes` (one per key), atomically, and returns `{ remaining }`, or `undefined`.
+
+The `trustedDevices` store keeps the devices by the SHA-256 of their token: `findValid({ userId, tokenHash, at })` returns a device neither expired nor revoked.
 
 `describeDataProvider()` checks the stores the data provider defines.
 

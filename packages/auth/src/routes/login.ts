@@ -1,10 +1,12 @@
 import type { RouteGroup } from '@dotpress/core'
 import { authRouteError } from '../core/errors.js'
-import { sha256 } from '../core/secrets.js'
-import type {
-  LoginFailedEvent,
-  ResolvedLoginThrottleOptions,
-} from '../types.js'
+import {
+  countAttempt,
+  countFailure,
+  countersOf,
+  resetCounters,
+} from '../core/rate-limits.js'
+import type { LoginFailedEvent, ResolvedRateLimits } from '../types.js'
 import {
   ROUTE_META,
   bodyTokens,
@@ -14,27 +16,26 @@ import {
 } from './shared.js'
 
 /**
- * Counters of the login throttle for an attempt. The username is
- * normalized (letter case, spaces), and the keys are hashed: bounded size,
- * and no personal data in the store.
+ * Counters of the login limits for an attempt, the username normalized
+ * (letter case, spaces). The `usernameAndIp` ones are reset by a success.
  */
-const loginThrottleKeys = async (
-  throttle: ResolvedLoginThrottleOptions,
+const loginCounters = async (
+  limits: ResolvedRateLimits['login'],
   username: string,
   ipAddress: string
 ) => {
   const normalized = username.trim().toLowerCase()
-  const { usernameAndIp, username: perUsername } = throttle.limits
-  return {
-    usernameAndIp: usernameAndIp && {
-      key: `dotpress:login:username-ip:${await sha256(`${normalized}\n${ipAddress}`)}`,
-      limit: usernameAndIp,
-    },
-    username: perUsername && {
-      key: `dotpress:login:username:${await sha256(normalized)}`,
-      limit: perUsername,
-    },
-  }
+  const [usernameAndIp, perUsername, perIp] = await Promise.all([
+    countersOf(
+      'login:username-ip',
+      limits.usernameAndIp,
+      `${normalized}\n${ipAddress}`
+    ),
+    countersOf('login:username', limits.username, normalized),
+    // Without address (local requests), there is no client to count.
+    countersOf('login:ip', ipAddress ? limits.ip : [], ipAddress),
+  ])
+  return { usernameAndIp, all: [...usernameAndIp, ...perUsername, ...perIp] }
 }
 
 /** `POST /login`: password login. */
@@ -44,10 +45,8 @@ export const registerLoginRoute = (
 ) => {
   const { dataProvider, cookies, clients } = settings
 
-  const loginFailed = async (event: LoginFailedEvent) => {
-    await settings.onLoginFailed?.(event)
-    return authRouteError('INVALID_LOGIN')
-  }
+  const rateLimits = settings.rateLimits
+  const noCounters = { usernameAndIp: [], all: [] }
 
   group.defineRoute({
     method: 'post',
@@ -90,37 +89,28 @@ export const registerLoginRoute = (
         ipAddress: clientIp(req),
       }
 
-      // Brute force protection, before any password check: the attempt
-      // is counted first (atomic increment), so that parallel attempts
-      // cannot pass before the counter is updated.
-      const throttle = settings.loginThrottle
-      const counters =
-        throttle &&
-        (await loginThrottleKeys(throttle, username, event.ipAddress))
-      if (throttle && counters) {
-        let retryAfter = 0
-        for (const counter of [counters.usernameAndIp, counters.username]) {
-          if (!counter) continue
-          const state = await throttle.store.increment(
-            counter.key,
-            counter.limit.window
-          )
-          if (state.count > counter.limit.max) {
-            retryAfter = Math.max(
-              retryAfter,
-              Math.ceil((state.resetAt.getTime() - Date.now()) / 1000),
-              1
-            )
-          }
-        }
-        if (retryAfter > 0) {
-          await settings.onLoginFailed?.({
-            ...event,
-            errorType: 'too_many_attempts',
-          })
-          res.setHeader('retry-after', String(retryAfter))
-          return authRouteError('TOO_MANY_LOGIN_ATTEMPTS')
-        }
+      // Brute force protection, before any password check. The attempts
+      // are counted first (atomic increment), so that parallel attempts
+      // cannot pass before the counters are updated.
+      const counters = rateLimits
+        ? await loginCounters(rateLimits.login, username, event.ipAddress)
+        : noCounters
+      const retryAfter = rateLimits
+        ? await countAttempt(rateLimits.store, counters.all)
+        : 0
+      if (retryAfter > 0) {
+        await settings.onLoginFailed?.({
+          ...event,
+          errorType: 'too_many_attempts',
+        })
+        res.setHeader('retry-after', String(retryAfter))
+        return authRouteError('TOO_MANY_LOGIN_ATTEMPTS')
+      }
+
+      const loginFailed = async (failure: LoginFailedEvent) => {
+        if (rateLimits) await countFailure(rateLimits.store, counters.all)
+        await settings.onLoginFailed?.(failure)
+        return authRouteError('INVALID_LOGIN')
       }
 
       const rejected = await settings.beforeLogin?.({ ...event, req })
@@ -158,10 +148,10 @@ export const registerLoginRoute = (
         clientId: clients ? clientId : undefined,
       })
 
-      // A successful login clears the counter of this client only: a
+      // A successful login clears the counters of this client only: a
       // distributed attack on the account keeps being counted.
-      if (throttle && counters?.usernameAndIp) {
-        await throttle.store.reset(counters.usernameAndIp.key)
+      if (rateLimits) {
+        await resetCounters(rateLimits.store, counters.usernameAndIp)
       }
 
       await settings.onLoginSuccess?.({ ...event, userId: user.userId })

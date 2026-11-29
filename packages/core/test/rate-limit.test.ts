@@ -28,6 +28,24 @@ describe('createMemoryRateLimitStore()', () => {
     expect((await store.increment('a', 60)).count).toBe(1)
   })
 
+  it('reads a counter without counting a hit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    const store = createMemoryRateLimitStore()
+
+    expect(await store.peek!('a')).toBeUndefined()
+    await store.increment('a', 60)
+    expect(await store.peek!('a')).toEqual({
+      count: 1,
+      resetAt: new Date(Date.UTC(2026, 0, 1, 0, 1)),
+    })
+    expect((await store.increment('a', 60)).count).toBe(2)
+
+    // An expired counter reads as missing.
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 1))
+    expect(await store.peek!('a')).toBeUndefined()
+  })
+
   it('bounds the number of counters, purging expired ones first', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.UTC(2026, 0, 1))

@@ -91,15 +91,13 @@ describe('createAuth()', () => {
         { clients: { allowed: ['app'], sessions: { app: { idle: 60 } } } },
         'clients.sessions.app.idle',
       ],
-      [{ loginThrottle: { limit: {} } }, 'loginThrottle.limit'],
+      [{ rateLimits: { logins: {} } }, 'rateLimits.logins'],
       [
-        { loginThrottle: { limits: { ip: { max: 1, window: 60 } } } },
-        'loginThrottle.limits.ip',
+        { rateLimits: { login: { username: { max: 1, windows: 60 } } } },
+        'rateLimits.login.username.windows',
       ],
-      [
-        { loginThrottle: { limits: { username: { max: 1, windows: 60 } } } },
-        'loginThrottle.limits.username.windows',
-      ],
+      [{ password: { policy: { minLenght: 8 } } }, 'password.policy.minLenght'],
+      [{ secrets: { key: [] } }, 'secrets.key'],
     ] as const) {
       expect(() => authWith(settings as never)).toThrow(
         new TypeError(`createAuth(): unknown option "${option}".`)
@@ -121,14 +119,18 @@ describe('createAuth()', () => {
       accessTokenTTL: '15m',
       session: { idleTimeout: '7d', absoluteTimeout: '30d' },
       refreshTokenReuseInterval: '1500ms',
-      loginThrottle: { limits: { username: { max: 10, window: '1h' } } },
+      rateLimits: { login: { username: { max: 10, window: '1h' } } },
     })
 
     expect(settingsOf(auth)).toMatchObject({
       accessTokenTTL: 900,
       session: { idleTimeout: 7 * DAY, absoluteTimeout: 30 * DAY },
       refreshTokenReuseInterval: 2,
-      loginThrottle: { limits: { username: { max: 10, window: HOUR } } },
+      rateLimits: {
+        login: {
+          username: [{ max: 10, window: HOUR, count: 'attempts' }],
+        },
+      },
     })
     expect(() => authWith({ accessTokenTTL: '0.2s' })).toThrow(
       new RangeError('createAuth(): accessTokenTTL must be at least 1 second.')

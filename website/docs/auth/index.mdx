@@ -101,7 +101,7 @@ Use the cookie mode with `accessTokenInCookie`. A token stored in `localStorage`
 The auth service works in scripts and workers too:
 
 ```ts
-const hash = await auth.hashPassword(password)
+const hash = await auth.passwords.hash(password)
 const { accessToken, refreshToken } = await auth.generateTokensForUser({ userId })
 const session = await auth.verifyAccessToken(accessToken)
 ```

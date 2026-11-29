@@ -5,6 +5,11 @@ import type {
   PluginCors,
   RateLimitStore,
 } from '@dotpress/core'
+import type { PasswordHasher } from './password/hasher.js'
+import type { PasswordPolicyOptions } from './password/policy.js'
+import type { ResolvedPasswordOptions } from './password/service.js'
+import type { SecretKeyMaterial } from './core/secrets.js'
+import type { AuthEvent } from './core/events.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -131,7 +136,7 @@ export type LoginErrorType =
   | 'invalid_username'
   | 'invalid_password'
   | 'invalid_role'
-  /** Blocked by the login throttle, before checking the password. */
+  /** Blocked by a login rate limit, before checking the password. */
   | 'too_many_attempts'
 
 export interface LoginFailedEvent {
@@ -151,49 +156,68 @@ export interface BeforeLoginEvent {
   req: DotpressRequest
 }
 
-/** At most `max` failed logins per `window`. */
+/** At most `max` attempts, or failures, per `window`, for one key. */
 export interface RateLimit {
   max: number
   /** A number of seconds, or a duration like `'1m'` or `'1h'`. */
   window: Duration
+  /**
+   * What the counter counts. `'attempts'` (default): every attempt,
+   * counted before it is evaluated, so that parallel attempts cannot pass
+   * the limit. `'failures'`: failed attempts only, so that successful
+   * users never consume it; parallel attempts may exceed `max` by the
+   * number in flight. Needs a store with `peek()`.
+   */
+  count?: 'attempts' | 'failures'
+}
+
+/**
+ * The limits of one key: a limit, several windows that must all pass
+ * (bursts and sustained abuse), or `false` to disable the counter.
+ */
+export type RateLimits =
+  RateLimit | readonly [RateLimit, ...RateLimit[]] | false
+
+/**
+ * Login limits, counted whether the account exists or not. The keys are
+ * hashed, and the username normalized (letter case, spaces).
+ */
+export interface LoginRateLimits {
+  /**
+   * Against brute force from one client, without letting others block
+   * the account. Defaults to 5 attempts per minute, reset by a success.
+   */
+  usernameAndIp?: RateLimits
+  /**
+   * Against distributed brute force on an account. Defaults to 100
+   * attempts per hour (NIST SP 800-63B).
+   */
+  username?: RateLimits
+  /** Against one client trying many accounts. Off by default. */
+  ip?: RateLimits
+}
+
+/** Rate limits of the authentication routes. */
+export interface RateLimitsOptions {
+  /**
+   * Counters storage. Defaults to an in-memory store, for a single
+   * instance: use a shared store (Redis, database) with several instances.
+   */
+  store?: RateLimitStore
+  /** Limits of `POST /auth/login`. */
+  login?: LoginRateLimits
 }
 
 /** A rate limit, with its window in seconds. */
 export interface ResolvedRateLimit {
   max: number
   window: number
+  count: 'attempts' | 'failures'
 }
 
-/**
- * Login throttle: failed logins are counted per username and IP address,
- * and per username, whether the account exists or not.
- */
-export interface LoginThrottleOptions {
-  /**
-   * Counters storage. Defaults to an in-memory store, for a single
-   * instance: use a shared store (Redis, database) with several instances.
-   */
-  store?: RateLimitStore
-  limits?: {
-    /**
-     * Against brute force from one client, without letting others block
-     * the account. Defaults to 5 per minute; `false` disables it.
-     */
-    usernameAndIp?: RateLimit | false
-    /**
-     * Against distributed brute force on an account. Defaults to 100 per
-     * hour (NIST 800-63B); `false` disables it.
-     */
-    username?: RateLimit | false
-  }
-}
-
-export interface ResolvedLoginThrottleOptions {
+export interface ResolvedRateLimits {
   store: RateLimitStore
-  limits: {
-    usernameAndIp: ResolvedRateLimit | undefined
-    username: ResolvedRateLimit | undefined
-  }
+  login: Readonly<Record<keyof LoginRateLimits, readonly ResolvedRateLimit[]>>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -296,11 +320,24 @@ export interface DataProvider {
   isSessionRevoked?(sessionId: string): Promise<boolean>
   /**
    * Optional. Stores a new hash of the password of a user, computed at
-   * login when the stored hash has another cost than `passwordHashRounds`
-   * (for example after raising it). Errors are logged, and do not fail
-   * the login.
+   * login when the stored hash comes from a legacy hasher, or from the
+   * active one with other parameters (for example a raised bcrypt cost).
+   * Errors are logged, and do not fail the login.
    */
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  /**
+   * Optional. Runs `fn` in a transaction of the database, with a data
+   * provider bound to it. Dotpress runs each step that writes several
+   * records (refresh token rotation, logout, events) through it, and makes
+   * every call of the step on the provider it receives. Without it, each
+   * method must be atomic on its own.
+   */
+  transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
+  /**
+   * Optional. Stores an event (audit log, outbox), inside the transaction
+   * of its step: an error fails the step.
+   */
+  recordEvent?(event: AuthEvent): Promise<void>
 }
 
 /**
@@ -381,26 +418,27 @@ export interface AuthOptions {
   onLoginFailed?: (event: LoginFailedEvent) => void | Promise<void>
   onLoginSuccess?: (event: LoginSuccessEvent) => void | Promise<void>
   /**
-   * Login throttle (brute force protection), enabled by default. `false`
-   * disables it, when the infrastructure (gateway, WAF) already limits
-   * `/auth/login`.
+   * Rate limits (brute force protection), enabled by default. `false`
+   * disables them, when the infrastructure (gateway, WAF) already limits
+   * the authentication routes.
    */
-  loginThrottle?: LoginThrottleOptions | false
+  rateLimits?: RateLimitsOptions | false
   /**
-   * Called before checking the password, after the login throttle: return
+   * Called before checking the password, after the rate limits: return
    * an error (`tooManyRequestsError()`, `forbiddenError()`…) to reject the
    * attempt, for example to require a CAPTCHA or to block an IP address.
    */
   beforeLogin?: (
     event: BeforeLoginEvent
   ) => Promise<HttpError | void> | HttpError | void
+  /** Password hashing and policy. */
+  password?: PasswordOptions
   /**
-   * bcrypt cost of `hashPassword()`, and of the dummy hash compared when
-   * the user is unknown or has no password, so that every login takes the
-   * same time. Hashes with another cost are upgraded at login when
-   * `DataProvider.updatePasswordHash()` is defined. Defaults to 12.
+   * Keys of the secrets that Dotpress encrypts or hashes before they reach
+   * the data provider (TOTP seeds, recovery codes, state cookies). Required
+   * by the features that store such secrets.
    */
-  passwordHashRounds?: number
+  secrets?: SecretsOptions
   /**
    * Writes the `username` claim in the access tokens. Defaults to `false`:
    * a username is often an email address, readable by anyone holding the
@@ -421,6 +459,12 @@ export interface AuthOptions {
    * stolen. Errors thrown by the hook are ignored.
    */
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
+  /**
+   * Called with each event, after its step is committed: logs, metrics.
+   * Best effort: errors are logged and ignored. Use
+   * `dataProvider.recordEvent()` for durable records.
+   */
+  onEvent?: (event: AuthEvent) => void | Promise<void>
   /**
    * Roles of a user, checked by `requireRole()`. Defaults to its `roles`
    * array, or to its `role` string.
@@ -446,14 +490,17 @@ export interface AuthInitOptions {
 export interface ResolvedAuthOptions extends Required<
   Omit<
     AuthOptions,
+    | 'password'
+    | 'secrets'
     | 'cookies'
     | 'clients'
     | 'session'
     | 'onLoginFailed'
     | 'onLoginSuccess'
-    | 'loginThrottle'
+    | 'rateLimits'
     | 'beforeLogin'
     | 'onRefreshTokenReuse'
+    | 'onEvent'
     | 'accessTokenTTL'
     | 'refreshTokenReuseInterval'
   >
@@ -469,9 +516,63 @@ export interface ResolvedAuthOptions extends Required<
   session: ResolvedSessionOptions
   onLoginFailed: AuthOptions['onLoginFailed']
   onLoginSuccess: AuthOptions['onLoginSuccess']
-  loginThrottle: ResolvedLoginThrottleOptions | undefined
+  rateLimits: ResolvedRateLimits | undefined
   beforeLogin: AuthOptions['beforeLogin']
   onRefreshTokenReuse: AuthOptions['onRefreshTokenReuse']
+  onEvent: AuthOptions['onEvent']
+  password: ResolvedPasswordOptions
+  /** Decoded keys of the `secrets` setting, when set. */
+  secrets: readonly SecretKeyMaterial[] | undefined
+}
+
+/**
+ * A key of the `secrets` setting: 32 random bytes, base64 encoded
+ * (`openssl rand -base64 32`).
+ */
+export interface SecretKey {
+  /** Identifier stored with the values the key protects: never reuse one. */
+  id: string
+  key: string
+}
+
+export interface SecretsOptions {
+  /**
+   * The first key encrypts and hashes new values; every key decrypts and
+   * verifies (rotation). Removing a key makes the values it protects
+   * unreadable.
+   */
+  keys: readonly [SecretKey, ...SecretKey[]]
+}
+
+/** The request that triggered an operation, in the events. */
+export interface RequestMeta {
+  /** Client IP address; empty for local requests. */
+  ipAddress: string
+  userAgent: string
+  /** Request identifier of the app (`x-request-id`). */
+  requestId: string
+  /** `clientId` sent with the request, if any. */
+  clientId: string | undefined
+}
+
+export interface PasswordOptions {
+  /**
+   * Hasher of new passwords, and of the dummy hash compared when the user
+   * is unknown or has no password, so that every login takes the same
+   * time. Defaults to `createBcryptHasher()` (cost 12); prefer
+   * `createArgon2idHasher()` of `@dotpress/auth/argon2` on Node.js 24.7 or
+   * later.
+   */
+  hasher?: PasswordHasher
+  /**
+   * Hashers accepted to verify existing hashes only, for example
+   * `createBcryptHasher()` after moving to argon2id. A successful login
+   * hashes the password again with `hasher` when
+   * `DataProvider.updatePasswordHash()` is defined.
+   */
+  legacyHashers?: readonly PasswordHasher[]
+  /** Rules of `auth.passwords.check()`. */
+  policy?: PasswordPolicyOptions
 }
 
 export interface TokenPair {

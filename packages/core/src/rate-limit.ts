@@ -21,6 +21,12 @@ export interface RateLimitStore {
   increment(key: string, windowSeconds: number): Promise<RateLimitState>
   /** Deletes the counter of a key. */
   reset(key: string): Promise<void>
+  /**
+   * Optional. State of the counter of a key, without counting a hit;
+   * `undefined` when it is missing or expired. Rate limits that count
+   * failures only (`count: 'failures'` of `@dotpress/auth`) need it.
+   */
+  peek?(key: string): Promise<RateLimitState | undefined>
 }
 
 export interface MemoryRateLimitStoreOptions {
@@ -81,6 +87,13 @@ export const createMemoryRateLimitStore = (
 
     async reset(key) {
       counters.delete(key)
+    },
+
+    async peek(key) {
+      const current = counters.get(key)
+      return current && current.resetAt.getTime() > Date.now()
+        ? { ...current }
+        : undefined
     },
   }
 }

@@ -58,13 +58,7 @@ export interface Auth {
   ): void
   clearAuthCookies(res: DotpressResponse): void
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
-  hashPassword(password: string): Promise<string>
-  passwordNeedsRehash(passwordHash: string): boolean
-  rehashPassword(password: string): Promise<string>
-  verifyPassword(
-    password: string,
-    passwordHash: string | null | undefined
-  ): Promise<boolean>
+  readonly passwords: PasswordService
 }
 
 export interface AuthCookieOptions {
@@ -94,6 +88,18 @@ export type AuthErrorCode =
   | 'REFRESH_TOKEN_REUSED'
   | 'SESSION_REVOKED'
 
+export type AuthEvent =
+  | LoginSucceededEvent
+  | LoginFailureEvent
+  | LoginLockedEvent
+  | PasswordRehashedEvent
+  | SessionCreatedEvent
+  | SessionRevokedEvent
+  | SessionRevokedAllEvent
+  | SessionTokenReuseDetectedEvent
+
+export type AuthMethod = 'password' | 'token'
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -105,20 +111,22 @@ export interface AuthOptions {
   clients?: ClientOptions
   onLoginFailed?: (event: LoginFailedEvent) => void | Promise<void>
   onLoginSuccess?: (event: LoginSuccessEvent) => void | Promise<void>
-  loginThrottle?: LoginThrottleOptions | false
+  rateLimits?: RateLimitsOptions | false
   beforeLogin?: (
     event: BeforeLoginEvent
   ) => Promise<HttpError | void> | HttpError | void
-  passwordHashRounds?: number
+  password?: PasswordOptions
+  secrets?: SecretsOptions
   usernameClaim?: boolean
   refreshTokenReuseInterval?: Duration
   onRefreshTokenReuse?: (event: RefreshTokenReuseEvent) => void | Promise<void>
+  onEvent?: (event: AuthEvent) => void | Promise<void>
   getUserRoles?: (user: AuthUser) => readonly string[]
 }
 
 export interface AuthPluginOptions {
   prefix?: string
-  routes?: boolean
+  routes?: boolean | Partial<Record<AuthRouteName, boolean>>
   jwks?: boolean
 }
 
@@ -133,6 +141,8 @@ export type AuthRouteErrorCode =
   | 'NO_REFRESH_TOKEN'
   | 'NO_ACCESS_TOKEN'
   | 'CROSS_ORIGIN_REQUEST'
+
+export type AuthRouteName = 'login' | 'refresh' | 'me' | 'restore' | 'logout'
 
 export interface AuthSession {
   readonly userId: string
@@ -149,6 +159,10 @@ export interface AuthUser {}
 export interface AuthenticatedContext {
   user: AuthUser
   auth: AuthSession
+}
+
+export interface BcryptHasherOptions {
+  rounds?: number
 }
 
 export interface BeforeLoginEvent {
@@ -179,6 +193,12 @@ export interface DataProvider {
   findUserIdentifiers(username: string): Promise<UserIdentifiers | undefined>
   isSessionRevoked?(sessionId: string): Promise<boolean>
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
+  recordEvent?(event: AuthEvent): Promise<void>
+}
+
+export interface HashPasswordOptions {
+  hasher?: PasswordHasher
 }
 
 export interface IssuedTokens extends TokenPair {
@@ -204,19 +224,40 @@ export interface LoginFailedEvent {
   ipAddress: string
 }
 
+export interface LoginFailureEvent extends EventBase {
+  type: 'login.failed'
+  method: AuthMethod
+  reason: LoginFailureReason
+  identifierHash: string
+}
+
+export type LoginFailureReason =
+  'unknown_user' | 'invalid_password' | 'invalid_role' | 'locked'
+
+export interface LoginLockedEvent extends EventBase {
+  type: 'login.locked'
+  identifierHash: string
+}
+
+export interface LoginRateLimits {
+  usernameAndIp?: RateLimits
+  username?: RateLimits
+  ip?: RateLimits
+}
+
+export interface LoginSucceededEvent extends EventBase {
+  type: 'login.succeeded'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  clientId: string | undefined
+}
+
 export interface LoginSuccessEvent {
   userId: string
   username: string
   clientId: string
   ipAddress: string
-}
-
-export interface LoginThrottleOptions {
-  store?: RateLimitStore
-  limits?: {
-    usernameAndIp?: RateLimit | false
-    username?: RateLimit | false
-  }
 }
 
 export type LogoutScope = 'current' | 'all'
@@ -229,13 +270,74 @@ export interface NewRefreshToken {
   expiresAt: Date
 }
 
-export interface PasswordHashOptions {
-  rounds?: number
+export type PasswordCheck =
+  | {
+      valid: true
+    }
+  | {
+      valid: false
+      rule: PasswordRule
+    }
+
+export interface PasswordHasher {
+  readonly id: string
+  hash(password: string): Promise<string>
+  verify(password: string, hash: string): Promise<boolean>
+  owns(hash: string): boolean
+  needsRehash(hash: string): boolean
+  readonly maxBytes?: number
+}
+
+export interface PasswordIdentifiers {
+  email?: string | undefined
+  username?: string | undefined
+}
+
+export interface PasswordOptions {
+  hasher?: PasswordHasher
+  legacyHashers?: readonly PasswordHasher[]
+  policy?: PasswordPolicyOptions
+}
+
+export interface PasswordPolicyOptions {
+  minLength?: number
+  maxLength?: number
+  forbidIdentifier?: boolean
+  isCompromised?: (password: string) => boolean | Promise<boolean>
+}
+
+export interface PasswordRehashedEvent extends EventBase {
+  type: 'password.rehashed'
+  userId: string
+  fromHasher: string
+  toHasher: string
+}
+
+export type PasswordRule =
+  'min_length' | 'max_length' | 'contains_identifier' | 'compromised'
+
+export interface PasswordService {
+  hash(password: string): Promise<string>
+  verify(password: string, hash: string | null | undefined): Promise<boolean>
+  needsRehash(hash: string): boolean
+  check(
+    password: string,
+    identifiers?: PasswordIdentifiers
+  ): Promise<PasswordCheck>
 }
 
 export interface RateLimit {
   max: number
   window: Duration
+  count?: 'attempts' | 'failures'
+}
+
+export type RateLimits =
+  RateLimit | readonly [RateLimit, ...RateLimit[]] | false
+
+export interface RateLimitsOptions {
+  store?: RateLimitStore
+  login?: LoginRateLimits
 }
 
 export interface RefreshTokenData {
@@ -254,14 +356,59 @@ export interface RefreshTokenReuseEvent {
   accessTokenId: string
 }
 
+export interface RequestMeta {
+  ipAddress: string
+  userAgent: string
+  requestId: string
+  clientId: string | undefined
+}
+
 export interface RevokedSession {
   userId: string
   sessionId: string | undefined
 }
 
+export interface SecretKey {
+  id: string
+  key: string
+}
+
+export interface SecretsOptions {
+  keys: readonly [SecretKey, ...SecretKey[]]
+}
+
+export interface SessionCreatedEvent extends EventBase {
+  type: 'session.created'
+  userId: string
+  sessionId: string
+  method: AuthMethod
+  expiresAt?: Date
+}
+
 export interface SessionOptions {
   idleTimeout?: Duration
   absoluteTimeout?: Duration | undefined
+}
+
+export type SessionRevocationReason = 'logout' | 'revoked' | 'user_not_found'
+
+export interface SessionRevokedAllEvent extends EventBase {
+  type: 'session.revoked_all'
+  userId: string
+  reason: SessionRevocationReason
+}
+
+export interface SessionRevokedEvent extends EventBase {
+  type: 'session.revoked'
+  userId: string
+  sessionId: string
+  reason: SessionRevocationReason
+}
+
+export interface SessionTokenReuseDetectedEvent extends EventBase {
+  type: 'session.token_reuse_detected'
+  userId: string
+  accessTokenId: string
 }
 
 export interface TokenPair {
@@ -299,9 +446,13 @@ export declare const authPlugin: (
 
 export declare const createAuth: (input: AuthOptions) => Auth
 
-export declare const generatePasswordHash: (
+export declare const createBcryptHasher: (
+  options?: BcryptHasherOptions
+) => PasswordHasher
+
+export declare const hashPassword: (
   password: string,
-  options?: PasswordHashOptions
+  options?: HashPasswordOptions
 ) => Promise<string>
 
 export declare const isPasswordTooLong: (password: string) => boolean
@@ -315,4 +466,17 @@ export declare const requireClient: (
 export declare const requireRole: (
   ...roles: [string, ...string[]]
 ) => _dotpress_core.Middleware<AuthenticatedContext>
+```
+
+## Not exported
+
+Declarations that the exports refer to, without exporting them.
+
+```ts
+interface EventBase {
+  occurredAt: Date
+  userId?: string
+  sessionId?: string
+  meta?: RequestMeta
+}
 ```

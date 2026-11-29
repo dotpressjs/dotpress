@@ -28,10 +28,10 @@
 
 ## Passwords and logins
 
-- [ ] Passwords are long (12 characters or more), without composition rules, and checked against known leaks. [Rules](./passwords#choosing-the-rules)
-- [ ] The schemas of sign-up and password change reject passwords over 72 bytes (`isPasswordTooLong`). [72-byte limit](./passwords#the-72-byte-limit)
-- [ ] The bcrypt cost (`passwordHashRounds`) is measured on your servers, and matches your stored hashes. [Hashing](./passwords#hashing)
-- [ ] With several instances, the login throttle uses a shared store. [Shared store](./passwords#a-shared-store)
+- [ ] Passwords are long (12 characters or more), without composition rules, and checked against known leaks. [Policy](./passwords#password-policy)
+- [ ] The schemas of sign-up and password change reject passwords over 72 bytes (`isPasswordTooLong`). [72-byte limit](./passwords#the-72-byte-limit-of-bcrypt)
+- [ ] The cost of the hasher (`password.hasher`) is measured on your servers, and matches your stored hashes. [Hashers](./passwords#hashers)
+- [ ] With several instances, the rate limits use a shared store. [Shared store](./passwords#a-shared-store)
 - [ ] Behind a proxy, the server trusts the proxy headers, so that each client has its own IP address. [Proxy](./passwords#brute-force-protection)
 - [ ] Sign-up and password reset answer the same way whether the account exists or not. [Enumeration](./passwords#account-enumeration)
 

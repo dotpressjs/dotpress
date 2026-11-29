@@ -63,6 +63,7 @@ const guides: SidebarGroup[] = [
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },
       { text: 'Passwords and brute force', link: '/auth/passwords' },
+      { text: 'Events', link: '/auth/events' },
       { text: 'Keys and rotation', link: '/auth/keys' },
       { text: 'Security checklist', link: '/auth/security' },
     ],

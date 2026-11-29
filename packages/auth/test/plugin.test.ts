@@ -57,6 +57,84 @@ describe('authPlugin()', () => {
     )
   })
 
+  describe('routes', () => {
+    const authPaths = (routes: readonly { path: string }[]) =>
+      routes.map(({ path }) => path).filter((path) => path.startsWith('/auth'))
+
+    it('registers every route by default', async () => {
+      const { app } = await createAuthApp()
+
+      expect(authPaths(app.routes)).toEqual([
+        '/auth/login',
+        '/auth/refresh',
+        '/auth/me',
+        '/auth/restore',
+        '/auth/logout',
+      ])
+    })
+
+    it('turns routes off one by one, keeping the others', async () => {
+      const { app, auth, fetch } = await createAuthApp({
+        plugin: { routes: { login: false, restore: false } },
+        routes: (router) => {
+          // The app replaces the login route with its own.
+          router.defineRoute({
+            method: 'post',
+            path: '/auth/login',
+            handler: () => ({ replaced: true }),
+          })
+        },
+      })
+
+      expect(authPaths(app.routes)).toEqual([
+        '/auth/login',
+        '/auth/refresh',
+        '/auth/me',
+        '/auth/logout',
+      ])
+      expect(await (await fetch('/auth/login', postJson({}))).json()).toEqual({
+        replaced: true,
+      })
+      expect((await fetch('/auth/restore', postJson({}))).status).toBe(404)
+      // The other routes still serve the sessions of the service.
+      const tokens = await auth.generateTokensForUser({ userId: 'u1' })
+      const refreshed = await fetch(
+        '/auth/refresh',
+        postJson({
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+        })
+      )
+      expect(refreshed.status).toBe(200)
+    })
+
+    it('registers none with routes: false', async () => {
+      const { app } = await createAuthApp({ plugin: { routes: false } })
+
+      expect(authPaths(app.routes)).toEqual([])
+    })
+
+    it('rejects unknown routes and non-boolean toggles', () => {
+      const auth = createAuth({
+        keys,
+        dataProvider: createStore().provider,
+        issuer: 'https://api.example.com',
+      })
+
+      expect(() =>
+        authPlugin(auth, { routes: { signin: false } as never })
+      ).toThrow(new TypeError('authPlugin(): unknown option "routes.signin".'))
+      expect(() =>
+        authPlugin(auth, { routes: { login: 'no' } as never })
+      ).toThrow(new TypeError('authPlugin(): routes.login must be a boolean.'))
+      expect(() => authPlugin(auth, { routes: 'all' as never })).toThrow(
+        new TypeError(
+          'authPlugin(): routes must be a boolean or an object of booleans.'
+        )
+      )
+    })
+  })
+
   describe('authentication', () => {
     it('reads the bearer token, then the cookie', async () => {
       const { fetch } = await createAuthApp({

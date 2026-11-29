@@ -25,7 +25,7 @@ import {
   issueAccessToken,
   keys,
   newRefreshToken,
-  TEST_HASH_ROUNDS,
+  TEST_PASSWORD,
 } from './support.js'
 
 // Some tests move the clock forward to expire the access tokens.
@@ -59,7 +59,7 @@ const authWith = (
     keys: keyPair,
     dataProvider: store.provider,
     issuer: 'https://api.example.com',
-    passwordHashRounds: TEST_HASH_ROUNDS,
+    password: TEST_PASSWORD,
     ...settings,
   })
 

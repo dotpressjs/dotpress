@@ -74,6 +74,8 @@ export default defineConfig(
       'packages/events/src/bin.ts',
       // AsyncLocalStorage (node:async_hooks), outside the main entry.
       'packages/cache/src/als.ts',
+      // argon2id of node:crypto, outside the main entry.
+      'packages/auth/src/argon2/**',
     ],
     rules: {
       'no-restricted-imports': [

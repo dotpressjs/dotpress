@@ -1,12 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import { SignJWT, decodeJwt, decodeProtectedHeader, importPKCS8 } from 'jose'
 import jwt from 'jsonwebtoken'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AuthError,
   createAuth,
-  generatePasswordHash,
+  createBcryptHasher,
+  hashPassword,
   isPasswordTooLong,
+  type PasswordHasher,
+  type PasswordPolicyOptions,
   type AuthOptions,
   type TokenPair,
 } from '../src/index.js'
@@ -17,7 +21,9 @@ import {
   keys,
   newRefreshToken,
   settingsOf,
+  plainHasher,
   TEST_HASH_ROUNDS,
+  TEST_PASSWORD,
 } from './support.js'
 
 // Some tests move the clock forward to expire the access tokens.
@@ -34,7 +40,7 @@ const authWith = (settings: Partial<AuthOptions> = {}) => {
     keys,
     dataProvider: store.provider,
     issuer: 'https://api.example.com',
-    passwordHashRounds: TEST_HASH_ROUNDS,
+    password: TEST_PASSWORD,
     ...settings,
   })
   return { auth, store }
@@ -47,6 +53,26 @@ describe('createAuth()', () => {
     ).toThrow('keys.privateKey and keys.publicKey are required')
     expect(() => createAuth({ keys } as AuthOptions)).toThrow(
       'dataProvider is required'
+    )
+  })
+
+  it('names the methods the data provider lacks', () => {
+    const provider = {
+      ...createStore().provider,
+      markRefreshTokenAsUsed: undefined,
+      revokeSessionTokens: undefined,
+    }
+
+    expect(() =>
+      createAuth({
+        keys,
+        dataProvider: provider as unknown as AuthOptions['dataProvider'],
+        issuer: 'https://api.example.com',
+      })
+    ).toThrow(
+      new TypeError(
+        'createAuth(): the auth service requires dataProvider.markRefreshTokenAsUsed(), dataProvider.revokeSessionTokens().'
+      )
     )
   })
 
@@ -65,15 +91,13 @@ describe('createAuth()', () => {
         { clients: { allowed: ['app'], sessions: { app: { idle: 60 } } } },
         'clients.sessions.app.idle',
       ],
-      [{ loginThrottle: { limit: {} } }, 'loginThrottle.limit'],
+      [{ rateLimits: { logins: {} } }, 'rateLimits.logins'],
       [
-        { loginThrottle: { limits: { ip: { max: 1, window: 60 } } } },
-        'loginThrottle.limits.ip',
+        { rateLimits: { login: { username: { max: 1, windows: 60 } } } },
+        'rateLimits.login.username.windows',
       ],
-      [
-        { loginThrottle: { limits: { username: { max: 1, windows: 60 } } } },
-        'loginThrottle.limits.username.windows',
-      ],
+      [{ password: { policy: { minLenght: 8 } } }, 'password.policy.minLenght'],
+      [{ secrets: { key: [] } }, 'secrets.key'],
     ] as const) {
       expect(() => authWith(settings as never)).toThrow(
         new TypeError(`createAuth(): unknown option "${option}".`)
@@ -95,14 +119,18 @@ describe('createAuth()', () => {
       accessTokenTTL: '15m',
       session: { idleTimeout: '7d', absoluteTimeout: '30d' },
       refreshTokenReuseInterval: '1500ms',
-      loginThrottle: { limits: { username: { max: 10, window: '1h' } } },
+      rateLimits: { login: { username: { max: 10, window: '1h' } } },
     })
 
     expect(settingsOf(auth)).toMatchObject({
       accessTokenTTL: 900,
       session: { idleTimeout: 7 * DAY, absoluteTimeout: 30 * DAY },
       refreshTokenReuseInterval: 2,
-      loginThrottle: { limits: { username: { max: 10, window: HOUR } } },
+      rateLimits: {
+        login: {
+          username: [{ max: 10, window: HOUR, count: 'attempts' }],
+        },
+      },
     })
     expect(() => authWith({ accessTokenTTL: '0.2s' })).toThrow(
       new RangeError('createAuth(): accessTokenTTL must be at least 1 second.')
@@ -550,7 +578,7 @@ describe('createAuth()', () => {
         keys,
         dataProvider: store.provider,
         issuer: 'https://api.example.com',
-        passwordHashRounds: TEST_HASH_ROUNDS,
+        password: TEST_PASSWORD,
         clients: { allowed: ['app'] },
       })
 
@@ -883,7 +911,7 @@ describe('createAuth()', () => {
         keys,
         dataProvider: store.provider,
         issuer: 'https://api.example.com',
-        passwordHashRounds: TEST_HASH_ROUNDS,
+        password: TEST_PASSWORD,
         session: { absoluteTimeout: DAY },
       })
 
@@ -1285,44 +1313,48 @@ describe('createAuth()', () => {
   })
 
   describe('passwords', () => {
-    it('checks the options of generatePasswordHash()', async () => {
-      await expect(
-        generatePasswordHash('secret', { cost: 4 } as never)
-      ).rejects.toThrow(
-        new TypeError('generatePasswordHash(): unknown option "cost".')
-      )
-      await expect(
-        generatePasswordHash('secret', { rounds: 3 })
-      ).rejects.toThrow(
-        new RangeError(
-          'generatePasswordHash(): rounds must be an integer between 4 and 31.'
-        )
-      )
-    })
-
-    it('hashes and verifies passwords with bcrypt', async () => {
-      const { auth } = authWith()
-      const hash = await generatePasswordHash('secret', { rounds: 4 })
-
-      expect(hash).toMatch(/^\$2[aby]\$04\$/)
-      await expect(auth.verifyPassword('secret', hash)).resolves.toBe(true)
-      await expect(auth.verifyPassword('wrong', hash)).resolves.toBe(false)
-      await expect(auth.hashPassword('secret')).resolves.toMatch(/^\$2/)
-    })
-
-    it('uses a cost of 12 by default', async () => {
-      const store = createStore()
+    it('hashes with bcrypt, cost 12, by default', async () => {
       const auth = createAuth({
         keys,
-        dataProvider: store.provider,
+        dataProvider: createStore().provider,
         issuer: 'https://api.example.com',
       })
 
-      expect(settingsOf(auth).passwordHashRounds).toBe(12)
-      expect(await generatePasswordHash('secret')).toMatch(/^\$2[aby]\$12\$/)
+      expect(settingsOf(auth).password.hasher.id).toBe('bcrypt')
+      expect(await hashPassword('secret')).toMatch(/^\$2[aby]\$12\$/)
     })
 
-    it('rejects passwords longer than 72 bytes instead of truncating them', async () => {
+    it('hashes and verifies passwords with the active hasher', async () => {
+      const { auth } = authWith()
+      const hash = await auth.passwords.hash('secret')
+
+      expect(hash).toMatch(/^\$2[aby]\$04\$/)
+      await expect(auth.passwords.verify('secret', hash)).resolves.toBe(true)
+      await expect(auth.passwords.verify('wrong', hash)).resolves.toBe(false)
+      await expect(
+        hashPassword('secret', { hasher: plainHasher })
+      ).resolves.toBe('plain:secret')
+    })
+
+    it('checks the options of the bcrypt hasher and of hashPassword()', async () => {
+      expect(() => createBcryptHasher({ cost: 4 } as never)).toThrow(
+        new TypeError('createBcryptHasher(): unknown option "cost".')
+      )
+      for (const rounds of [3, 32, 10.5, Number.NaN]) {
+        expect(() => createBcryptHasher({ rounds })).toThrow(
+          new RangeError(
+            'createBcryptHasher(): rounds must be an integer between 4 and 31.'
+          )
+        )
+      }
+      await expect(
+        hashPassword('secret', { rounds: 4 } as never)
+      ).rejects.toThrow(
+        new TypeError('hashPassword(): unknown option "rounds".')
+      )
+    })
+
+    it('rejects passwords longer than 72 bytes with bcrypt instead of truncating them', async () => {
       const { auth } = authWith()
       const ascii = 'a'.repeat(72)
       // 37 characters, 74 bytes in UTF-8.
@@ -1331,66 +1363,130 @@ describe('createAuth()', () => {
       expect(isPasswordTooLong(ascii)).toBe(false)
       expect(isPasswordTooLong(`${ascii}a`)).toBe(true)
       expect(isPasswordTooLong(accented)).toBe(true)
-      await expect(auth.hashPassword(ascii)).resolves.toMatch(/^\$2/)
+      await expect(auth.passwords.hash(ascii)).resolves.toMatch(/^\$2/)
       for (const password of [`${ascii}a`, accented]) {
-        await expect(auth.hashPassword(password)).rejects.toThrow(RangeError)
-        await expect(
-          generatePasswordHash(password, { rounds: 4 })
-        ).rejects.toThrow('Password too long')
+        await expect(auth.passwords.hash(password)).rejects.toThrow(
+          'Password too long'
+        )
       }
     })
 
-    it('detects hashes with another cost, and rehashes verified passwords', async () => {
-      const { auth } = authWith({ passwordHashRounds: 5 })
-      const long = 'a'.repeat(80)
-      const hash = await auth.rehashPassword(long)
+    it('tells which hashes need a new hash', async () => {
+      const { auth } = authWith({
+        password: {
+          hasher: createBcryptHasher({ rounds: 5 }),
+          legacyHashers: [plainHasher],
+        },
+      })
 
-      expect(hash).toMatch(/^\$2[aby]\$05\$/)
-      await expect(auth.verifyPassword(long, hash)).resolves.toBe(true)
-      expect(auth.passwordNeedsRehash(hash)).toBe(false)
+      expect(auth.passwords.needsRehash(await auth.passwords.hash('x'))).toBe(
+        false
+      )
       expect(
-        auth.passwordNeedsRehash(await generatePasswordHash('x', { rounds: 4 }))
+        auth.passwords.needsRehash(bcrypt.hashSync('x', TEST_HASH_ROUNDS))
       ).toBe(true)
-      expect(auth.passwordNeedsRehash('not-a-bcrypt-hash')).toBe(false)
+      expect(auth.passwords.needsRehash('plain:x')).toBe(true)
+      expect(auth.passwords.needsRehash('not-a-known-hash')).toBe(false)
     })
 
-    it('hashes with passwordHashRounds by default', async () => {
-      const { auth } = authWith({ passwordHashRounds: 5 })
-      await expect(auth.hashPassword('secret')).resolves.toMatch(
-        /^\$2[aby]\$05\$/
+    it('verifies the hashes of the legacy hashers', async () => {
+      const { auth } = authWith({
+        password: { ...TEST_PASSWORD, legacyHashers: [plainHasher] },
+      })
+
+      await expect(
+        auth.passwords.verify('secret', 'plain:secret')
+      ).resolves.toBe(true)
+      await expect(
+        auth.passwords.verify('wrong', 'plain:secret')
+      ).resolves.toBe(false)
+    })
+
+    it('normalizes passwords (NFC), and verifies the hashes stored before', async () => {
+      const { auth } = authWith()
+      const composed = 'caf\u00e9-secret'
+      const decomposed = 'cafe\u0301-secret'
+
+      const hash = await auth.passwords.hash(decomposed)
+      await expect(auth.passwords.verify(composed, hash)).resolves.toBe(true)
+      await expect(auth.passwords.verify(decomposed, hash)).resolves.toBe(true)
+
+      // Hashed without normalization (before this version, or elsewhere).
+      const raw = bcrypt.hashSync(decomposed, TEST_HASH_ROUNDS)
+      await expect(auth.passwords.verify(decomposed, raw)).resolves.toBe(true)
+    })
+
+    it('replaces passwordHashRounds with password.hasher', () => {
+      expect(() => authWith({ passwordHashRounds: 10 } as never)).toThrow(
+        new TypeError(
+          'createAuth(): passwordHashRounds is replaced by password.hasher: createBcryptHasher({ rounds }).'
+        )
       )
     })
 
-    it.each([3, 32, 10.5, Number.NaN])(
-      'rejects an invalid passwordHashRounds (%s)',
-      (passwordHashRounds) => {
-        expect(() => authWith({ passwordHashRounds })).toThrow(
-          'passwordHashRounds must be an integer between 4 and 31'
+    it('checks the password options', () => {
+      const invalid = { id: 'broken', hash: async () => '' } as never
+      expect(() => authWith({ password: { hasher: invalid } })).toThrow(
+        'createAuth(): password.hasher must be a password hasher'
+      )
+      expect(() =>
+        authWith({ password: { legacyHashers: [plainHasher, invalid] } })
+      ).toThrow(
+        'createAuth(): password.legacyHashers[1] must be a password hasher'
+      )
+      expect(() => authWith({ password: { rounds: 10 } as never })).toThrow(
+        new TypeError('createAuth(): unknown option "password.rounds".')
+      )
+      expect(() =>
+        authWith({ password: { policy: { minLength: 0 } } })
+      ).toThrow(
+        new RangeError(
+          'createAuth(): password.policy.minLength must be a positive integer.'
         )
-      }
-    )
+      )
+      expect(() =>
+        authWith({ password: { policy: { minLength: 12, maxLength: 10 } } })
+      ).toThrow(
+        new RangeError(
+          'createAuth(): password.policy.maxLength must be at least minLength.'
+        )
+      )
+      expect(() =>
+        authWith({ password: { policy: { normalize: false } as never } })
+      ).toThrow(
+        new TypeError(
+          'createAuth(): unknown option "password.policy.normalize".'
+        )
+      )
+    })
 
-    it.each([null, undefined, '', 'not-a-bcrypt-hash'])(
-      'rejects passwords without valid hash (%o), against a dummy hash',
+    it.each([null, undefined, '', 'not-a-known-hash'])(
+      'rejects passwords without a known hash (%o), against a dummy hash',
       async (passwordHash) => {
-        const { auth } = authWith()
-        await expect(auth.verifyPassword('secret', passwordHash)).resolves.toBe(
-          false
-        )
+        const hasher: PasswordHasher = {
+          ...createBcryptHasher({ rounds: TEST_HASH_ROUNDS }),
+        }
+        const verify = vi.spyOn(hasher, 'verify')
+        const { auth } = authWith({ password: { hasher } })
+
+        await expect(
+          auth.passwords.verify('secret', passwordHash)
+        ).resolves.toBe(false)
+        expect(verify).toHaveBeenCalledTimes(1)
       }
     )
 
     it('takes as long without valid hash as with a wrong password', async () => {
       // Higher cost than the other tests, so that the bcrypt time dominates
       // the measure (around 15 ms).
-      const rounds = 8
-      const { auth } = authWith({ passwordHashRounds: rounds })
-      const hash = await generatePasswordHash('secret', { rounds })
+      const hasher = createBcryptHasher({ rounds: 8 })
+      const { auth } = authWith({ password: { hasher } })
+      const hash = await hasher.hash('secret')
       await initAuth(auth)
 
       const checks = {
-        wrongPassword: () => auth.verifyPassword('wrong', hash),
-        withoutHash: () => auth.verifyPassword('wrong', null),
+        wrongPassword: () => auth.passwords.verify('wrong', hash),
+        withoutHash: () => auth.passwords.verify('wrong', null),
       }
       const durations = {
         wrongPassword: [] as number[],
@@ -1414,6 +1510,76 @@ describe('createAuth()', () => {
       expect(median(durations.withoutHash)).toBeGreaterThan(
         median(durations.wrongPassword) / 3
       )
+    })
+  })
+
+  describe('password policy', () => {
+    const check = (
+      password: string,
+      policy: PasswordPolicyOptions = {},
+      identifiers = { email: 'ada.lovelace@example.com', username: 'ada' }
+    ) =>
+      authWith({ password: { ...TEST_PASSWORD, policy } }).auth.passwords.check(
+        password,
+        identifiers
+      )
+
+    it('accepts a password within the rules', async () => {
+      await expect(check('correct horse battery staple')).resolves.toEqual({
+        valid: true,
+      })
+    })
+
+    it('checks the length in characters, 8 to 128 by default', async () => {
+      await expect(check('a1b2c3d')).resolves.toEqual({
+        valid: false,
+        rule: 'min_length',
+      })
+      // 8 characters, 16 bytes.
+      await expect(check('éééééééé')).resolves.toEqual({ valid: true })
+      await expect(
+        check('x'.repeat(14), { minLength: 15, maxLength: 64 })
+      ).resolves.toEqual({ valid: false, rule: 'min_length' })
+      await expect(
+        check('x'.repeat(65), { minLength: 15, maxLength: 64 })
+      ).resolves.toEqual({ valid: false, rule: 'max_length' })
+    })
+
+    it('reports the bytes that bcrypt cannot read as max_length', async () => {
+      // 40 characters, 80 bytes.
+      await expect(check('é'.repeat(40))).resolves.toEqual({
+        valid: false,
+        rule: 'max_length',
+      })
+    })
+
+    it('rejects the username and the local part of the email address', async () => {
+      for (const password of ['my-ADA.LOVELACE-pass', 'adaadaada1234']) {
+        await expect(check(password)).resolves.toEqual({
+          valid: false,
+          rule: 'contains_identifier',
+        })
+      }
+      // Identifiers shorter than 3 characters are not checked.
+      await expect(
+        check('a1b2c3d4e5', {}, { email: 'al@example.com', username: 'al' })
+      ).resolves.toEqual({ valid: true })
+      await expect(
+        check('ada-lovelace-2024', { forbidIdentifier: false })
+      ).resolves.toEqual({ valid: true })
+    })
+
+    it('asks isCompromised() last', async () => {
+      const isCompromised = vi.fn(async (password: string) =>
+        password.startsWith('password')
+      )
+
+      await expect(check('password123', { isCompromised })).resolves.toEqual({
+        valid: false,
+        rule: 'compromised',
+      })
+      await check('short', { isCompromised })
+      expect(isCompromised).toHaveBeenCalledTimes(1)
     })
   })
 })

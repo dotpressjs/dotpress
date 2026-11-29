@@ -50,7 +50,7 @@ usersRouter.defineRoute({
     return users.create({
       email: req.body.email,
       name: req.body.name,
-      passwordHash: await auth.hashPassword(req.body.password),
+      passwordHash: await auth.passwords.hash(req.body.password),
       locale: negotiateLocale(req.header('accept-language'), LOCALES) ?? 'en',
     })
   },

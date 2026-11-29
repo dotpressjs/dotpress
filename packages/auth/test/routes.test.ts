@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs'
 import { decodeJwt } from 'jose'
 import { createTestApp } from '@dotpress/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { authPlugin, createAuth } from '../src/index.js'
+import { authPlugin, createAuth, createBcryptHasher } from '../src/index.js'
 import {
   ACCESS_COOKIE,
   type AuthAppOptions,
@@ -13,9 +13,11 @@ import {
   initAuth,
   keys,
   login,
+  plainHasher,
   postJson,
   REFRESH_COOKIE,
   settingsOf,
+  TEST_HASH_ROUNDS,
 } from './support.js'
 
 // Some tests move the clock forward to expire the access tokens.
@@ -97,7 +99,7 @@ describe('auth routes', () => {
       // the measure (around 15 ms per login).
       const rounds = 8
       const { fetch, store } = await createAuthApp({
-        settings: { passwordHashRounds: rounds },
+        settings: { password: { hasher: createBcryptHasher({ rounds }) } },
       })
       store.users.get('u1')!.passwordHash = bcrypt.hashSync('secret', rounds)
 
@@ -546,7 +548,7 @@ describe('auth routes', () => {
   describe('password hash upgrade', () => {
     it('rehashes the password at login when the cost changed', async () => {
       const { fetch, store, auth } = await createAuthApp({
-        settings: { passwordHashRounds: 5 },
+        settings: { password: { hasher: createBcryptHasher({ rounds: 5 }) } },
       })
       const updatePasswordHash = vi.spyOn(store.provider, 'updatePasswordHash')
 
@@ -554,11 +556,34 @@ describe('auth routes', () => {
       const upgraded = store.users.get('u1')!.passwordHash!
       expect(updatePasswordHash).toHaveBeenCalledWith('u1', upgraded)
       expect(upgraded).toMatch(/^\$2[aby]\$05\$/)
-      await expect(auth.verifyPassword('secret', upgraded)).resolves.toBe(true)
+      await expect(auth.passwords.verify('secret', upgraded)).resolves.toBe(
+        true
+      )
 
       updatePasswordHash.mockClear()
       expect((await login(fetch)).res.status).toBe(200)
       expect(updatePasswordHash).not.toHaveBeenCalled()
+    })
+
+    it('moves the hashes of a legacy hasher to the active one at login', async () => {
+      const legacy = createBcryptHasher({ rounds: TEST_HASH_ROUNDS })
+      const { fetch, store, auth } = await createAuthApp({
+        settings: {
+          password: { hasher: plainHasher, legacyHashers: [legacy] },
+        },
+      })
+
+      expect((await login(fetch)).res.status).toBe(200)
+      const upgraded = store.users.get('u1')!.passwordHash!
+      expect(upgraded).toBe('plain:secret')
+      await expect(auth.passwords.verify('secret', upgraded)).resolves.toBe(
+        true
+      )
+      // Hashes of unknown formats are not verified, nor upgraded.
+      store.users.get('u2')!.passwordHash =
+        'md5:5ebe2294ecd0e0f08eab7690d2a6ee69'
+      const res = await login(fetch, { username: 'linus', password: 'secret' })
+      expect(res.res.status).toBe(401)
     })
 
     it('does not rehash with the same cost, or after a failed login', async () => {
@@ -571,9 +596,23 @@ describe('auth routes', () => {
       expect(updatePasswordHash).not.toHaveBeenCalled()
     })
 
+    it('keeps the hash of a bcrypt password longer than 72 bytes', async () => {
+      const long = 'a'.repeat(80)
+      const { fetch, store } = await createAuthApp({
+        settings: { password: { hasher: createBcryptHasher({ rounds: 5 }) } },
+      })
+      // Hashed before the length check (V1): bcrypt read 72 bytes.
+      store.users.get('u1')!.passwordHash = bcrypt.hashSync(long, 4)
+      const updatePasswordHash = vi.spyOn(store.provider, 'updatePasswordHash')
+
+      const { res } = await login(fetch, { username: 'ada', password: long })
+      expect(res.status).toBe(200)
+      expect(updatePasswordHash).not.toHaveBeenCalled()
+    })
+
     it('logs in when the hash update fails, or is not supported', async () => {
       const { fetch, store, logger } = await createAuthApp({
-        settings: { passwordHashRounds: 5 },
+        settings: { password: { hasher: createBcryptHasher({ rounds: 5 }) } },
       })
       vi.spyOn(store.provider, 'updatePasswordHash').mockRejectedValue(
         new Error('Read-only database')

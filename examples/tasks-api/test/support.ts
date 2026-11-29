@@ -1,3 +1,4 @@
+import { createBcryptHasher } from '@dotpress/auth'
 import { createMemoryStore, type CacheStore } from '@dotpress/cache'
 import {
   createMemoryTransport,
@@ -62,7 +63,7 @@ export const startApp = async (
     events:
       options.events ??
       createBus(options.transport ?? transport, listeners, { logger }),
-    passwordHashRounds: 4, // fast tests; production keeps 12
+    passwordHasher: createBcryptHasher({ rounds: 4 }), // fast tests; production keeps 12
     logger,
   })
 

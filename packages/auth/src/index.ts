@@ -1,14 +1,45 @@
 import './context.js'
 
+export { createAuth, type Auth } from './auth.js'
+
 export {
   AuthError,
-  createAuth,
-  generatePasswordHash,
-  isPasswordTooLong,
-  type Auth,
   type AuthErrorCode,
-  type PasswordHashOptions,
-} from './auth.js'
+  type AuthRouteErrorCode,
+} from './core/errors.js'
+
+export type {
+  AuthEvent,
+  AuthMethod,
+  LoginFailureEvent,
+  LoginFailureReason,
+  LoginLockedEvent,
+  LoginSucceededEvent,
+  PasswordRehashedEvent,
+  SessionCreatedEvent,
+  SessionRevocationReason,
+  SessionRevokedAllEvent,
+  SessionRevokedEvent,
+  SessionTokenReuseDetectedEvent,
+} from './core/events.js'
+
+export {
+  createBcryptHasher,
+  hashPassword,
+  isPasswordTooLong,
+  type BcryptHasherOptions,
+  type HashPasswordOptions,
+  type PasswordHasher,
+} from './password/hasher.js'
+
+export type {
+  PasswordCheck,
+  PasswordIdentifiers,
+  PasswordPolicyOptions,
+  PasswordRule,
+} from './password/policy.js'
+
+export type { PasswordService } from './password/service.js'
 
 export {
   requireAuth,
@@ -21,9 +52,8 @@ export {
   AUTH_SECURITY_SCHEMES,
   authPlugin,
   type AuthPluginOptions,
+  type AuthRouteName,
 } from './plugin.js'
-
-export type { AuthRouteErrorCode } from './route-errors.js'
 
 export type {
   AdditionalPublicKey,
@@ -39,10 +69,16 @@ export type {
   LoginErrorType,
   LoginFailedEvent,
   LoginSuccessEvent,
-  LoginThrottleOptions,
+  LoginRateLimits,
   LogoutScope,
   NewRefreshToken,
+  PasswordOptions,
   RateLimit,
+  RateLimits,
+  RateLimitsOptions,
+  RequestMeta,
+  SecretKey,
+  SecretsOptions,
   RefreshTokenData,
   RefreshTokenReuseEvent,
   RevokedSession,

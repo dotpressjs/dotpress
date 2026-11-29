@@ -1,4 +1,4 @@
-import { generatePasswordHash } from '@dotpress/auth'
+import { hashPassword, type PasswordHasher } from '@dotpress/auth'
 import type { Database } from './db/database.ts'
 import { createProjectRepository } from './features/projects/repository.ts'
 import { createTaskRepository } from './features/tasks/repository.ts'
@@ -11,13 +11,17 @@ export const DEMO_PASSWORD = 'correct horse battery staple'
  * Demo data: Alice (English) owns the "Website launch" project, Bob
  * (French) is a member. Does nothing when Alice already exists.
  */
-export const seedDemo = async (db: Database, passwordHashRounds = 12) => {
+export const seedDemo = async (
+  db: Database,
+  passwordHasher?: PasswordHasher
+) => {
   const users = createUserRepository(db)
   if (await users.findByEmail('alice@example.com')) return { created: false }
 
-  const passwordHash = await generatePasswordHash(DEMO_PASSWORD, {
-    rounds: passwordHashRounds,
-  })
+  const passwordHash = await hashPassword(
+    DEMO_PASSWORD,
+    passwordHasher && { hasher: passwordHasher }
+  )
   const alice = await users.create({
     email: 'alice@example.com',
     name: 'Alice',

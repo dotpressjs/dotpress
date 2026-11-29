@@ -42,7 +42,7 @@ const app = await createApp({ adapter, plugins: [authPlugin(auth)] })
 
 ## Documentation
 
-- [Authentication](https://dotpress.dev/auth/): the data provider, protecting routes, sessions and tokens, cookie mode and CSRF, clients, passwords and brute force, keys and rotation
+- [Authentication](https://dotpress.dev/auth/): the data provider, protecting routes, sessions and tokens, cookie mode and CSRF, clients, passwords and brute force, events, keys and rotation
 - [Security checklist](https://dotpress.dev/auth/security)
 - [Auth reference](https://dotpress.dev/reference/auth): every setting, route, error and contract
 - [Migrate from v1](https://dotpress.dev/reference/migrate-from-v1#authentication)

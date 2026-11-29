@@ -27,6 +27,14 @@
     "./argon2": {
       "types": "./dist/argon2.d.ts",
       "default": "./dist/argon2.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    },
+    "./conformance": {
+      "types": "./dist/conformance.d.ts",
+      "default": "./dist/conformance.js"
     }
   },
   "engines": {
@@ -41,7 +49,8 @@
   },
   "peerDependencies": {
     "@dotpress/core": "workspace:^",
-    "zod": "^4.6.0"
+    "zod": "^4.6.0",
+    "vitest": "^5.0.0"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -61,5 +70,10 @@
     "jwt",
     "plugin",
     "typescript"
-  ]
+  ],
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  }
 }

@@ -351,7 +351,7 @@ interface DataProvider {
   revokeSessionTokens(sessionId: string): Promise<void> // one session
   findUserById(userId: string): Promise<AuthUser | undefined> // undefined for deleted or disabled accounts
   findUserIdentifiers(username: string): Promise<
-    { userId: string; passwordHash: string | null; role?: string; status?: 'active' | 'unverified' | 'suspended' | 'disabled'; email?: string } | undefined
+    { userId: string; passwordHash: string | null; role?: string; status?: 'active' | 'unverified' | 'suspended' | 'disabled' } | undefined
   >
   isSessionRevoked?(sessionId: string): Promise<boolean> // optional: immediate revocation
   updatePasswordHash?(userId: string, passwordHash: string): Promise<void> // optional: hash upgrade

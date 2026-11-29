@@ -1599,7 +1599,6 @@ export type SessionRevocationReason =
   | 'password_changed'
   | 'password_reset'
   | 'email_changed'
-  | 'mfa_changed'
   | 'token_reuse'
   | 'account_disabled'
   | 'admin'
@@ -1999,7 +1998,6 @@ export interface UserIdentifiers {
   passwordHash: string | null
   role?: string
   status?: AccountStatus
-  email?: string
 }
 
 export interface UserSignedUpEvent extends EventBase {

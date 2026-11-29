@@ -116,7 +116,6 @@ export type SessionRevocationReason =
   | 'password_changed'
   | 'password_reset'
   | 'email_changed'
-  | 'mfa_changed'
   | 'token_reuse'
   | 'account_disabled'
   | 'admin'
@@ -531,7 +530,6 @@ export interface UserIdentifiers {
    * when defined, is read instead.
    */
   status?: AccountStatus
-  email?: string
 }
 
 /**

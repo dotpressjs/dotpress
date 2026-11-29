@@ -397,7 +397,7 @@ const app = await createApp({ adapter: expressAdapter(), plugins: [authPlugin(au
 | `revokeTokens(userId)` | Renamed `revokeUserTokens(userId)`. |
 | `revokeSessionTokens(sessionId)` | New, required: revokes every refresh token of a session. |
 | `findUserById(id)` | Returns an `AuthUser`, and `undefined` for deleted, disabled or banned accounts: their sessions are no longer refreshed. |
-| `findUserIdentifiers(username)` | `passwordHash` may be `null`, for accounts without password. New optional fields: `status` (`suspended` and `disabled` accounts get a `403` after a valid password) and `email`. |
+| `findUserIdentifiers(username)` | `passwordHash` may be `null`, for accounts without password. New optional field: `status` (`suspended` and `disabled` accounts get a `403` after a valid password). |
 | `isSessionRevoked(sessionId)` | New, optional: rejects the access tokens of a revoked session at once. |
 | `updatePasswordHash(userId, hash)` | New, optional: upgrades the hashes of another cost, or of a legacy hasher, at login. |
 

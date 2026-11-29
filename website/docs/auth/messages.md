@@ -59,24 +59,34 @@ Tokens are 256 random bits, stored as their SHA-256 hash in the [`tokens` store]
 
 `redirectTo`, sent to `/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot` and `/auth/email/change`, is added to the link when `redirects.allowed` accepts it: the same origin, and the same path or a path below it. Other values are dropped, so that a link of your emails never redirects to another site.
 
-## With @dotpress/mailer
+## With createAuthMessages()
 
-`@dotpress/auth/mailer` sends the messages with a [mailer](/services/mailer), with a default template, in English, for each type:
+`createAuthMessages()` of `@dotpress/auth/messages` delivers every message of the auth: the emails with a [mailer](/services/mailer), the SMS codes of [`mfa.sms`](./mfa) with an SMS sender. Each message type has a minimal template, in English:
 
 ```ts
-import { createMailerMessages } from '@dotpress/auth/mailer'
+import { createAuthMessages } from '@dotpress/auth/messages'
 
 createAuth({
   // …
-  messages: createMailerMessages(mailer, {
-    templates: { password_reset: resetTemplate }, // your own, translated
+  messages: createAuthMessages({
+    mailer, // @dotpress/mailer
+    sms, // optional: { send({ to, text }) }, required by mfa.sms
+    templates: {
+      email: { password_reset: resetTemplate }, // your own, translated
+      sms: { mfa_code: ({ code }, { locale }) => (locale === 'fr' ? `Votre code : ${code}` : `Your code: ${code}`) },
+    },
   }),
 })
 ```
 
-A template of the app receives the data of `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, `{ code, purpose, expiresAt }` for `mfa_code`, or nothing. It is rendered in the locale of the request.
+| Channel | Messages | Default template | Data |
+| --- | --- | --- | --- |
+| `email` | every type, `mfa_code` with `channel: 'email'` | a mail template of `@dotpress/mailer` (`DEFAULT_AUTH_MAIL_TEMPLATES`) | `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, `{ code, purpose, expiresAt }`, or nothing |
+| `sms` | `mfa_code` with `channel: 'sms'` | `482913 is your login code. Do not share it.` (`DEFAULT_AUTH_SMS_TEMPLATES`) | `AuthSmsData`: `{ code, purpose, expiresAt }` |
 
-`createMailerMessages()` sends emails only, and throws for an `mfa_code` of the `sms` channel: the app sends the SMS from its own `messages.send`, see [Codes by email or SMS](./mfa#codes-by-email-or-sms).
+An SMS template is a function `(data, { locale }) => text`; a mail template is rendered by the mailer. Both use the locale of the request.
+
+The SMS sender is any object with `send({ to, text })`: the client of an SMS provider, or a function of the app. `createAuthMessages()` declares its channels (`messages.channels`): `['email']` without `sms`, and `createAuth()` then refuses `mfa.sms`. A `messages.send` of the app declares its own with `channels`; it delivers every channel by default.
 
 ## In tests
 

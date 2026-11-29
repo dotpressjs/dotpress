@@ -24,7 +24,7 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `session.revokeOthersRequiresRecentAuth` | `true` | `POST /auth/sessions/revoke-others` requires an authentication of less than 10 minutes. |
 | `claims` | — | `({ userId, clientId, method, session }) => claims`: claims of the app added to each access token. Reserved claims throw. |
 | `beforeSession` | — | `({ userId, method, amr, clientId, account, meta }) => { reject: reason } \| { requireMfa: true } \| void`, after the first factor and the account status check: returning `{ reject }` rejects the login with `403 SESSION_REJECTED` and `data.reason`; `{ requireMfa: true }` asks a second factor, with `mfa`. |
-| `messages` | — | `{ send(message, { provider, locale, meta }), timing? }`: delivery of the messages of the account features. See [Messages and links](/auth/messages). |
+| `messages` | — | `{ send(message, { provider, locale, meta }), timing?, channels? }`: delivery of the messages of the account features, or `createAuthMessages()`. See [Messages and links](/auth/messages). |
 | `links` | — | `{ baseUrl, paths?, build? }`: the URLs of the links of the messages. |
 | `redirects` | — | `{ allowed }`: the URLs accepted for `redirectTo`. |
 | `signUp` | off | `true`, or `{ mode?, schema?, autoLogin? }`. See [Sign-up](/auth/sign-up). |
@@ -206,7 +206,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 
 `hashPassword(password, { hasher? })`, `createBcryptHasher({ rounds? })` and `isPasswordTooLong(password)` are also exported, without a service. `@dotpress/auth/argon2` exports `createArgon2idHasher()` and `hashPassword()` with argon2id by default (Node.js 24.7 or later).
 
-`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, `createMessageOutbox()`, a `messages.send` that keeps the messages, and `generateTotp(secret, at?)`, the code of an authenticator app. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract. `@dotpress/auth/mailer` exports `createMailerMessages(mailer, { templates? })`, for the emails: see [Messages and links](/auth/messages#with-dotpressmailer).
+`@dotpress/auth/testing` exports `createMemoryDataProvider({ users? })`, a data provider in memory for tests, with every store, `createMessageOutbox()`, a `messages.send` that keeps the messages, and `generateTotp(secret, at?)`, the code of an authenticator app. `@dotpress/auth/conformance` exports `describeDataProvider({ create, reset? })`, a Vitest suite that checks your data provider against its contract. `@dotpress/auth/messages` exports `createAuthMessages({ mailer, sms?, templates?, timing? })`, the emails and the SMS of the auth with default templates: see [Messages and links](/auth/messages#with-createauthmessages).
 
 ## AuthSession
 

@@ -25,6 +25,7 @@ const auth = createAuth({
 | `email_change` | the new address | `url`, `token`, `expiresAt` |
 | `email_changed` | the old address | `newEmail` |
 | `magic_link` | the address to log in | `url`, `token`, `expiresAt`; `userId: null` for an address without account (`magicLink.signUp`) |
+| `mfa_code` | the address, or the phone number with `channel: 'sms'` | `channel` (`email`, `sms`), `code`, `purpose` (`login`, `step_up`, `enrollment`), `expiresAt`: a code of [MFA](./mfa) |
 
 Every message has `type`, `to` and `userId`. `send(message, { provider, locale, meta })` also receives the locale of the request (first language of `Accept-Language`), the request (`meta`), and the data provider of the step.
 
@@ -73,7 +74,9 @@ createAuth({
 })
 ```
 
-A template of the app receives the data of `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, or nothing. It is rendered in the locale of the request.
+A template of the app receives the data of `AuthMailData`: `{ url, expiresAt }` for the links (`expiresAt` as an ISO string), `{ resetUrl? }`, `{ newEmail }`, `{ code, purpose, expiresAt }` for `mfa_code`, or nothing. It is rendered in the locale of the request.
+
+The mailer sends emails only: the `sms` option delivers the `mfa_code` messages of the `sms` channel, `(message, { provider, locale, meta }) => Promise<void>`. Without it, an SMS code throws.
 
 ## In tests
 

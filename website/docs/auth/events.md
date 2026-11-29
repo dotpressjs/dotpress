@@ -55,6 +55,16 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `user.email_change_requested` | `newEmailHash`: SHA-256 of the new address |
 | `user.email_changed` | —: the addresses are the data of the app |
 | `magic_link.requested` | —: a login link sent; without `userId` for an address without account |
+| `mfa.challenge_created` | `kind` (`login`, `step_up`): a second factor asked |
+| `mfa.succeeded` | `method` (`totp`, `email`, `sms`, `recovery_code`), `factorId` |
+| `mfa.failed` | `method`, `factorId`: a wrong code |
+| `mfa.factor_added`, `mfa.factor_removed` | `factorId`, `factorType` |
+| `mfa.primary_changed` | `factorId` |
+| `mfa.recovery_code_used` | `remaining` |
+| `mfa.recovery_codes_regenerated` | — |
+| `trusted_device.created` | `deviceId` |
+| `trusted_device.revoked` | `deviceId` (one device), `count`, `reason` (`user`, `factors_changed`, `password_changed`) |
+| `session.step_up` | `method`: a [step-up](./step-up) of the session |
 
 `identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
 

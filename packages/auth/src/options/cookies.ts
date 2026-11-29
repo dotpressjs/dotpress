@@ -11,6 +11,7 @@ export const DEFAULT_COOKIE_SETTINGS: ResolvedCookieOptions = {
   trustedOrigins: [],
   accessTokenName: 'dotpress_access_token',
   refreshTokenName: 'dotpress_refresh_token',
+  trustedDeviceName: 'dotpress_trusted_device',
   accessTokenInCookie: false,
   domain: undefined,
 }
@@ -22,7 +23,7 @@ export const DEFAULT_COOKIE_SETTINGS: ResolvedCookieOptions = {
  * (secure) cannot be overwritten by an insecure page.
  */
 const cookieName = (
-  setting: 'accessTokenName' | 'refreshTokenName',
+  setting: 'accessTokenName' | 'refreshTokenName' | 'trustedDeviceName',
   name: string | undefined,
   base: string,
   attributes: { secure: boolean; domain: string | undefined; path: string }
@@ -79,6 +80,12 @@ export const resolveCookies = (
       'refreshTokenName',
       settings.refreshTokenName,
       'dotpress_refresh_token',
+      { secure, domain, path: merged.refreshTokenPath }
+    ),
+    trustedDeviceName: cookieName(
+      'trustedDeviceName',
+      settings.trustedDeviceName,
+      'dotpress_trusted_device',
       { secure, domain, path: merged.refreshTokenPath }
     ),
   }

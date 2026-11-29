@@ -40,6 +40,32 @@ export type AuthErrorCode =
   | 'CLIENT_NOT_ALLOWED'
   /** `beforeSession` rejected a login, with `data.reason`. */
   | 'SESSION_REJECTED'
+  /** `MFA_REQUIRED` with `data.maxAgeSeconds`: a second factor is needed. */
+  | 'MFA_REQUIRED'
+  /** `data.maxAgeSeconds` and `data.methods`: authenticate again. */
+  | 'REAUTHENTICATION_REQUIRED'
+  | MfaErrorCode
+
+const MFA_CODES = [
+  /** Unknown, expired or exhausted challenge (401). */
+  'INVALID_MFA_CHALLENGE',
+  /** Wrong code of a second factor (400). */
+  'INVALID_CODE',
+  /** `mfa.required` applies to a user who cannot pass a second factor (403). */
+  'MFA_ENROLLMENT_REQUIRED',
+  'MFA_FACTOR_NOT_FOUND',
+  /** `mfa.maxFactors` reached (409). */
+  'MFA_FACTOR_LIMIT_REACHED',
+  /** A verified factor of the same type, or the same phone number (409). */
+  'MFA_FACTOR_ALREADY_ENROLLED',
+  /** A primary factor must be verified (409). */
+  'MFA_FACTOR_NOT_VERIFIED',
+  /** Recovery codes without verified factor (409). */
+  'MFA_NOT_ENABLED',
+] as const
+
+/** Errors of the second factors. */
+export type MfaErrorCode = (typeof MFA_CODES)[number]
 
 /**
  * Error raised by the services of the auth service. `data` carries the
@@ -123,6 +149,7 @@ export type AuthRouteErrorCode =
   | 'SIGN_UP_REJECTED'
   /** Rejected by `beforeSession`, with `data.reason`. */
   | 'SESSION_REJECTED'
+  | MfaErrorCode
   /** Unknown, expired or consumed link token. */
   | 'INVALID_TOKEN'
   /** Wrong current password. */
@@ -218,6 +245,32 @@ const CATALOG: Readonly<
   SIGN_UP_DISABLED: { status: 403, message: 'Sign-up is disabled.' },
   SIGN_UP_REJECTED: { status: 400, message: 'The sign-up was rejected.' },
   SESSION_REJECTED: { status: 403, message: 'The login was rejected.' },
+  INVALID_MFA_CHALLENGE: {
+    status: 401,
+    message: 'This verification has expired. Log in again.',
+  },
+  INVALID_CODE: { status: 400, message: 'Invalid code.' },
+  MFA_ENROLLMENT_REQUIRED: {
+    status: 403,
+    message: 'Set up a second factor to log in.',
+  },
+  MFA_FACTOR_NOT_FOUND: { status: 404, message: 'Factor not found.' },
+  MFA_FACTOR_LIMIT_REACHED: {
+    status: 409,
+    message: 'This account has the maximum number of factors.',
+  },
+  MFA_FACTOR_ALREADY_ENROLLED: {
+    status: 409,
+    message: 'This factor is already set up.',
+  },
+  MFA_FACTOR_NOT_VERIFIED: {
+    status: 409,
+    message: 'This factor is not confirmed.',
+  },
+  MFA_NOT_ENABLED: {
+    status: 409,
+    message: 'Set up a second factor first.',
+  },
   INVALID_TOKEN: {
     status: 400,
     message: 'This link is invalid or has expired.',
@@ -276,6 +329,9 @@ const ROUTE_CODES = new Set<string>([
   'ACCOUNT_DISABLED',
   'EMAIL_NOT_VERIFIED',
   'SESSION_REJECTED',
+  'MFA_REQUIRED',
+  'REAUTHENTICATION_REQUIRED',
+  ...MFA_CODES,
 ])
 
 /**

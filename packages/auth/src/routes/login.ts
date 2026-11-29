@@ -9,12 +9,16 @@ import {
 } from '../core/rate-limits.js'
 import { sha256 } from '../core/secrets.js'
 import type { LoginFailedEvent, ResolvedRateLimits } from '../types.js'
+import type * as zod from 'zod'
 import {
   ROUTE_META,
   bodyTokens,
   clientIp,
   issuedExpiration,
+  loginResponse,
+  mfaRequired,
   requestMeta,
+  trustedDeviceTokenOf,
   type RouteContext,
 } from './shared.js'
 
@@ -60,7 +64,7 @@ export const registerLoginRoute = (
       summary: 'Log in with a username and a password',
       responses: {
         401: 'Invalid credentials (`INVALID_LOGIN`).',
-        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`).',
+        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`), or no second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`).',
         429: 'Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header.',
       },
     },
@@ -76,17 +80,10 @@ export const registerLoginRoute = (
             ? z.enum(clients.allowed as [string, ...string[]])
             : z.enum(clients.allowed as [string, ...string[]]).optional(),
         mode: z.enum(['body', 'cookie']).optional(),
+        /** Skips the second factor while valid (`mfa.trustedDevices`). */
+        trustedDeviceToken: z.string().optional(),
       }),
-      response: z.object({
-        /** `authenticated`: a session started. */
-        status: z.literal('authenticated'),
-        userId: z.string(),
-        accessToken: z.string().optional(),
-        refreshToken: z.string().optional(),
-        expiresIn: z.number(),
-        expiresAt: z.string(),
-        sessionExpiresAt: z.string().optional(),
-      }),
+      response: loginResponse(z as typeof zod),
     }),
     handler: async ({ req, res, logger, requestId }) => {
       const { username, password, clientId, mode } = req.body
@@ -95,7 +92,15 @@ export const registerLoginRoute = (
         clientId: clientId ?? '',
         ipAddress: clientIp(req),
       }
-      const context = { meta: requestMeta(req, requestId, clientId), logger }
+      const context = {
+        meta: requestMeta(req, requestId, clientId),
+        logger,
+        trustedDeviceToken: trustedDeviceTokenOf(
+          req,
+          cookies,
+          req.body.trustedDeviceToken
+        ),
+      }
       const identifierHash = await sha256(username.trim().toLowerCase())
       const recordLocked = () =>
         run(context, (_provider, record) =>
@@ -229,6 +234,9 @@ export const registerLoginRoute = (
           await settings.onLoginFailed?.({ ...event, errorType: reason })
         }
         return routeErrorOf(outcome.error)
+      }
+      if (outcome.status === 'mfa_required') {
+        return mfaRequired(outcome.challenge)
       }
       const { tokens } = outcome
 

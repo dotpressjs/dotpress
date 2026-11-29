@@ -8,7 +8,18 @@ const PASSWORD_OPTIONS = [
   'hasher',
   'legacyHashers',
   'policy',
+  'changeRequiresMfa',
 ] satisfies (keyof PasswordOptions)[]
+
+const changeRequiresMfa = (value: unknown): boolean => {
+  if (value === undefined) return true
+  if (typeof value !== 'boolean') {
+    throw new TypeError(
+      'createAuth(): password.changeRequiresMfa must be a boolean.'
+    )
+  }
+  return value
+}
 
 const HASHER_METHODS = ['hash', 'verify', 'owns', 'needsRehash'] as const
 
@@ -47,5 +58,6 @@ export const resolvePassword = (
       assertHasher(item, `password.legacyHashers[${index}]`)
     ),
     policy: resolvePasswordPolicy(options?.policy),
+    changeRequiresMfa: changeRequiresMfa(options?.changeRequiresMfa),
   }
 }

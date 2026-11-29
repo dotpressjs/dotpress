@@ -22,6 +22,7 @@ const DEFAULT_LIMITS = {
   },
   tokenChecks: { ip: { max: 10, window: 15 * 60 } },
   stepUp: { user: { max: 10, window: 15 * 60, count: 'failures' } },
+  mfa: { sendCode: { max: 5, window: 15 * 60 } },
 } as const satisfies Record<
   Exclude<keyof RateLimitsOptions, 'store'>,
   Record<string, RateLimits>

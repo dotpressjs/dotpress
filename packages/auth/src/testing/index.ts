@@ -17,6 +17,13 @@ import type {
   StoredSession,
   UserStore,
 } from '../types.js'
+import type {
+  MfaFactor,
+  MfaStore,
+  TrustedDevice,
+  TrustedDeviceStore,
+} from '../mfa/types.js'
+import { totpAt } from '../mfa/totp.js'
 
 /** A user of the memory data provider. */
 export interface MemoryUser {
@@ -44,6 +51,21 @@ export interface MemoryVerificationToken extends StoredVerificationToken {
   consumedAt: Date | undefined
 }
 
+/** A recovery code of the memory data provider. */
+export interface MemoryRecoveryCode {
+  userId: string
+  /** Keyed hash of the code. */
+  codeHash: string
+  usedAt: Date | null
+}
+
+/** A trusted device of the memory data provider. */
+export interface MemoryTrustedDevice extends TrustedDevice {
+  /** SHA-256 of the device token. */
+  tokenHash: string
+  revokedAt: Date | null
+}
+
 /** Tables of the memory data provider, for the assertions of tests. */
 export interface MemoryTables {
   users: Map<string, MemoryUser>
@@ -53,13 +75,21 @@ export interface MemoryTables {
   sessions: Map<string, StoredSession>
   /** Verification tokens by id. */
   tokens: Map<string, MemoryVerificationToken>
+  /** Second factors by id. */
+  mfaFactors: Map<string, MfaFactor>
+  /** Recovery codes by row id. */
+  recoveryCodes: Map<string, MemoryRecoveryCode>
+  /** Trusted devices by id. */
+  trustedDevices: Map<string, MemoryTrustedDevice>
 }
 
 /** The memory data provider, with its tables. */
 export interface MemoryDataProvider extends DataProvider {
   users: Required<UserStore>
   sessions: SessionStore
-  tokens: VerificationTokenStore
+  tokens: Required<VerificationTokenStore>
+  mfa: MfaStore
+  trustedDevices: TrustedDeviceStore
   readonly tables: MemoryTables
   /** Events stored by `recordEvent()`, committed ones only. */
   readonly events: AuthEvent[]
@@ -67,7 +97,15 @@ export interface MemoryDataProvider extends DataProvider {
 
 const OPTIONS = ['users'] satisfies (keyof MemoryDataProviderOptions)[]
 
-const TABLES = ['users', 'refreshTokens', 'sessions', 'tokens'] as const
+const TABLES = [
+  'users',
+  'refreshTokens',
+  'sessions',
+  'tokens',
+  'mfaFactors',
+  'recoveryCodes',
+  'trustedDevices',
+] as const satisfies readonly (keyof MemoryTables)[]
 
 const copyTables = (tables: MemoryTables): MemoryTables =>
   Object.fromEntries(
@@ -85,6 +123,9 @@ const copyTables = (tables: MemoryTables): MemoryTables =>
 const isActive = (session: StoredSession, now: number) =>
   !session.revokedAt &&
   (session.expiresAt === undefined || session.expiresAt.getTime() > now)
+
+const isActiveDevice = (device: MemoryTrustedDevice, at: number) =>
+  !device.revokedAt && device.expiresAt.getTime() > at
 
 const accountOf = (user: MemoryUser): AuthAccount => ({
   userId: user.id,
@@ -105,10 +146,10 @@ const publicToken = (
 
 /**
  * A complete data provider in memory, for tests and prototypes: every
- * method, `isSessionRevoked()`, the `users`, `sessions` and `tokens`
- * stores, `transaction()` (rolled back on error, not isolated from
- * concurrent steps) and `recordEvent()`. Data is lost when the process
- * stops.
+ * method, `isSessionRevoked()`, the `users`, `sessions`, `tokens`, `mfa`
+ * and `trustedDevices` stores, `transaction()` (rolled back on error, not
+ * isolated from concurrent steps) and `recordEvent()`. Data is lost when
+ * the process stops.
  *
  * @example
  * const dataProvider = createMemoryDataProvider({
@@ -136,6 +177,9 @@ export const createMemoryDataProvider = (
     refreshTokens: new Map(),
     sessions: new Map(),
     tokens: new Map(),
+    mfaFactors: new Map(),
+    recoveryCodes: new Map(),
+    trustedDevices: new Map(),
   }
   const events: AuthEvent[] = []
 
@@ -336,6 +380,170 @@ export const createMemoryDataProvider = (
           }
         }
       },
+
+      async recordFailedAttempt(id) {
+        const token = tables.tokens.get(id)
+        if (!token) return 0
+        token.attempts += 1
+        return token.attempts
+      },
+
+      async update(id, payload) {
+        const token = tables.tokens.get(id)
+        if (token) token.payload = { ...payload }
+      },
+    },
+
+    mfa: {
+      async listFactors(userId) {
+        return [...tables.mfaFactors.values()]
+          .filter((factor) => factor.userId === userId)
+          .map((factor) => ({ ...factor }))
+      },
+
+      async createFactor(factor) {
+        const id = crypto.randomUUID()
+        tables.mfaFactors.set(id, {
+          ...factor,
+          id,
+          primary: false,
+          verifiedAt: null,
+          createdAt: new Date(),
+          lastUsedAt: null,
+          lastUsedStep: null,
+        })
+        return { factorId: id }
+      },
+
+      async verifyFactor(factorId, at, { makePrimary }) {
+        const factor = tables.mfaFactors.get(factorId)
+        if (!factor) return
+        factor.verifiedAt = at
+        if (makePrimary) await provider.mfa.setPrimary(factor.userId, factorId)
+      },
+
+      async setPrimary(userId, factorId) {
+        if (tables.mfaFactors.get(factorId)?.userId !== userId) return
+        for (const factor of tables.mfaFactors.values()) {
+          if (factor.userId === userId) factor.primary = factor.id === factorId
+        }
+      },
+
+      async deleteFactor(factorId) {
+        tables.mfaFactors.delete(factorId)
+      },
+
+      async touchFactor(factorId, { lastUsedAt, lastUsedStep }) {
+        const factor = tables.mfaFactors.get(factorId)
+        if (!factor) return false
+        if (lastUsedStep !== undefined) {
+          if (
+            factor.lastUsedStep !== null &&
+            factor.lastUsedStep >= lastUsedStep
+          ) {
+            return false
+          }
+          factor.lastUsedStep = lastUsedStep
+        }
+        factor.lastUsedAt = lastUsedAt
+        return true
+      },
+
+      async replaceRecoveryCodes(userId, codeHashes) {
+        await provider.mfa.deleteRecoveryCodes(userId)
+        for (const codeHash of codeHashes) {
+          tables.recoveryCodes.set(crypto.randomUUID(), {
+            userId,
+            codeHash,
+            usedAt: null,
+          })
+        }
+      },
+
+      async useRecoveryCode(userId, codeHashes, at) {
+        const unused = [...tables.recoveryCodes.values()].filter(
+          (code) => code.userId === userId && !code.usedAt
+        )
+        const code = unused.find((item) => codeHashes.includes(item.codeHash))
+        if (!code) return undefined
+        code.usedAt = at
+        return { remaining: unused.length - 1 }
+      },
+
+      async countRecoveryCodes(userId) {
+        return [...tables.recoveryCodes.values()].filter(
+          (code) => code.userId === userId && !code.usedAt
+        ).length
+      },
+
+      async deleteRecoveryCodes(userId) {
+        for (const [id, code] of tables.recoveryCodes) {
+          if (code.userId === userId) tables.recoveryCodes.delete(id)
+        }
+      },
+    },
+
+    trustedDevices: {
+      async create({ userId, tokenHash, label, expiresAt }) {
+        const id = crypto.randomUUID()
+        tables.trustedDevices.set(id, {
+          id,
+          userId,
+          tokenHash,
+          label,
+          createdAt: new Date(),
+          expiresAt,
+          revokedAt: null,
+        })
+        return { id }
+      },
+
+      async findValid({ userId, tokenHash, at }) {
+        const device = [...tables.trustedDevices.values()].find(
+          (item) =>
+            item.userId === userId &&
+            item.tokenHash === tokenHash &&
+            isActiveDevice(item, at.getTime())
+        )
+        return device && { id: device.id }
+      },
+
+      async list(userId) {
+        const now = Date.now()
+        return [...tables.trustedDevices.values()]
+          .filter(
+            (device) => device.userId === userId && isActiveDevice(device, now)
+          )
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          .map(({ id, label, createdAt, expiresAt }) => ({
+            id,
+            userId,
+            label,
+            createdAt,
+            expiresAt,
+          }))
+      },
+
+      async revoke(id, at) {
+        const device = tables.trustedDevices.get(id)
+        if (!device || !isActiveDevice(device, at.getTime())) return false
+        device.revokedAt = at
+        return true
+      },
+
+      async revokeAll(userId, at) {
+        let count = 0
+        for (const device of tables.trustedDevices.values()) {
+          if (
+            device.userId === userId &&
+            isActiveDevice(device, at.getTime())
+          ) {
+            device.revokedAt = at
+            count += 1
+          }
+        }
+        return count
+      },
     },
 
     sessions: {
@@ -458,4 +666,21 @@ export const createMessageOutbox = (): MessageOutbox => {
       )
     },
   }
+}
+
+/**
+ * Computes the TOTP code an authenticator app shows for `secret` at `at`.
+ *
+ * @example
+ * const { factorId, secret } = await enrollResponse.json()
+ * const code = await generateTotp(secret)
+ * await client.post(`/auth/mfa/factors/${factorId}/confirm`, { code })
+ */
+export const generateTotp = (
+  secret: string,
+  at: Date = new Date(),
+  options: { digits?: 6 | 8; period?: number } = {}
+): Promise<string> => {
+  const { digits = 6, period = 30 } = options
+  return totpAt(secret, Math.floor(at.getTime() / 1000 / period), { digits })
 }

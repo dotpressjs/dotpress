@@ -62,6 +62,14 @@ import {
   createHandoffService,
   type HandoffService,
 } from './accounts/handoff.js'
+import { createMfaEngine, type MfaKit } from './mfa/engine.js'
+import {
+  createMfaServices,
+  type MfaService,
+  type MfaServices,
+  type StepUpService,
+  type TrustedDevicesService,
+} from './mfa/service.js'
 import type {
   AuthInitOptions,
   AuthOptions,
@@ -119,7 +127,15 @@ export type AuthServices<O extends AuthOptions> = Service<
   Service<O, 'passwordReset', PasswordResetService> &
   Service<O, 'emailChange', EmailChangeService> &
   Service<O, 'magicLink', MagicLinkService> &
-  Service<O, 'handoff', HandoffService>
+  Service<O, 'handoff', HandoffService> &
+  (Enabled<O, 'mfa'> extends true
+    ? {
+        readonly mfa: MfaService
+        readonly stepUp: StepUpService
+        /** With `mfa.trustedDevices` and the `trustedDevices` store. */
+        readonly trustedDevices?: TrustedDevicesService
+      }
+    : unknown)
 
 export interface Auth {
   /**
@@ -233,6 +249,8 @@ export interface AuthInternals {
   readonly flow: AuthenticationFlow
   /** Services of the account features, and the password change. */
   readonly accounts: AccountServices
+  /** Second factors, step-up and trusted devices, with `mfa`. */
+  readonly mfa: MfaServices | undefined
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -290,11 +308,35 @@ export const createAuth = <const O extends AuthOptions>(
     run
   )
   const sessionsApi = createSessionsApi(settings, sessions, run)
-  const flow = createAuthenticationFlow(settings, sessions, run)
+  const runWithMessages = createMessageRunner(settings, run)
+  const mfaKit: MfaKit | undefined = settings.mfa && {
+    settings,
+    mfa: settings.mfa,
+    run,
+    runWithMessages,
+    secrets,
+  }
+  const mfaEngine = mfaKit && createMfaEngine(mfaKit)
+  const flow = createAuthenticationFlow(
+    settings,
+    sessions,
+    run,
+    mfaEngine?.gate
+  )
+  const mfaServices =
+    mfaKit &&
+    mfaEngine &&
+    createMfaServices({
+      ...mfaKit,
+      engine: mfaEngine,
+      flow,
+      tokens,
+      passwords,
+    })
   const kit: AccountsKit = {
     settings,
     run,
-    runWithMessages: createMessageRunner(settings, run),
+    runWithMessages,
     passwords,
     flow,
     sessions,
@@ -469,6 +511,9 @@ export const createAuth = <const O extends AuthOptions>(
         emailChange: accounts.emailChange,
         magicLink: accounts.magicLink,
         handoff: accounts.handoff,
+        mfa: mfaServices?.mfa,
+        stepUp: mfaServices?.stepUp,
+        trustedDevices: mfaServices?.trustedDevices,
       }).filter(([, service]) => service !== undefined)
     )
   )
@@ -484,6 +529,7 @@ export const createAuth = <const O extends AuthOptions>(
     refresh,
     flow,
     accounts,
+    mfa: mfaServices,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

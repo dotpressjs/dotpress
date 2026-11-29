@@ -47,6 +47,8 @@ export interface MagicLinkService {
     token: string
     codeVerifier?: string
     meta?: RequestMeta
+    /** Skips the second factor while valid (`mfa.trustedDevices`). */
+    trustedDeviceToken?: string
   }): Promise<LoginResult>
 }
 
@@ -168,7 +170,11 @@ export const createMagicLinkService = (kit: AccountsKit): MagicLinkService => ({
         method: 'magic_link',
         amr: ['email'],
       },
-      { identifier: verified.email, meta: input.meta }
+      {
+        identifier: verified.email,
+        meta: input.meta,
+        trustedDeviceToken: input.trustedDeviceToken,
+      }
     )
   },
 })

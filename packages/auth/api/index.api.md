@@ -100,6 +100,7 @@ export interface AuthCookieOptions {
   refreshTokenPath?: string
   accessTokenName?: string
   refreshTokenName?: string
+  trustedDeviceName?: string
   accessTokenInCookie?: boolean
 }
 
@@ -136,6 +137,9 @@ export type AuthErrorCode =
   | 'EMAIL_NOT_VERIFIED'
   | 'CLIENT_NOT_ALLOWED'
   | 'SESSION_REJECTED'
+  | 'MFA_REQUIRED'
+  | 'REAUTHENTICATION_REQUIRED'
+  | MfaErrorCode
 
 export type AuthEvent =
   | LoginSucceededEvent
@@ -154,6 +158,17 @@ export type AuthEvent =
   | UserEmailChangeRequestedEvent
   | UserEmailChangedEvent
   | MagicLinkRequestedEvent
+  | MfaChallengeCreatedEvent
+  | MfaSucceededEvent
+  | MfaFailedEvent
+  | MfaFactorAddedEvent
+  | MfaFactorRemovedEvent
+  | MfaPrimaryChangedEvent
+  | MfaRecoveryCodeUsedEvent
+  | MfaRecoveryCodesRegeneratedEvent
+  | TrustedDeviceCreatedEvent
+  | TrustedDeviceRevokedEvent
+  | SessionStepUpEvent
 
 export type AuthMessage =
   | {
@@ -205,6 +220,15 @@ export type AuthMessage =
       token: string
       expiresAt: Date
     }
+  | {
+      type: 'mfa_code'
+      channel: 'email' | 'sms'
+      to: string
+      userId: string
+      code: string
+      purpose: 'login' | 'step_up' | 'enrollment'
+      expiresAt: Date
+    }
 
 export type AuthMessageType = AuthMessage['type']
 
@@ -244,7 +268,7 @@ export interface AuthOptions {
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
   beforeSession?: (
     event: BeforeSessionEvent
-  ) => Promise<SessionRejection | void> | SessionRejection | void
+  ) => Promise<BeforeSessionResult | void> | BeforeSessionResult | void
   messages?: MessagesOptions
   links?: LinksOptions
   redirects?: RedirectsOptions
@@ -254,6 +278,7 @@ export interface AuthOptions {
   emailChange?: EmailChangeOptions | boolean
   magicLink?: MagicLinkOptions | boolean
   handoff?: HandoffOptions | boolean
+  mfa?: MfaOptions
 }
 
 export interface AuthPasswords extends PasswordService {
@@ -289,6 +314,7 @@ export type AuthRouteErrorCode =
   | 'SIGN_UP_DISABLED'
   | 'SIGN_UP_REJECTED'
   | 'SESSION_REJECTED'
+  | MfaErrorCode
   | 'INVALID_TOKEN'
   | 'INVALID_PASSWORD'
   | 'PASSWORD_NOT_SET'
@@ -317,6 +343,10 @@ export type AuthRouteName =
   | 'requestMagicLink'
   | 'verifyMagicLink'
   | 'exchangeHandoff'
+  | 'mfaChallenge'
+  | 'mfaFactors'
+  | 'stepUp'
+  | 'trustedDevices'
 
 export type AuthServices<O extends AuthOptions> = Service<
   O,
@@ -327,7 +357,14 @@ export type AuthServices<O extends AuthOptions> = Service<
   Service<O, 'passwordReset', PasswordResetService> &
   Service<O, 'emailChange', EmailChangeService> &
   Service<O, 'magicLink', MagicLinkService> &
-  Service<O, 'handoff', HandoffService>
+  Service<O, 'handoff', HandoffService> &
+  (Enabled<O, 'mfa'> extends true
+    ? {
+        readonly mfa: MfaService
+        readonly stepUp: StepUpService
+        readonly trustedDevices?: TrustedDevicesService
+      }
+    : unknown)
 
 export interface AuthSession {
   readonly userId: string
@@ -370,6 +407,12 @@ export interface BeforeSessionEvent {
   account: AuthAccount | undefined
   meta: RequestMeta
 }
+
+export type BeforeSessionResult =
+  | SessionRejection
+  | {
+      requireMfa: true
+    }
 
 export type ChangePassword = (
   input: PasswordChangeInput,
@@ -414,6 +457,8 @@ export interface DataProvider {
   users?: UserStore
   sessions?: SessionStore
   tokens?: VerificationTokenStore
+  mfa?: MfaStore
+  trustedDevices?: TrustedDeviceStore
 }
 
 export interface EmailChangeOptions {
@@ -500,6 +545,7 @@ export interface HandoffService {
     code: string
     codeVerifier?: string
     meta?: RequestMeta
+    trustedDeviceToken?: string
   }): Promise<LoginResult>
 }
 
@@ -585,11 +631,16 @@ export interface LoginRateLimits {
   ip?: RateLimits
 }
 
-export interface LoginResult {
-  status: 'authenticated'
-  userId: string
-  tokens: IssuedTokens
-}
+export type LoginResult =
+  | {
+      status: 'authenticated'
+      userId: string
+      tokens: IssuedTokens
+    }
+  | {
+      status: 'mfa_required'
+      challenge: MfaChallenge
+    }
 
 export interface LoginSucceededEvent extends EventBase {
   type: 'login.succeeded'
@@ -633,6 +684,7 @@ export interface MagicLinkService {
     token: string
     codeVerifier?: string
     meta?: RequestMeta
+    trustedDeviceToken?: string
   }): Promise<LoginResult>
 }
 
@@ -645,6 +697,252 @@ export interface MessageContext {
 export interface MessagesOptions {
   send(message: AuthMessage, context: MessageContext): Promise<void>
   timing?: 'after_commit' | 'in_transaction'
+}
+
+export interface MfaChallenge {
+  challengeToken: string
+  expiresAt: Date
+  factors: MfaChallengeFactor[]
+  recoveryCode: boolean
+}
+
+export interface MfaChallengeCreatedEvent extends EventBase {
+  type: 'mfa.challenge_created'
+  userId: string
+  kind: 'login' | 'step_up'
+}
+
+export interface MfaChallengeFactor {
+  id: string
+  type: MfaFactorType
+  label: string | null
+  primary: boolean
+  hint: string | undefined
+}
+
+export type MfaErrorCode = (typeof MFA_CODES)[number]
+
+export interface MfaFactor {
+  id: string
+  userId: string
+  type: MfaFactorType
+  label: string | null
+  secret: string | null
+  phoneNumber: string | null
+  primary: boolean
+  verifiedAt: Date | null
+  createdAt: Date
+  lastUsedAt: Date | null
+  lastUsedStep: number | null
+}
+
+export interface MfaFactorAddedEvent extends EventBase {
+  type: 'mfa.factor_added'
+  userId: string
+  factorId: string
+  factorType: MfaFactorType
+}
+
+export interface MfaFactorInfo {
+  id: string
+  type: MfaFactorType
+  label: string | null
+  primary: boolean
+  verified: boolean
+  phoneNumber: string | undefined
+  createdAt: Date
+  lastUsedAt: Date | null
+}
+
+export interface MfaFactorRemovedEvent extends EventBase {
+  type: 'mfa.factor_removed'
+  userId: string
+  factorId: string
+  factorType: MfaFactorType
+}
+
+export type MfaFactorType = 'totp' | 'email' | 'sms'
+
+export interface MfaFailedEvent extends EventBase {
+  type: 'mfa.failed'
+  userId: string
+  method: MfaMethod
+  factorId: string | undefined
+}
+
+export interface MfaLoginResult {
+  status: 'authenticated'
+  userId: string
+  tokens: IssuedTokens
+  trustedDeviceToken: string | undefined
+}
+
+export type MfaMethod = MfaFactorType | 'recovery_code'
+
+export interface MfaOptions {
+  required?: MfaRequirement
+  totp?: TotpOptions
+  email?:
+    | {
+        ttl?: Duration
+      }
+    | boolean
+  sms?:
+    | {
+        ttl?: Duration
+      }
+    | boolean
+  recoveryCodes?:
+    | {
+        count?: number
+      }
+    | boolean
+  trustedDevices?:
+    | {
+        ttl?: Duration
+      }
+    | boolean
+  maxFactors?: number
+  challenge?: {
+    ttl?: Duration
+    maxAttempts?: number
+  }
+}
+
+export interface MfaPrimaryChangedEvent extends EventBase {
+  type: 'mfa.primary_changed'
+  userId: string
+  factorId: string
+}
+
+export interface MfaRecoveryCodeUsedEvent extends EventBase {
+  type: 'mfa.recovery_code_used'
+  userId: string
+  remaining: number
+}
+
+export interface MfaRecoveryCodesRegeneratedEvent extends EventBase {
+  type: 'mfa.recovery_codes_regenerated'
+  userId: string
+}
+
+export type MfaRequirement =
+  | 'when_enrolled'
+  | 'always'
+  | ((input: {
+      userId: string
+      account: AuthAccount | undefined
+      status: AccountStatus
+    }) => boolean | Promise<boolean>)
+
+export interface MfaService {
+  readonly challenge: {
+    send(input: {
+      challengeToken: string
+      factorId?: string
+      meta?: RequestMeta
+      locale?: string
+    }): Promise<{
+      factorId: string
+      expiresAt: Date
+    }>
+    verify(input: {
+      challengeToken: string
+      method: MfaMethod
+      factorId?: string
+      code: string
+      rememberDevice?: boolean
+      meta?: RequestMeta
+    }): Promise<MfaLoginResult>
+  }
+  readonly factors: {
+    list(userId: string): Promise<MfaFactorInfo[]>
+    startEnrollment(input: {
+      userId: string
+      type: MfaFactorType
+      label?: string
+      phoneNumber?: string
+      meta?: RequestMeta
+      locale?: string
+    }): Promise<{
+      factorId: string
+      secret?: string
+      otpauthUri?: string
+      challengeToken?: string
+    }>
+    confirm(input: {
+      userId: string
+      factorId: string
+      code: string
+      challengeToken?: string
+      meta?: RequestMeta
+    }): Promise<{
+      recoveryCodes: string[] | undefined
+    }>
+    setPrimary(input: { userId: string; factorId: string }): Promise<void>
+    remove(input: {
+      userId: string
+      factorId: string
+      meta?: RequestMeta
+    }): Promise<void>
+  }
+  readonly recoveryCodes: {
+    regenerate(userId: string): Promise<string[]>
+  }
+}
+
+export interface MfaStore {
+  listFactors(userId: string): Promise<MfaFactor[]>
+  createFactor(factor: NewMfaFactor): Promise<{
+    factorId: string
+  }>
+  verifyFactor(
+    factorId: string,
+    at: Date,
+    options: {
+      makePrimary: boolean
+    }
+  ): Promise<void>
+  setPrimary(userId: string, factorId: string): Promise<void>
+  deleteFactor(factorId: string): Promise<void>
+  touchFactor(
+    factorId: string,
+    input: {
+      lastUsedAt: Date
+      lastUsedStep?: number
+    }
+  ): Promise<boolean>
+  replaceRecoveryCodes(
+    userId: string,
+    codeHashes: readonly string[]
+  ): Promise<void>
+  useRecoveryCode(
+    userId: string,
+    codeHashes: readonly string[],
+    at: Date
+  ): Promise<
+    | {
+        remaining: number
+      }
+    | undefined
+  >
+  countRecoveryCodes(userId: string): Promise<number>
+  deleteRecoveryCodes(userId: string): Promise<void>
+}
+
+export interface MfaSucceededEvent extends EventBase {
+  type: 'mfa.succeeded'
+  userId: string
+  method: MfaMethod
+  factorId: string | undefined
+}
+
+export interface NewMfaFactor {
+  userId: string
+  type: MfaFactorType
+  label: string | null
+  secret: string | null
+  phoneNumber: string | null
 }
 
 export interface NewRefreshToken {
@@ -696,6 +994,7 @@ export interface PasswordChangeInput {
   sessionId?: string
   meta?: RequestMeta
   locale?: string
+  mfaVerifiedAt?: Date
 }
 
 export interface PasswordChangedEvent extends EventBase {
@@ -731,6 +1030,7 @@ export interface PasswordOptions {
   hasher?: PasswordHasher
   legacyHashers?: readonly PasswordHasher[]
   policy?: PasswordPolicyOptions
+  changeRequiresMfa?: boolean
 }
 
 export interface PasswordPolicyOptions {
@@ -832,6 +1132,9 @@ export interface RateLimitsOptions {
   stepUp?: {
     user?: RateLimits
   }
+  mfa?: {
+    sendCode?: RateLimits
+  }
 }
 
 export interface RedirectsOptions {
@@ -873,6 +1176,12 @@ export interface SecretKey {
 
 export interface SecretsOptions {
   keys: readonly [SecretKey, ...SecretKey[]]
+}
+
+export interface SentCode {
+  challengeToken: string
+  factorId: string
+  expiresAt: Date
 }
 
 export type ServiceContext = Pick<AccountContext, 'logger' | 'background'>
@@ -938,6 +1247,13 @@ export interface SessionSettings extends SessionOptions {
     method: AuthMethod
   }) => SessionOptions | Promise<SessionOptions>
   revokeOthersRequiresRecentAuth?: boolean
+}
+
+export interface SessionStepUpEvent extends EventBase {
+  type: 'session.step_up'
+  userId: string
+  sessionId: string
+  method: 'password' | MfaMethod
 }
 
 export interface SessionStore {
@@ -1026,6 +1342,36 @@ export interface SignUpService {
   register(input: SignUpInput, context?: ServiceContext): Promise<SignUpResult>
 }
 
+export interface StepUpService {
+  send(input: {
+    session: AuthSession
+    factorId?: string
+    meta?: RequestMeta
+    locale?: string
+  }): Promise<SentCode>
+  verify(
+    input: {
+      session: AuthSession
+      meta?: RequestMeta
+    } & (
+      | {
+          method: 'password'
+          password: string
+        }
+      | {
+          method: MfaMethod
+          code: string
+          factorId?: string
+          challengeToken?: string
+        }
+    )
+  ): Promise<{
+    tokens: IssuedTokens
+    reauthenticatedAt: Date
+    mfaVerifiedAt: Date | undefined
+  }>
+}
+
 export interface StoredSession extends NewSession {
   reauthenticatedAt: Date | undefined
   revokedAt: Date | undefined
@@ -1050,6 +1396,62 @@ export interface TokenSubject {
   method?: AuthMethod
   amr?: readonly AmrValue[]
   meta?: RequestMeta
+}
+
+export interface TotpOptions {
+  issuer: string
+  digits?: 6 | 8
+  period?: number
+  window?: number
+}
+
+export interface TrustedDevice {
+  id: string
+  userId: string
+  label: string
+  createdAt: Date
+  expiresAt: Date
+}
+
+export interface TrustedDeviceCreatedEvent extends EventBase {
+  type: 'trusted_device.created'
+  userId: string
+  deviceId: string
+}
+
+export interface TrustedDeviceRevokedEvent extends EventBase {
+  type: 'trusted_device.revoked'
+  userId: string
+  deviceId: string | undefined
+  count: number
+  reason: 'user' | 'factors_changed' | 'password_changed'
+}
+
+export interface TrustedDeviceStore {
+  create(input: {
+    userId: string
+    tokenHash: string
+    label: string
+    expiresAt: Date
+    meta: RequestMeta
+  }): Promise<{
+    id: string
+  }>
+  findValid(input: { userId: string; tokenHash: string; at: Date }): Promise<
+    | {
+        id: string
+      }
+    | undefined
+  >
+  list(userId: string): Promise<TrustedDevice[]>
+  revoke(id: string, at: Date): Promise<boolean>
+  revokeAll(userId: string, at: Date): Promise<number>
+}
+
+export interface TrustedDevicesService {
+  list(userId: string): Promise<TrustedDevice[]>
+  revoke(input: { userId: string; deviceId: string }): Promise<boolean>
+  revokeAll(userId: string): Promise<number>
 }
 
 export interface UserEmailChangeRequestedEvent extends EventBase {
@@ -1102,6 +1504,8 @@ export type VerificationPurpose =
   | 'email_change'
   | 'magic_link'
   | 'login_handoff'
+  | 'mfa_challenge'
+  | 'mfa_enrollment'
 
 export interface VerificationTokenQuery {
   tokenHash: string
@@ -1124,6 +1528,8 @@ export interface VerificationTokenStore {
     purposes: readonly VerificationPurpose[]
     at: Date
   }): Promise<void>
+  recordFailedAttempt?(id: string): Promise<number>
+  update?(id: string, payload: Record<string, unknown>): Promise<void>
 }
 
 export declare const authPlugin: (
@@ -1210,6 +1616,17 @@ interface EventBase {
   sessionId?: string
   meta?: RequestMeta
 }
+
+declare const MFA_CODES: readonly [
+  'INVALID_MFA_CHALLENGE',
+  'INVALID_CODE',
+  'MFA_ENROLLMENT_REQUIRED',
+  'MFA_FACTOR_NOT_FOUND',
+  'MFA_FACTOR_LIMIT_REACHED',
+  'MFA_FACTOR_ALREADY_ENROLLED',
+  'MFA_FACTOR_NOT_VERIFIED',
+  'MFA_NOT_ENABLED',
+]
 
 type Service<O, Key extends string, S> =
   Enabled<O, Key> extends true

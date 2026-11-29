@@ -5,12 +5,7 @@
 ## Exports
 
 ```ts
-import type {
-  AuthMessage,
-  AuthMessageType,
-  MessageContext,
-  MessagesOptions,
-} from '@dotpress/auth'
+import type { AuthMessageType, MessagesOptions } from '@dotpress/auth'
 import type { MailTemplate, Mailer } from '@dotpress/mailer'
 
 export interface AuthMailData {
@@ -52,15 +47,6 @@ export declare const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates
 
 export interface MailerMessagesOptions {
   templates?: Partial<AuthMailTemplates>
-  sms?: (
-    message: Extract<
-      AuthMessage,
-      {
-        type: 'mfa_code'
-      }
-    >,
-    context: MessageContext
-  ) => Promise<void>
 }
 
 export declare const createMailerMessages: (

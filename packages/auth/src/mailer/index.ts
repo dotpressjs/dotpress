@@ -7,7 +7,6 @@ import { z } from 'zod'
 import type {
   AuthMessage,
   AuthMessageType,
-  MessageContext,
   MessagesOptions,
 } from '../accounts/types.js'
 
@@ -133,14 +132,6 @@ export interface MailerMessagesOptions {
    * `AuthMailData`.
    */
   templates?: Partial<AuthMailTemplates>
-  /**
-   * Delivers the codes of the SMS factors (`mfa.sms`): the mailer sends
-   * the email messages only.
-   */
-  sms?: (
-    message: Extract<AuthMessage, { type: 'mfa_code' }>,
-    context: MessageContext
-  ) => Promise<void>
 }
 
 /** Data of the template of a message. */
@@ -172,6 +163,8 @@ const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
  * Delivers the messages of `@dotpress/auth` by email, with a mailer of
  * `@dotpress/mailer`: `messages: createMailerMessages(mailer)`. Each
  * message is rendered with its template, in the locale of the request.
+ * The SMS codes of `mfa.sms` are not emails: route them to an SMS
+ * service in `messages.send`, before this one.
  *
  * @example
  * const auth = createAuth({
@@ -194,7 +187,7 @@ export const createMailerMessages = (
     throw new TypeError('createMailerMessages(): options must be an object.')
   }
   for (const key of Object.keys(options)) {
-    if (key !== 'templates' && key !== 'sms') {
+    if (key !== 'templates') {
       throw new TypeError(`createMailerMessages(): unknown option "${key}".`)
     }
   }
@@ -211,17 +204,14 @@ export const createMailerMessages = (
   }
 
   return {
-    async send(message, context) {
+    async send(message, { locale }) {
+      // An email address is never a phone number: the SMS codes go
+      // through the messages.send of the app.
       if (message.type === 'mfa_code' && message.channel === 'sms') {
-        if (!options.sms) {
-          throw new Error(
-            'createMailerMessages(): an SMS code needs the sms option.'
-          )
-        }
-        await options.sms(message, context)
-        return
+        throw new Error(
+          'createMailerMessages(): it delivers emails only; send the SMS codes (mfa_code, channel "sms") from your messages.send.'
+        )
       }
-      const { locale } = context
       const template = templates[message.type] as MailTemplate<
         AuthMailData[AuthMessageType]
       >

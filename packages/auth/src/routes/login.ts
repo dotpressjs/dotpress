@@ -47,7 +47,7 @@ export const registerLoginRoute = (
   { auth, settings, internal }: RouteContext
 ) => {
   const { dataProvider, cookies, clients } = settings
-  const { passwords, run, startSession } = internal
+  const { passwords, run, flow } = internal
 
   const rateLimits = settings.rateLimits
   const noCounters = { usernameAndIp: [], all: [] }
@@ -60,6 +60,7 @@ export const registerLoginRoute = (
       summary: 'Log in with a username and a password',
       responses: {
         401: 'Invalid credentials (`INVALID_LOGIN`).',
+        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession`.',
         429: 'Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header.',
       },
     },
@@ -77,6 +78,8 @@ export const registerLoginRoute = (
         mode: z.enum(['body', 'cookie']).optional(),
       }),
       response: z.object({
+        /** `authenticated`: a session started. */
+        status: z.literal('authenticated'),
         userId: z.string(),
         accessToken: z.string().optional(),
         refreshToken: z.string().optional(),
@@ -190,28 +193,44 @@ export const registerLoginRoute = (
         )
       }
 
-      const { tokens } = await run(context, async (provider, record) => {
-        const started = await startSession(
-          {
-            userId: user.userId,
-            username,
-            // Without clients setting, the clientId is only reported in the
-            // login events: an unchecked value is not written in the token.
-            clientId: clients ? clientId : undefined,
-          },
-          'password',
-          provider,
-          record
-        )
-        await record({
-          type: 'login.succeeded',
+      const outcome = await flow.complete(
+        {
           userId: user.userId,
-          sessionId: started.sessionId,
+          username,
+          // Without clients setting, the clientId is only reported in the
+          // login events: an unchecked value is not written in the token.
+          clientId: clients ? clientId : undefined,
           method: 'password',
-          clientId,
-        })
-        return started
-      })
+          amr: ['pwd'],
+          status: user.status,
+        },
+        context,
+        (_provider, record, issued) =>
+          record({
+            type: 'login.succeeded',
+            userId: user.userId,
+            sessionId: issued.sessionId,
+            method: 'password',
+            clientId,
+          })
+      )
+      if (outcome.status === 'rejected') {
+        const { reason } = outcome
+        if (reason) {
+          await run(context, (_provider, record) =>
+            record({
+              type: 'login.failed',
+              userId: user.userId,
+              method: 'password',
+              reason,
+              identifierHash,
+            })
+          )
+          await settings.onLoginFailed?.({ ...event, errorType: reason })
+        }
+        return outcome.error
+      }
+      const { tokens } = outcome
 
       // A successful login clears the counters of this client only: a
       // distributed attack on the account keeps being counted.
@@ -248,6 +267,7 @@ export const registerLoginRoute = (
       if (inCookies) auth.setAuthCookies(res, tokens)
 
       return {
+        status: 'authenticated' as const,
         userId: user.userId,
         ...bodyTokens(cookies, tokens, inCookies),
         ...issuedExpiration(tokens),

@@ -10,18 +10,21 @@ export {
 
 export type {
   AuthEvent,
-  AuthMethod,
   LoginFailureEvent,
   LoginFailureReason,
   LoginLockedEvent,
   LoginSucceededEvent,
   PasswordRehashedEvent,
   SessionCreatedEvent,
-  SessionRevocationReason,
   SessionRevokedAllEvent,
   SessionRevokedEvent,
   SessionTokenReuseDetectedEvent,
 } from './core/events.js'
+
+export type {
+  ImpersonateOptions,
+  SessionsService,
+} from './core/sessions-api.js'
 
 export {
   createBcryptHasher,
@@ -42,8 +45,12 @@ export type {
 export type { PasswordService } from './password/service.js'
 
 export {
+  forbidImpersonation,
   requireAuth,
+  requireAuthMethod,
   requireClient,
+  requireMfa,
+  requireRecentAuth,
   requireRole,
   type AuthenticatedContext,
 } from './middlewares.js'
@@ -56,34 +63,47 @@ export {
 } from './plugin.js'
 
 export type {
+  AccountStatus,
   AdditionalPublicKey,
+  AmrValue,
+  AuthAccount,
   AuthCookieOptions,
+  AuthMethod,
   AuthOptions,
   AuthSession,
   AuthUser,
   BeforeLoginEvent,
+  BeforeSessionEvent,
+  ClaimsInput,
   ClientOptions,
   DataProvider,
   IssuedTokens,
   KeyPairOptions,
   LoginErrorType,
   LoginFailedEvent,
-  LoginSuccessEvent,
   LoginRateLimits,
+  LoginSuccessEvent,
   LogoutScope,
   NewRefreshToken,
+  NewSession,
   PasswordOptions,
   RateLimit,
   RateLimits,
   RateLimitsOptions,
-  RequestMeta,
-  SecretKey,
-  SecretsOptions,
   RefreshTokenData,
   RefreshTokenReuseEvent,
+  RequestMeta,
   RevokedSession,
+  SecretKey,
+  SecretsOptions,
+  SessionActor,
   SessionOptions,
+  SessionRevocationReason,
+  SessionSettings,
+  SessionStore,
+  StoredSession,
   TokenPair,
   TokenSubject,
   UserIdentifiers,
+  UserStore,
 } from './types.js'

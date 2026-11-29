@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { DataProvider, NewRefreshToken } from '../types.js'
+import type { DataProvider, NewRefreshToken, NewSession } from '../types.js'
 
 export interface DescribeDataProviderOptions {
   /** Name of the suite. Defaults to `DataProvider conformance`. */
@@ -34,9 +34,9 @@ const newToken = (
 
 /**
  * A Vitest suite asserting the contract of a data provider: refresh token
- * storage, single use, revocation, and `isSessionRevoked()`,
- * `transaction()` and `recordEvent()` when defined. Run it against the
- * real database, in a test file of the app.
+ * storage, single use, revocation, and `isSessionRevoked()`, the
+ * `sessions` store, `transaction()` and `recordEvent()` when defined. Run
+ * it against the real database, in a test file of the app.
  *
  * @example
  * describeDataProvider({
@@ -147,6 +147,125 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await provider.isSessionRevoked('session-c')).toBe(false)
         await provider.revokeSessionTokens('session-c')
         expect(await provider.isSessionRevoked('session-c')).toBe(true)
+      })
+    })
+
+    describe('sessions store, when defined', () => {
+      const newSession = (overrides: Partial<NewSession> = {}): NewSession => {
+        const now = new Date()
+        return {
+          id: `sid-${crypto.randomUUID()}`,
+          userId: 'conformance-user',
+          clientId: undefined,
+          method: 'password',
+          amr: ['pwd'],
+          createdAt: now,
+          lastActiveAt: now,
+          expiresAt: undefined,
+          mfaVerifiedAt: undefined,
+          actor: undefined,
+          ipAddress: '203.0.113.1',
+          userAgent: 'conformance',
+          ...overrides,
+        }
+      }
+
+      it('creates a session and finds it, active', async () => {
+        if (!provider.sessions) return
+        const session = newSession({ actor: { userId: 'conformance-staff' } })
+        await provider.sessions.create(session)
+
+        const stored = await provider.sessions.find(session.id)
+        expect(stored).toMatchObject({
+          id: session.id,
+          userId: session.userId,
+          method: 'password',
+          amr: ['pwd'],
+          actor: { userId: 'conformance-staff' },
+        })
+        expect(stored?.revokedAt ?? undefined).toBeUndefined()
+        expect(await provider.sessions.find('unknown')).toBeUndefined()
+      })
+
+      it('lists the active sessions of a user, newest first', async () => {
+        if (!provider.sessions) return
+        const older = newSession({ createdAt: new Date(Date.now() - 60_000) })
+        const newer = newSession()
+        const ended = newSession({ expiresAt: new Date(Date.now() - 1000) })
+        const revoked = newSession()
+        const theirs = newSession({ userId: 'conformance-other' })
+        for (const session of [older, newer, ended, revoked, theirs]) {
+          await provider.sessions.create(session)
+        }
+        await provider.sessions.revoke(revoked.id, 'logout', new Date())
+
+        const list = await provider.sessions.listByUser('conformance-user')
+        expect(list.map((session) => session.id)).toEqual([newer.id, older.id])
+      })
+
+      it('updates the activity and the recent authentication', async () => {
+        if (!provider.sessions) return
+        const session = newSession()
+        await provider.sessions.create(session)
+        const at = new Date(Date.now() + 60_000)
+
+        await provider.sessions.update(session.id, {
+          lastActiveAt: at,
+          reauthenticatedAt: at,
+          mfaVerifiedAt: at,
+          amr: ['pwd', 'otp', 'mfa'],
+        })
+
+        const stored = await provider.sessions.find(session.id)
+        expect(stored?.lastActiveAt.getTime()).toBe(at.getTime())
+        expect(stored?.reauthenticatedAt?.getTime()).toBe(at.getTime())
+        expect(stored?.mfaVerifiedAt?.getTime()).toBe(at.getTime())
+        expect(stored?.amr).toEqual(['pwd', 'otp', 'mfa'])
+      })
+
+      it('revokes a session once, with its reason', async () => {
+        if (!provider.sessions) return
+        const session = newSession()
+        await provider.sessions.create(session)
+
+        expect(
+          await provider.sessions.revoke(session.id, 'user_revoked', new Date())
+        ).toBe(true)
+        expect(
+          await provider.sessions.revoke(session.id, 'admin', new Date())
+        ).toBe(false)
+        expect(await provider.sessions.find(session.id)).toMatchObject({
+          revokedReason: 'user_revoked',
+        })
+      })
+
+      it('revokes the sessions of a user, but the one kept', async () => {
+        if (!provider.sessions) return
+        const kept = newSession()
+        const others = [newSession(), newSession()]
+        const theirs = newSession({ userId: 'conformance-other' })
+        for (const session of [kept, ...others, theirs]) {
+          await provider.sessions.create(session)
+        }
+
+        const revoked = await provider.sessions.revokeByUser(
+          'conformance-user',
+          'revoked_others',
+          new Date(),
+          { exceptSessionId: kept.id }
+        )
+
+        expect([...revoked].sort()).toEqual(
+          others.map((session) => session.id).sort()
+        )
+        expect(
+          (await provider.sessions.listByUser('conformance-user')).map(
+            (session) => session.id
+          )
+        ).toEqual([kept.id])
+        expect(
+          await provider.sessions.listByUser('conformance-other')
+        ).toHaveLength(1)
       })
     })
 

@@ -2,6 +2,7 @@ import type { RouteGroup } from '@dotpress/core'
 import type { RouteContext } from '../routes/shared.js'
 import type { AuthOptions, DataProvider } from '../types.js'
 import { baseFeature } from './base.js'
+import { sessionsFeature } from './sessions.js'
 
 /** Registers one route of a feature under the prefix of the plugin. */
 export type RegisterRoute = (group: RouteGroup, context: RouteContext) => void
@@ -32,7 +33,10 @@ export interface EnabledFeature {
 }
 
 /** Every feature, in the order of their routes. */
-const FEATURES: readonly AuthFeature[] = [baseFeature as AuthFeature]
+const FEATURES: readonly AuthFeature[] = [
+  baseFeature as AuthFeature,
+  sessionsFeature as AuthFeature,
+]
 
 /** Names of the routes of every feature, enabled or not. */
 export const ROUTE_NAMES: ReadonlySet<string> = new Set(

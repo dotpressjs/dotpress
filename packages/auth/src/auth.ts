@@ -5,20 +5,24 @@ import type {
 } from '@dotpress/core'
 import type { JWK } from 'jose'
 import { ALGORITHM, importKeys, type ImportedKeys } from './core/keys.js'
+import { createRefreshService, type RefreshService } from './core/refresh.js'
 import {
-  createRefreshService,
-  revokeSessionOf,
-  type RefreshService,
-} from './core/refresh.js'
-import { createSessionPolicy } from './core/sessions.js'
+  createSessionService,
+  type SessionService,
+} from './core/session-service.js'
+import {
+  createSessionPolicy,
+  sessionClaimsOf,
+  type SessionPolicy,
+} from './core/sessions.js'
+import { createSessionsApi, type SessionsService } from './core/sessions-api.js'
 import { createTokenService } from './core/tokens.js'
 import { createSecretBox, type SecretBox } from './core/secrets.js'
+import { createStepRunner, type RunStep } from './core/events.js'
 import {
-  createStepRunner,
-  type AuthMethod,
-  type RecordEvent,
-  type RunStep,
-} from './core/events.js'
+  createAuthenticationFlow,
+  type AuthenticationFlow,
+} from './core/flow.js'
 import { isCookieAuthenticationAllowed } from './csrf.js'
 import { resolveCookies } from './options/cookies.js'
 import { resolveSettings } from './options/resolve.js'
@@ -39,11 +43,13 @@ import type {
   RevokedSession,
   TokenPair,
   TokenSubject,
-  DataProvider,
 } from './types.js'
 
 export interface Auth {
-  /** Generates and stores a token pair, starting a session. */
+  /**
+   * Generates and stores a token pair, starting a session (`method`
+   * defaults to `token`).
+   */
   generateTokensForUser(subject: TokenSubject): Promise<IssuedTokens>
   /**
    * Rotates a token pair. The access token may be expired, but must be
@@ -64,9 +70,10 @@ export interface Auth {
     tokens: TokenPair
   ): Promise<IssuedTokens & { userId: string; user: AuthUser }>
   /**
-   * Verifies a valid (not expired) access token. With
-   * `DataProvider.isSessionRevoked()`, throws `SESSION_REVOKED` for the
-   * tokens of a revoked session.
+   * Verifies a valid (not expired) access token, and checks that its
+   * session is active: with the `sessions` store (the record is returned
+   * as `session`), or with `DataProvider.isSessionRevoked()`. Throws
+   * `SESSION_REVOKED` for the tokens of a revoked session.
    */
   verifyAccessToken(accessToken: string): Promise<AuthSession>
   /**
@@ -87,15 +94,13 @@ export interface Auth {
   ): Promise<RevokedSession | undefined>
   /**
    * Revokes every session of a user, on every device: after a password
-   * change, or when an account is disabled. Their refresh tokens stop
-   * working at once; their access tokens too with
+   * change, or when an account is disabled (`admin` reason, see
+   * `sessions.revokeAll()`). Their refresh tokens stop working at once;
+   * their access tokens too with the `sessions` store or
    * `DataProvider.isSessionRevoked()`, else at their expiry.
    */
   revokeUserSessions(userId: string): Promise<void>
-  /**
-   * End of a session, when an absolute timeout applies to it (computed
-   * from the `auth_time` claim).
-   */
+  /** End of a session, when an absolute timeout applies to it. */
   getSessionExpiresAt(session: AuthSession): Date | undefined
   /**
    * Public keys as a JSON Web Key Set (RFC 7517): the active key first,
@@ -127,6 +132,8 @@ export interface Auth {
    * setting.
    */
   readonly passwords: PasswordService
+  /** Listing, revocation and impersonation of the sessions. */
+  readonly sessions: SessionsService
 }
 
 /** What `authPlugin()` needs of an auth service, besides its methods. */
@@ -140,15 +147,14 @@ export interface AuthInternals {
   readonly secrets: SecretBox | undefined
   /** Runs a step: one transaction for its writes and its events. */
   readonly run: RunStep
-  /** Starts a session in a step, and records `session.created`. */
-  startSession(
-    subject: TokenSubject,
-    method: AuthMethod,
-    provider: DataProvider,
-    record: RecordEvent
-  ): Promise<{ tokens: IssuedTokens; sessionId: string }>
+  /** Session lifetimes and claims. */
+  readonly policy: SessionPolicy
+  /** Start, check and revocation of the sessions, inside steps. */
+  readonly sessions: SessionService
   /** `refreshTokens()` and `revokeSession()`, with the request of the step. */
   readonly refresh: RefreshService
+  /** Account gate, `beforeSession` and session of the first factors. */
+  readonly flow: AuthenticationFlow
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -189,34 +195,22 @@ export const createAuth = (input: AuthOptions): Auth => {
     return keys
   }
 
-  const sessions = createSessionPolicy(settings)
+  const policy = createSessionPolicy(settings)
   const passwords = createPasswordService(settings.password)
   const secrets = settings.secrets && createSecretBox(settings.secrets)
   const run = createStepRunner(settings)
-  const tokens = createTokenService(settings, getKeys, sessions)
-  const refresh = createRefreshService(settings, getKeys, sessions, tokens, run)
-
-  const startSession: AuthInternals['startSession'] = async (
-    subject,
-    method,
-    provider,
-    record
-  ) => {
-    const sessionId = crypto.randomUUID()
-    const issued = await tokens.issue(
-      sessions.start(subject),
-      sessionId,
-      provider
-    )
-    await record({
-      type: 'session.created',
-      userId: subject.userId,
-      sessionId,
-      method,
-      ...(issued.sessionExpiresAt && { expiresAt: issued.sessionExpiresAt }),
-    })
-    return { tokens: issued, sessionId }
-  }
+  const tokens = createTokenService(settings, getKeys, policy)
+  const sessions = createSessionService(settings, policy, tokens)
+  const refresh = createRefreshService(
+    settings,
+    getKeys,
+    policy,
+    tokens,
+    sessions,
+    run
+  )
+  const sessionsApi = createSessionsApi(settings, sessions, run)
+  const flow = createAuthenticationFlow(settings, sessions, run)
 
   let routesPath: string | undefined
   let cors: PluginCors | undefined
@@ -262,16 +256,23 @@ export const createAuth = (input: AuthOptions): Auth => {
     isCookieAuthenticationAllowed: (req) =>
       isCookieAuthenticationAllowed(req, isTrustedOrigin(req)),
 
-    async generateTokensForUser(subject) {
-      const { tokens: issued } = await run({}, (provider, record) =>
-        startSession(subject, 'token', provider, record)
-      )
-      return issued
-    },
+    generateTokensForUser: (subject) =>
+      run({ meta: subject.meta }, (provider, record) =>
+        sessions.start(
+          {
+            ...subject,
+            method: subject.method ?? 'token',
+            amr: subject.amr ?? [],
+          },
+          provider,
+          record
+        )
+      ),
 
     refreshTokens: (pair) => refresh.refreshTokens(pair),
 
-    verifyAccessToken: (accessToken) => tokens.verifyAccessToken(accessToken),
+    verifyAccessToken: async (accessToken) =>
+      sessions.check(await tokens.verifyAccessToken(accessToken)),
 
     revokeSession: (refreshToken, options) =>
       refresh.revokeSession(refreshToken, options),
@@ -282,14 +283,7 @@ export const createAuth = (input: AuthOptions): Auth => {
           'revokeUserSessions(): userId must be a non-empty string.'
         )
       }
-      await run({}, (provider, record) =>
-        revokeSessionOf(
-          provider,
-          record,
-          { userId, sessionId: undefined },
-          'revoked'
-        )
-      )
+      await sessionsApi.revokeAll(userId, 'admin')
     },
 
     async getJwks() {
@@ -305,9 +299,13 @@ export const createAuth = (input: AuthOptions): Auth => {
     },
 
     getSessionExpiresAt(session) {
-      const authTime = session.claims.auth_time
-      if (typeof authTime !== 'number') return undefined
-      const end = sessions.end(authTime, session.clientId)
+      const end = policy.end(
+        sessionClaimsOf(session.claims, {
+          sub: session.userId,
+          auth_time: Math.floor(session.authTime.getTime() / 1000),
+          client_id: session.clientId,
+        })
+      )
       return end === undefined ? undefined : new Date(end * 1000)
     },
 
@@ -358,6 +356,8 @@ export const createAuth = (input: AuthOptions): Auth => {
       needsRehash: (hash) => passwords.needsRehash(hash),
       check: (password, identifiers) => passwords.check(password, identifiers),
     },
+
+    sessions: sessionsApi,
   }
 
   internals.set(auth, {
@@ -366,8 +366,10 @@ export const createAuth = (input: AuthOptions): Auth => {
     passwords,
     secrets,
     run,
-    startSession,
+    policy,
+    sessions,
     refresh,
+    flow,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

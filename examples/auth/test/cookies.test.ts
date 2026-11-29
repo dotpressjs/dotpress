@@ -38,6 +38,7 @@ it('sets the tokens as cookies, and never returns them in the body', async () =>
 
   const body = await res.json()
   expect(body).toEqual({
+    status: 'authenticated',
     userId: expect.any(String),
     expiresIn: 900,
     expiresAt: expect.any(String),

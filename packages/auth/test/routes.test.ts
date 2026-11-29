@@ -45,6 +45,7 @@ describe('auth routes', () => {
 
       expect(res.status).toBe(200)
       expect(body).toEqual({
+        status: 'authenticated',
         userId: 'u1',
         accessToken: expect.any(String),
         refreshToken: expect.stringMatching(/^[0-9a-f]{256}$/),
@@ -198,6 +199,7 @@ describe('auth routes', () => {
 
       // Tokens set as HttpOnly cookies must not be readable by JavaScript.
       expect(body).toEqual({
+        status: 'authenticated',
         userId: 'u1',
         expiresIn: EXPIRES_IN,
         expiresAt: expect.any(String),

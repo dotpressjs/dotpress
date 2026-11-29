@@ -1,9 +1,9 @@
 import { SignJWT, jwtVerify } from 'jose'
 import type {
-  DataProvider,
   AuthSession,
   CreatedAccessToken,
   CreatedRefreshToken,
+  DataProvider,
   IssuedTokens,
   ResolvedAuthOptions,
 } from '../types.js'
@@ -11,7 +11,9 @@ import { AuthError } from './errors.js'
 import { ALGORITHM, verifyWithKeys, type ImportedKeys } from './keys.js'
 import { sha256, toHex } from './secrets.js'
 import {
+  RESERVED_CLAIMS,
   nowInSeconds,
+  sessionClaimsOf,
   type SessionClaims,
   type SessionPolicy,
 } from './sessions.js'
@@ -19,27 +21,36 @@ import {
 /** Media type of the access tokens (RFC 9068). */
 export const ACCESS_TOKEN_TYPE = 'at+jwt'
 
-const toSession = (
-  claims: Record<string, unknown>,
-  roles: readonly string[]
-): AuthSession => {
+const toSession = (claims: Record<string, unknown>): AuthSession => {
   if (
     typeof claims.sub !== 'string' ||
     claims.sub === '' ||
     typeof claims.sid !== 'string' ||
-    claims.sid === ''
+    claims.sid === '' ||
+    typeof claims.auth_time !== 'number'
   ) {
     throw new AuthError('INVALID_ACCESS_TOKEN')
   }
+  const clientId =
+    typeof claims.client_id === 'string' ? claims.client_id : undefined
+  const session = sessionClaimsOf(claims, {
+    sub: claims.sub,
+    auth_time: claims.auth_time,
+    client_id: clientId,
+  })
   return {
     userId: claims.sub,
-    username: typeof claims.username === 'string' ? claims.username : undefined,
+    username: session.username,
     accessTokenId: typeof claims.jti === 'string' ? claims.jti : '',
     sessionId: claims.sid,
-    clientId:
-      typeof claims.client_id === 'string' ? claims.client_id : undefined,
-    roles,
+    clientId,
+    roles: [],
     claims,
+    method: session.auth_method,
+    amr: session.amr,
+    authTime: new Date(claims.auth_time * 1000),
+    actor: session.act && { userId: session.act.sub },
+    session: undefined,
   }
 }
 
@@ -55,6 +66,10 @@ export interface TokenService {
     sessionId: string,
     provider: DataProvider
   ): Promise<IssuedTokens>
+  /**
+   * Verifies the signature, the claims and the client of an access token.
+   * Revocation is checked by the session service.
+   */
   verifyAccessToken(accessToken: string): Promise<AuthSession>
 }
 
@@ -63,8 +78,34 @@ export const createTokenService = (
   getKeys: () => Promise<ImportedKeys>,
   sessions: SessionPolicy
 ): TokenService => {
+  /** Claims of the `claims` setting, without the reserved names. */
+  const customClaims = async (claims: SessionClaims, sessionId: string) => {
+    if (!settings.claims) return {}
+    const custom = await settings.claims({
+      userId: claims.sub,
+      clientId: claims.client_id,
+      method: claims.auth_method,
+      session: {
+        id: sessionId,
+        method: claims.auth_method,
+        amr: claims.amr,
+        actor: claims.act && { userId: claims.act.sub },
+      },
+    })
+    const reserved = Object.keys(custom).filter((name) =>
+      RESERVED_CLAIMS.has(name)
+    )
+    if (reserved.length > 0) {
+      throw new TypeError(
+        `claims(): ${reserved.map((name) => `"${name}"`).join(', ')} ${reserved.length > 1 ? 'are reserved claims' : 'is a reserved claim'}.`
+      )
+    }
+    return custom
+  }
+
   const signAccessToken = async (
-    claims: SessionClaims & { sid: string }
+    claims: SessionClaims,
+    sessionId: string
   ): Promise<CreatedAccessToken> => {
     const { signingKey, kid } = await getKeys()
     const accessTokenId = crypto.randomUUID()
@@ -72,16 +113,22 @@ export const createTokenService = (
     // An access token never outlives its session.
     const expiresAt = Math.min(
       issuedAt + settings.accessTokenTTL,
-      sessions.end(claims.auth_time, claims.client_id) ?? Infinity
+      sessions.end(claims) ?? Infinity
     )
 
     const token = await new SignJWT({
+      ...(await customClaims(claims, sessionId)),
       // Personal data: written on demand only.
       ...(settings.usernameClaim &&
         claims.username && { username: claims.username }),
       auth_time: claims.auth_time,
-      sid: claims.sid,
+      sid: sessionId,
       ...(claims.client_id !== undefined && { client_id: claims.client_id }),
+      auth_method: claims.auth_method,
+      amr: claims.amr,
+      ...(claims.act && { act: claims.act }),
+      ...(claims.sexp !== undefined && { sexp: claims.sexp }),
+      ...(claims.sidle !== undefined && { sidle: claims.sidle }),
     })
       .setProtectedHeader({ alg: ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid })
       .setSubject(claims.sub)
@@ -107,12 +154,12 @@ export const createTokenService = (
   return {
     async issue(claims, sessionId, provider) {
       // Every token of a session shares its identifier (`sid`).
-      const access = await signAccessToken({ ...claims, sid: sessionId })
+      const access = await signAccessToken(claims, sessionId)
       const refreshToken = await generateRefreshToken()
-      const end = sessions.end(claims.auth_time, claims.client_id)
+      const end = sessions.end(claims)
       const refreshTokenExpiresAt = new Date(
         Math.min(
-          Date.now() + sessions.lifetimes(claims.client_id).idleTimeout * 1000,
+          Date.now() + sessions.idleTimeout(claims) * 1000,
           end === undefined ? Infinity : end * 1000
         )
       )
@@ -126,6 +173,7 @@ export const createTokenService = (
       })
 
       return {
+        sessionId,
         accessToken: access.accessToken,
         refreshToken: refreshToken.token,
         accessTokenExpiresAt: access.expiresAt,
@@ -148,20 +196,9 @@ export const createTokenService = (
               audience: settings.audience,
             })
         )
-        const session = toSession(payload as Record<string, unknown>, [])
+        const session = toSession(payload as Record<string, unknown>)
         if (!sessions.isClientAccepted(session.clientId)) {
           throw new AuthError('INVALID_ACCESS_TOKEN')
-        }
-        const { isSessionRevoked } = settings.dataProvider
-        if (
-          session.sessionId !== undefined &&
-          isSessionRevoked &&
-          (await isSessionRevoked.call(
-            settings.dataProvider,
-            session.sessionId
-          ))
-        ) {
-          throw new AuthError('SESSION_REVOKED')
         }
         return session
       } catch (error) {

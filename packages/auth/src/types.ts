@@ -46,6 +46,144 @@ export interface AuthSession {
   readonly roles: readonly string[]
   /** Decoded token claims. */
   readonly claims: Readonly<Record<string, unknown>>
+  /** How the session started (`auth_method` claim). */
+  readonly method: AuthMethod
+  /** Authentication methods of the session (`amr` claim, RFC 8176). */
+  readonly amr: readonly AmrValue[]
+  /** Start of the session (`auth_time` claim). */
+  readonly authTime: Date
+  /** Impersonation: the user acting for `userId` (`act` claim, RFC 8693). */
+  readonly actor: SessionActor | undefined
+  /** Record of the session, with the `sessions` store of the data provider. */
+  readonly session: StoredSession | undefined
+}
+
+/**
+ * How a session started. `token`: `generateTokensForUser()` without
+ * method.
+ */
+export type AuthMethod =
+  | 'password'
+  | 'magic_link'
+  | 'passkey'
+  | 'oauth'
+  | 'sso'
+  | 'impersonation'
+  | 'token'
+
+/**
+ * Authentication methods references (RFC 8176), plus `email` (possession
+ * of an email address), which RFC 8176 does not register.
+ */
+export type AmrValue =
+  'pwd' | 'otp' | 'sms' | 'email' | 'mfa' | 'hwk' | 'swk' | 'user' | 'fed'
+
+/** Why a session ended; apps may add their own reasons. */
+export type SessionRevocationReason =
+  | 'logout'
+  | 'logout_all'
+  | 'user_revoked'
+  | 'revoked_others'
+  | 'password_changed'
+  | 'password_reset'
+  | 'email_changed'
+  | 'mfa_changed'
+  | 'token_reuse'
+  | 'account_disabled'
+  | 'admin'
+  | 'impersonation_ended'
+  | (string & {})
+
+/** The user acting in an impersonation session. */
+export interface SessionActor {
+  userId: string
+}
+
+/** A session record, created at login. */
+export interface NewSession {
+  /** The `sid` claim of its tokens. */
+  id: string
+  userId: string
+  clientId: string | undefined
+  method: AuthMethod
+  amr: readonly AmrValue[]
+  createdAt: Date
+  lastActiveAt: Date
+  /** End of the session, with an absolute timeout. */
+  expiresAt: Date | undefined
+  /** When the session satisfied MFA, if it did. */
+  mfaVerifiedAt: Date | undefined
+  actor: SessionActor | undefined
+  ipAddress: string
+  userAgent: string
+}
+
+export interface StoredSession extends NewSession {
+  /** Last recent authentication (step-up, `markReauthenticated()`). */
+  reauthenticatedAt: Date | undefined
+  revokedAt: Date | undefined
+  revokedReason: SessionRevocationReason | undefined
+}
+
+/**
+ * Optional store of session records (`dataProvider.sessions`): session
+ * listing and revocation routes, `ctx.auth.session`, recent
+ * authentication.
+ */
+export interface SessionStore {
+  create(session: NewSession): Promise<void>
+  /** A session, revoked or not; `undefined` when unknown. */
+  find(sessionId: string): Promise<StoredSession | undefined>
+  /** Active sessions of a user (not revoked, not ended), newest first. */
+  listByUser(userId: string): Promise<StoredSession[]>
+  update(
+    sessionId: string,
+    patch: {
+      lastActiveAt?: Date
+      mfaVerifiedAt?: Date
+      reauthenticatedAt?: Date
+      amr?: readonly AmrValue[]
+    }
+  ): Promise<void>
+  /** Revokes a session. Atomic: `false` when it was already revoked. */
+  revoke(
+    sessionId: string,
+    reason: SessionRevocationReason,
+    at: Date
+  ): Promise<boolean>
+  /**
+   * Revokes the active sessions of a user, but `exceptSessionId`. Returns
+   * the identifiers of the sessions revoked.
+   */
+  revokeByUser(
+    userId: string,
+    reason: SessionRevocationReason,
+    at: Date,
+    options?: { exceptSessionId?: string }
+  ): Promise<string[]>
+}
+
+/** State of an account, read by the account gate at login. */
+export type AccountStatus = 'active' | 'unverified' | 'suspended' | 'disabled'
+
+/** An account, as the authentication flows read it. */
+export interface AuthAccount {
+  userId: string
+  email: string | undefined
+  emailVerified: boolean
+  status: AccountStatus
+  hasPassword: boolean
+  /** Only read by the flows that verify it. */
+  passwordHash: string | null
+}
+
+/** Optional store of accounts (`dataProvider.users`). */
+export interface UserStore {
+  /**
+   * The account of a user, read by the account gate before a session
+   * starts; `undefined` when it does not exist.
+   */
+  findAccount?(userId: string): Promise<AuthAccount | undefined>
 }
 
 export interface KeyPairOptions {
@@ -138,6 +276,9 @@ export type LoginErrorType =
   | 'invalid_role'
   /** Blocked by a login rate limit, before checking the password. */
   | 'too_many_attempts'
+  /** Valid password, account suspended or disabled (account gate). */
+  | 'account_suspended'
+  | 'account_disabled'
 
 export interface LoginFailedEvent {
   username: string
@@ -287,6 +428,14 @@ export interface UserIdentifiers {
    */
   passwordHash: string | null
   role?: string
+  /**
+   * Checked after a valid password, before the session starts:
+   * `suspended` and `disabled` accounts get `ACCOUNT_SUSPENDED` and
+   * `ACCOUNT_DISABLED`. Defaults to `active`. `users.findAccount()`,
+   * when defined, is read instead.
+   */
+  status?: AccountStatus
+  email?: string
 }
 
 /**
@@ -338,6 +487,10 @@ export interface DataProvider {
    * of its step: an error fails the step.
    */
   recordEvent?(event: AuthEvent): Promise<void>
+  /** Optional. Accounts: the account gate reads `users.findAccount()`. */
+  users?: UserStore
+  /** Optional. Session records: see `SessionStore`. */
+  sessions?: SessionStore
 }
 
 /**
@@ -391,6 +544,61 @@ export interface ResolvedSessionOptions {
   absoluteTimeout: number | undefined
 }
 
+/** The `session` setting: default lifetimes, and the session records. */
+export interface SessionSettings extends SessionOptions {
+  /**
+   * With the `sessions` store, `lastActiveAt` is written at most once per
+   * interval. Defaults to 5 minutes.
+   */
+  touchInterval?: Duration
+  /**
+   * Lifetimes of a new session, over the defaults and `clients.sessions`
+   * (for example from a workspace setting). The session keeps them on
+   * every rotation.
+   */
+  resolve?: (input: {
+    userId: string
+    clientId: string | undefined
+    method: AuthMethod
+  }) => SessionOptions | Promise<SessionOptions>
+  /**
+   * `POST /auth/sessions/revoke-others` requires an authentication of
+   * less than 10 minutes. Defaults to `true`.
+   */
+  revokeOthersRequiresRecentAuth?: boolean
+}
+
+export interface ResolvedSessionSettings extends ResolvedSessionOptions {
+  /** In seconds. */
+  touchInterval: number
+  resolve: SessionSettings['resolve']
+  revokeOthersRequiresRecentAuth: boolean
+}
+
+/** Input of the `claims` setting. */
+export interface ClaimsInput {
+  userId: string
+  clientId: string | undefined
+  method: AuthMethod
+  session: {
+    id: string
+    method: AuthMethod
+    amr: readonly AmrValue[]
+    actor: SessionActor | undefined
+  }
+}
+
+/** Input of `beforeSession`: a first factor succeeded. */
+export interface BeforeSessionEvent {
+  userId: string
+  method: AuthMethod
+  amr: readonly AmrValue[]
+  clientId: string | undefined
+  /** With `users.findAccount()`. */
+  account: AuthAccount | undefined
+  meta: RequestMeta
+}
+
 export interface AuthOptions {
   keys: KeyPairOptions
   dataProvider: DataProvider
@@ -401,7 +609,7 @@ export interface AuthOptions {
    */
   accessTokenTTL?: Duration
   /** Session lifetimes (inactivity and absolute timeouts). */
-  session?: SessionOptions
+  session?: SessionSettings
   /**
    * `iss` claim of the access tokens, checked on every request: for
    * example the URL of the API. Use a different value per environment
@@ -470,6 +678,22 @@ export interface AuthOptions {
    * array, or to its `role` string.
    */
   getUserRoles?: (user: AuthUser) => readonly string[]
+  /**
+   * Custom claims of the access tokens, computed at each issuance (login
+   * and rotation). The claims written by Dotpress (`sub`, `sid`, `amr`…)
+   * are reserved.
+   */
+  claims?: (
+    input: ClaimsInput
+  ) => Record<string, unknown> | Promise<Record<string, unknown>>
+  /**
+   * Called after a valid first factor (password) and the account gate,
+   * before the session starts: return an `HttpError` to reject the
+   * login (a workspace policy, a time window…).
+   */
+  beforeSession?: (
+    event: BeforeSessionEvent
+  ) => Promise<HttpError | void> | HttpError | void
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -501,6 +725,8 @@ export interface ResolvedAuthOptions extends Required<
     | 'beforeLogin'
     | 'onRefreshTokenReuse'
     | 'onEvent'
+    | 'claims'
+    | 'beforeSession'
     | 'accessTokenTTL'
     | 'refreshTokenReuseInterval'
   >
@@ -513,13 +739,15 @@ export interface ResolvedAuthOptions extends Required<
   clientSessions: Readonly<Record<string, Partial<ResolvedSessionOptions>>>
   cookies: ResolvedCookieOptions
   clients: ClientOptions | undefined
-  session: ResolvedSessionOptions
+  session: ResolvedSessionSettings
   onLoginFailed: AuthOptions['onLoginFailed']
   onLoginSuccess: AuthOptions['onLoginSuccess']
   rateLimits: ResolvedRateLimits | undefined
   beforeLogin: AuthOptions['beforeLogin']
   onRefreshTokenReuse: AuthOptions['onRefreshTokenReuse']
   onEvent: AuthOptions['onEvent']
+  claims: AuthOptions['claims']
+  beforeSession: AuthOptions['beforeSession']
   password: ResolvedPasswordOptions
   /** Decoded keys of the `secrets` setting, when set. */
   secrets: readonly SecretKeyMaterial[] | undefined
@@ -586,10 +814,18 @@ export interface TokenSubject {
   username?: string
   /** `client_id` claim. Must be allowed by the `clients` setting. */
   clientId?: string
+  /** How the session started. Defaults to `token`. */
+  method?: AuthMethod
+  /** Authentication methods of the session. Defaults to none. */
+  amr?: readonly AmrValue[]
+  /** The request starting the session, for its record and its events. */
+  meta?: RequestMeta
 }
 
 /** Token pair issued at login or by a refresh. */
 export interface IssuedTokens extends TokenPair {
+  /** The session of the tokens (`sid` claim). */
+  sessionId: string
   accessTokenExpiresAt: Date
   refreshTokenExpiresAt: Date
   /** End of the session, when an absolute timeout applies. */

@@ -2,8 +2,11 @@ import {
   defineMiddleware,
   forbiddenError,
   unauthorizedError,
+  type Duration,
 } from '@dotpress/core'
-import type { AuthSession, AuthUser } from './types.js'
+import { authRouteError } from './core/errors.js'
+import { wholeSeconds } from './options/assert.js'
+import type { AuthMethod, AuthSession, AuthUser } from './types.js'
 
 /** Documents the routes using the guards as secured by an access token. */
 const SECURED = { security: ['bearerAuth'] }
@@ -62,3 +65,92 @@ export const requireClient = (...clientIds: [string, ...string[]]) => {
       : forbiddenError()
   }, SECURED)
 }
+
+const seconds = (fn: string, maxAge: unknown) =>
+  wholeSeconds('maxAge', maxAge, 1, fn)
+
+/** Time of the last authentication of a session, in milliseconds. */
+const lastAuthentication = (auth: AuthSession) =>
+  Math.max(
+    auth.authTime.getTime(),
+    auth.session?.reauthenticatedAt?.getTime() ?? 0
+  )
+
+/**
+ * Requires a session authenticated within `maxAge`: at login, or by a
+ * recent authentication (`auth.sessions.markReauthenticated()`). Otherwise
+ * `403 REAUTHENTICATION_REQUIRED`, with `data: { maxAgeSeconds, methods }`.
+ * For sensitive actions: deleting the account, changing the email.
+ */
+export const requireRecentAuth = ({ maxAge }: { maxAge: Duration }) => {
+  const maxAgeSeconds = seconds('requireRecentAuth()', maxAge)
+  return defineMiddleware<AuthenticatedContext>((ctx) => {
+    if (!ctx.user || !ctx.auth) return unauthorizedError()
+    return Date.now() - lastAuthentication(ctx.auth) <= maxAgeSeconds * 1000
+      ? undefined
+      : authRouteError('REAUTHENTICATION_REQUIRED', {
+          maxAgeSeconds,
+          methods: ['password'],
+        })
+  }, SECURED)
+}
+
+/**
+ * Requires a session that satisfied multi-factor authentication: at login
+ * (`mfa` in `amr`), or later (`mfaVerifiedAt` of the session record), and
+ * within `maxAge` when given. Otherwise `403 MFA_REQUIRED`.
+ */
+export const requireMfa = (options: { maxAge?: Duration } = {}) => {
+  const maxAgeSeconds =
+    options.maxAge === undefined
+      ? undefined
+      : seconds('requireMfa()', options.maxAge)
+  return defineMiddleware<AuthenticatedContext>((ctx) => {
+    if (!ctx.user || !ctx.auth) return unauthorizedError()
+    const { amr, authTime, session } = ctx.auth
+    const verifiedAt =
+      session?.mfaVerifiedAt?.getTime() ??
+      (amr.includes('mfa') ? authTime.getTime() : undefined)
+    const satisfied =
+      verifiedAt !== undefined &&
+      (maxAgeSeconds === undefined ||
+        Date.now() - verifiedAt <= maxAgeSeconds * 1000)
+    return satisfied
+      ? undefined
+      : authRouteError(
+          'MFA_REQUIRED',
+          maxAgeSeconds === undefined ? {} : { maxAgeSeconds }
+        )
+  }, SECURED)
+}
+
+/**
+ * Requires a session started by one of the methods (`403 FORBIDDEN`
+ * otherwise): for example, keeps the sessions of `generateTokensForUser()`
+ * (`token`) or of impersonation out of a route.
+ */
+export const requireAuthMethod = (
+  ...methods: [AuthMethod, ...AuthMethod[]]
+) => {
+  if (methods.length === 0) {
+    throw new TypeError('requireAuthMethod(): expected at least one method.')
+  }
+  return defineMiddleware<AuthenticatedContext>((ctx) => {
+    if (!ctx.user || !ctx.auth) return unauthorizedError()
+    return methods.includes(ctx.auth.method) ? undefined : forbiddenError()
+  }, SECURED)
+}
+
+/**
+ * Rejects impersonation sessions (`403 IMPERSONATION_FORBIDDEN`): the
+ * actions a support agent must not do for a user (payments, credentials).
+ */
+export const forbidImpersonation = defineMiddleware<AuthenticatedContext>(
+  (ctx) => {
+    if (!ctx.user || !ctx.auth) return unauthorizedError()
+    return ctx.auth.actor
+      ? authRouteError('IMPERSONATION_FORBIDDEN')
+      : undefined
+  },
+  SECURED
+)

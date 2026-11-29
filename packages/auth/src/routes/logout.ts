@@ -1,6 +1,5 @@
 import { unauthorizedError, type RouteGroup } from '@dotpress/core'
 import { authRouteError } from '../core/errors.js'
-import { revokeSessionOf } from '../core/refresh.js'
 import {
   CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
@@ -55,17 +54,21 @@ export const registerLogoutRoute = (
         ? await internal.refresh.revokeSession(refreshToken, { scope }, context)
         : undefined
 
-      if (!revoked && session && (scope === 'all' || session.sessionId)) {
+      if (!revoked && session) {
         await internal.run(context, (provider, record) =>
-          revokeSessionOf(
-            provider,
-            record,
-            {
-              userId: session.userId,
-              sessionId: scope === 'all' ? undefined : session.sessionId,
-            },
-            'logout'
-          )
+          scope === 'all'
+            ? internal.sessions.revokeAll(
+                provider,
+                record,
+                session.userId,
+                'logout_all'
+              )
+            : internal.sessions.revoke(
+                provider,
+                record,
+                { sessionId: session.sessionId, userId: session.userId },
+                'logout'
+              )
         )
       } else if (!revoked && scope === 'all') {
         // Logging out every device requires proving the identity.

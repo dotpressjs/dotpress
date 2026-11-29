@@ -1,5 +1,11 @@
 import { createBcryptHasher, hashPassword } from '@dotpress/auth'
+import {
+  createMailer,
+  createMemoryProvider,
+  type MemoryProvider,
+} from '@dotpress/mailer'
 import { createMemoryLogger, memoryAdapter } from '@dotpress/testing'
+import { vi } from 'vitest'
 import { createNotesApp } from '../src/app.ts'
 import { generateKeys } from '../src/keys.ts'
 import { createStore, type Role } from '../src/store.ts'
@@ -8,9 +14,11 @@ import { createStore, type Role } from '../src/store.ts'
 const keys = generateKeys()
 
 /** Low bcrypt cost: fast tests. Production keeps the default, 12. */
-const passwordHasher = createBcryptHasher({ rounds: 4 })
+export const passwordHasher = createBcryptHasher({ rounds: 4 })
 
 export const PASSWORD = 'correct horse battery staple'
+
+export const APP_URL = 'https://app.example.com'
 
 /** Default cookie names, with the default secure attributes. */
 export const ACCESS_COOKIE = '__Host-dotpress_access_token'
@@ -25,6 +33,36 @@ export interface Tokens {
   expiresAt: string
 }
 
+/** A mailer keeping the emails in memory, readable by the tests. */
+export const createTestMailer = () => {
+  const outbox = createMemoryProvider()
+  const mailer = createMailer({ provider: outbox, from: 'noreply@example.com' })
+  return { outbox, mailer }
+}
+
+/** Pages of the app the links of the emails open. */
+export type LinkPage =
+  'verify-email' | 'reset-password' | 'confirm-email-change'
+
+/**
+ * The token of the last link to a page sent to an address, as the page
+ * reads it from its query string. Some routes answer before the email is
+ * sent: the email is waited for.
+ */
+export const linkToken = (outbox: MemoryProvider, to: string, page: LinkPage) =>
+  vi.waitFor(() => {
+    const prefix = `${APP_URL}/${page}?`
+    const url = outbox.sent
+      .filter((mail) => mail.to.some(({ address }) => address === to))
+      .map((mail) =>
+        mail.text.split(/\s+/).find((word) => word.startsWith(prefix))
+      )
+      .findLast((link) => link !== undefined)
+    const token = url && new URL(url).searchParams.get('token')
+    if (!token) throw new Error(`No ${page} link sent to ${to}.`)
+    return token
+  })
+
 /**
  * The app on the memory adapter of `@dotpress/testing`: requests run in
  * memory, without opening a port.
@@ -32,11 +70,14 @@ export interface Tokens {
 export const startApp = async () => {
   const adapter = memoryAdapter()
   const store = createStore()
+  const { outbox, mailer } = createTestMailer()
   const app = await createNotesApp({
     adapter,
     keys,
     store,
     issuer: 'https://api.example.com',
+    appUrl: APP_URL,
+    mailer,
     passwordHasher,
     logger: createMemoryLogger(),
   })
@@ -55,28 +96,34 @@ export const startApp = async () => {
       body: JSON.stringify(body),
     })
 
-  /** Creates an account in the store: admins do not sign up. */
-  const createUser = async (username: string, role: Role = 'user') =>
+  /** Creates a verified account in the store, without sign-up. */
+  const createUser = async (email: string, role: Role = 'user') =>
     store.users.create({
-      username,
+      email,
       role,
       passwordHash: await hashPassword(PASSWORD, { hasher: passwordHasher }),
     })
 
-  const login = (username: string, options: Record<string, unknown> = {}) =>
-    post('/auth/login', { username, password: PASSWORD, ...options })
+  /** The `username` field of the login carries the email. */
+  const login = (
+    email: string,
+    options: Record<string, unknown> = {},
+    password = PASSWORD
+  ) => post('/auth/login', { username: email, password, ...options })
 
   /** Logs in in body mode, and returns the token pair. */
-  const loginTokens = async (username: string) =>
-    (await (await login(username)).json()) as Tokens
+  const loginTokens = async (email: string) =>
+    (await (await login(email)).json()) as Tokens
 
   return {
     store,
+    outbox,
     request,
     post,
     createUser,
     login,
     loginTokens,
+    linkToken: (to: string, page: LinkPage) => linkToken(outbox, to, page),
     close: () => app.close(),
   }
 }

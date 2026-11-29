@@ -3,7 +3,7 @@ import { createApp, type HttpAdapter, type Logger } from '@dotpress/core'
 import { openapiPlugin } from '@dotpress/openapi'
 import { createAuthService, type AuthOptions } from './auth.ts'
 import { createNoteStore, type NoteStore } from './notes.ts'
-import { adminRouter, notesRouter, usersRouter } from './routes.ts'
+import { adminRouter, notesRouter } from './routes.ts'
 
 export interface NotesAppOptions<
   TAdapter extends HttpAdapter,
@@ -28,23 +28,18 @@ export const createNotesApp = <TAdapter extends HttpAdapter>({
   return createApp({
     adapter,
     ...(logger && { logger }),
-    routers: [
-      usersRouter(auth, authOptions.store),
-      notesRouter(notes),
-      adminRouter(authOptions.store),
-    ],
+    routers: [notesRouter(notes), adminRouter(authOptions.store)],
     plugins: [
       // Reads the access token of every request (ctx.user, ctx.auth), and
-      // serves /auth/login, /auth/refresh, /auth/me, /auth/restore and
-      // /auth/logout.
+      // serves the /auth routes: login, refresh, logout, sign-up, email
+      // verification, password reset and change, email change.
       authPlugin(auth),
       // The routes guarded by requireAuth and requireRole() are documented
       // as secured: Scalar shows an Authorize button.
       openapiPlugin({
         info: { title: 'Notes API', version: '1.0.0' },
         tags: [
-          { name: 'auth', description: 'Sessions' },
-          { name: 'users', description: 'Accounts' },
+          { name: 'auth', description: 'Sessions and accounts' },
           { name: 'notes', description: 'Private notes' },
           { name: 'admin', description: 'Administration' },
         ],

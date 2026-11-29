@@ -1,31 +1,14 @@
-import {
-  conflictError,
-  createRouter,
-  empty,
-  forbiddenError,
-  notFoundError,
-} from '@dotpress/core'
-import {
-  isPasswordTooLong,
-  requireAuth,
-  requireRole,
-  type Auth,
-} from '@dotpress/auth'
+import { createRouter, notFoundError } from '@dotpress/core'
+import { requireAuth, requireRole } from '@dotpress/auth'
 import { z } from 'zod'
 import type { Note as StoredNote, NoteStore } from './notes.ts'
 import type { Store, User } from './store.ts'
 
-// bcrypt reads 72 bytes at most: longer passwords get a validation error
-// instead of being truncated.
-const Password = z
-  .string()
-  .min(12)
-  .refine((password) => !isPasswordTooLong(password), 'Password too long')
-
 const PublicUser = z
   .object({
     id: z.uuid(),
-    username: z.string(),
+    email: z.email(),
+    emailVerified: z.boolean(),
     role: z.enum(['user', 'admin']),
     createdAt: z.iso.datetime(),
   })
@@ -36,9 +19,10 @@ const Note = z
   .meta({ id: 'Note' })
 
 /** Never returns the password hash. */
-const toPublicUser = ({ id, username, role, createdAt }: User) => ({
+const toPublicUser = ({ id, email, emailVerified, role, createdAt }: User) => ({
   id,
-  username,
+  email,
+  emailVerified,
   role,
   createdAt,
 })
@@ -50,77 +34,7 @@ const toPublicNote = ({ id, text, createdAt }: StoredNote) => ({
   createdAt,
 })
 
-const USERNAME_TAKEN = 'This username is already taken'
 const NOTE_NOT_FOUND = 'Note not found'
-
-/** Sign-up and password change. */
-export const usersRouter = (auth: Auth, store: Store) => {
-  const router = createRouter()
-
-  router.defineRoute({
-    method: 'post',
-    path: '/users',
-    status: 201,
-    schema: (z) => ({
-      body: z.object({
-        username: z.string().trim().min(3).max(50),
-        password: Password,
-      }),
-      response: PublicUser,
-    }),
-    meta: {
-      summary: 'Sign up',
-      tags: ['users'],
-      responses: { 409: USERNAME_TAKEN },
-    },
-    handler: async ({ req }) => {
-      if (await store.users.findByUsername(req.body.username)) {
-        return conflictError(USERNAME_TAKEN)
-      }
-      const user = await store.users.create({
-        username: req.body.username,
-        passwordHash: await auth.passwords.hash(req.body.password),
-      })
-      return toPublicUser(user)
-    },
-  })
-
-  router.defineRoute({
-    method: 'put',
-    path: '/users/me/password',
-    status: 204,
-    // ctx.user is defined and typed in the handler.
-    middlewares: [requireAuth],
-    schema: (z) => ({
-      body: z.object({ currentPassword: z.string(), newPassword: Password }),
-    }),
-    meta: {
-      summary: 'Change the password, and log out every device',
-      tags: ['users'],
-      responses: { 403: 'Invalid current password' },
-    },
-    handler: async ({ req, user }) => {
-      const stored = await store.users.get(user.id)
-      if (
-        !(await auth.passwords.verify(
-          req.body.currentPassword,
-          stored?.passwordHash
-        ))
-      ) {
-        return forbiddenError('Invalid current password')
-      }
-      await store.users.setPasswordHash(
-        user.id,
-        await auth.passwords.hash(req.body.newPassword)
-      )
-      // A stolen session must not survive a password change.
-      await auth.revokeUserSessions(user.id)
-      return empty()
-    },
-  })
-
-  return router
-}
 
 /** Notes of the authenticated user: every route of the group requires it. */
 export const notesRouter = (notes: NoteStore) => {

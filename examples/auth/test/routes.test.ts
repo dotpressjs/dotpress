@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { bearer, PASSWORD, startApp, type TestApi } from './support.ts'
+import { bearer, startApp, type TestApi } from './support.ts'
 
 let api: TestApi
 
@@ -9,95 +9,12 @@ beforeEach(async () => {
 
 afterEach(() => api.close())
 
-describe('sign-up', () => {
-  it('rejects a username already taken, whatever the letter case', async () => {
-    await api.createUser('alice')
-
-    const res = await api.post('/users', {
-      username: 'ALICE',
-      password: PASSWORD,
-    })
-    expect(res.status).toBe(409)
-  })
-
-  it('rejects short passwords, and passwords bcrypt would truncate', async () => {
-    const short = await api.post('/users', {
-      username: 'alice',
-      password: 'short',
-    })
-    expect(short.status).toBe(400)
-
-    // 37 characters, but 74 bytes in UTF-8: bcrypt reads 72 bytes at most.
-    const long = await api.post('/users', {
-      username: 'alice',
-      password: 'é'.repeat(37),
-    })
-    expect(long.status).toBe(400)
-    expect(await long.json()).toMatchObject({
-      error: 'VALIDATION_FAILED',
-      data: {
-        issues: [{ path: ['password'], message: 'Password too long' }],
-      },
-    })
-  })
-})
-
-describe('password change', () => {
-  it('requires the current password', async () => {
-    await api.createUser('alice')
-    const { accessToken } = await api.loginTokens('alice')
-
-    const res = await api.request('/users/me/password', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', ...bearer(accessToken) },
-      body: JSON.stringify({
-        currentPassword: 'not the password',
-        newPassword: 'a brand new passphrase',
-      }),
-    })
-    expect(res.status).toBe(403)
-  })
-
-  it('logs out every device', async () => {
-    await api.createUser('alice')
-    const phone = await api.loginTokens('alice')
-    const laptop = await api.loginTokens('alice')
-
-    const changed = await api.request('/users/me/password', {
-      method: 'PUT',
-      headers: {
-        'content-type': 'application/json',
-        ...bearer(laptop.accessToken),
-      },
-      body: JSON.stringify({
-        currentPassword: PASSWORD,
-        newPassword: 'a brand new passphrase',
-      }),
-    })
-    expect(changed.status).toBe(204)
-
-    for (const device of [phone, laptop]) {
-      const notes = await api.request('/notes', {
-        headers: bearer(device.accessToken),
-      })
-      expect(notes.status).toBe(401)
-    }
-
-    expect((await api.login('alice')).status).toBe(401)
-    const login = await api.post('/auth/login', {
-      username: 'alice',
-      password: 'a brand new passphrase',
-    })
-    expect(login.status).toBe(200)
-  })
-})
-
 describe('authorization', () => {
   it('keeps the notes of each user private', async () => {
-    await api.createUser('alice')
-    await api.createUser('bob')
-    const alice = await api.loginTokens('alice')
-    const bob = await api.loginTokens('bob')
+    await api.createUser('alice@example.com')
+    await api.createUser('bob@example.com')
+    const alice = await api.loginTokens('alice@example.com')
+    const bob = await api.loginTokens('bob@example.com')
 
     const created = await api.post(
       '/notes',
@@ -119,10 +36,10 @@ describe('authorization', () => {
   })
 
   it('reserves the admin routes to the admin role', async () => {
-    await api.createUser('alice')
-    await api.createUser('root', 'admin')
-    const user = await api.loginTokens('alice')
-    const admin = await api.loginTokens('root')
+    await api.createUser('alice@example.com')
+    await api.createUser('root@example.com', 'admin')
+    const user = await api.loginTokens('alice@example.com')
+    const admin = await api.loginTokens('root@example.com')
 
     expect((await api.request('/admin/users')).status).toBe(401)
 
@@ -136,7 +53,10 @@ describe('authorization', () => {
     })
     expect(allowed.status).toBe(200)
     const users = (await allowed.json()) as Record<string, unknown>[]
-    expect(users.map((item) => item.username).sort()).toEqual(['alice', 'root'])
+    expect(users.map((item) => item.email).sort()).toEqual([
+      'alice@example.com',
+      'root@example.com',
+    ])
     // The response schema never returns the password hashes.
     expect(users[0]).not.toHaveProperty('passwordHash')
   })
@@ -156,6 +76,7 @@ describe('documentation', () => {
     expect(document.paths['/notes']?.get?.security).toEqual([
       { bearerAuth: [] },
     ])
-    expect(document.paths['/users']?.post?.security).toBeUndefined()
+    expect(document.paths['/auth/sign-up']?.post).toBeDefined()
+    expect(document.paths['/auth/sign-up']?.post?.security).toBeUndefined()
   })
 })

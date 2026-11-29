@@ -1,11 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  bearer,
-  PASSWORD,
-  startApp,
-  type TestApi,
-  type Tokens,
-} from './support.ts'
+import { bearer, startApp, type TestApi, type Tokens } from './support.ts'
 
 // Body mode: the tokens are returned in the response body, and the access
 // token is sent in the Authorization header. For mobile apps and services.
@@ -25,20 +19,11 @@ const advance = (seconds: number) =>
   vi.setSystemTime(Date.now() + seconds * 1000)
 
 describe('login', () => {
-  it('signs up, logs in, and calls the API with the access token', async () => {
-    const signUp = await api.post('/users', {
-      username: 'Alice',
-      password: PASSWORD,
-    })
-    expect(signUp.status).toBe(201)
-    expect(await signUp.json()).toEqual({
-      id: expect.any(String),
-      username: 'alice',
-      role: 'user',
-      createdAt: expect.any(String),
-    })
+  it('logs in with the email, and calls the API with the access token', async () => {
+    await api.createUser('alice@example.com')
 
-    const login = await api.login('alice')
+    // The address is compared without letter case.
+    const login = await api.login('Alice@Example.com')
     expect(login.status).toBe(200)
     const tokens = (await login.json()) as Tokens
     expect(tokens).toEqual({
@@ -55,7 +40,7 @@ describe('login', () => {
     })
     expect(await me.json()).toEqual({
       id: tokens.userId,
-      username: 'alice',
+      email: 'alice@example.com',
       roles: ['user'],
     })
 
@@ -74,13 +59,14 @@ describe('login', () => {
   })
 
   it('rejects invalid credentials, without revealing whether the account exists', async () => {
-    await api.createUser('alice')
+    await api.createUser('alice@example.com')
 
-    const wrongPassword = await api.post('/auth/login', {
-      username: 'alice',
-      password: 'not the password',
-    })
-    const unknownUser = await api.login('nobody')
+    const wrongPassword = await api.login(
+      'alice@example.com',
+      {},
+      'not the password'
+    )
+    const unknownUser = await api.login('nobody@example.com')
 
     expect(wrongPassword.status).toBe(401)
     const body = await wrongPassword.json()
@@ -91,9 +77,8 @@ describe('login', () => {
   })
 
   it('limits the failed attempts per username and client', async () => {
-    await api.createUser('alice')
-    const attempt = () =>
-      api.post('/auth/login', { username: 'alice', password: 'guess' })
+    await api.createUser('alice@example.com')
+    const attempt = () => api.login('alice@example.com', {}, 'guess')
 
     for (let i = 0; i < 5; i++) expect((await attempt()).status).toBe(401)
 
@@ -101,7 +86,7 @@ describe('login', () => {
     expect(blocked.status).toBe(429)
     expect(blocked.headers.get('retry-after')).toMatch(/^\d+$/)
     // Even with the right password, until the window ends.
-    expect((await api.login('alice')).status).toBe(429)
+    expect((await api.login('alice@example.com')).status).toBe(429)
   })
 })
 
@@ -122,8 +107,8 @@ describe('guarded routes', () => {
 describe('refresh', () => {
   it('rotates the tokens when the access token expired', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    await api.createUser('alice')
-    const tokens = await api.loginTokens('alice')
+    await api.createUser('alice@example.com')
+    const tokens = await api.loginTokens('alice@example.com')
 
     advance(15 * 60 + 1)
     const expired = await api.request('/notes', {
@@ -151,8 +136,8 @@ describe('refresh', () => {
 
   it('revokes the session when a used refresh token comes back', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
-    await api.createUser('alice')
-    const first = await api.loginTokens('alice')
+    await api.createUser('alice@example.com')
+    const first = await api.loginTokens('alice@example.com')
     const refresh = (tokens: Tokens) =>
       api.post('/auth/refresh', {
         accessToken: tokens.accessToken,
@@ -183,9 +168,9 @@ describe('refresh', () => {
 
 describe('logout', () => {
   it('ends the current session, and keeps the other devices logged in', async () => {
-    await api.createUser('alice')
-    const phone = await api.loginTokens('alice')
-    const laptop = await api.loginTokens('alice')
+    await api.createUser('alice@example.com')
+    const phone = await api.loginTokens('alice@example.com')
+    const laptop = await api.loginTokens('alice@example.com')
 
     const logout = await api.post('/auth/logout', {
       refreshToken: phone.refreshToken,
@@ -209,9 +194,9 @@ describe('logout', () => {
   })
 
   it('ends every session of the user with scope "all"', async () => {
-    await api.createUser('alice')
-    const phone = await api.loginTokens('alice')
-    const laptop = await api.loginTokens('alice')
+    await api.createUser('alice@example.com')
+    const phone = await api.loginTokens('alice@example.com')
+    const laptop = await api.loginTokens('alice@example.com')
 
     const logout = await api.post('/auth/logout', {
       refreshToken: phone.refreshToken,

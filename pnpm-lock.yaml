@@ -235,6 +235,9 @@ importers:
       '@dotpress/core':
         specifier: ^2.0.0-beta.1
         version: link:../../packages/core
+      '@dotpress/mailer':
+        specifier: ^2.0.0-beta.0
+        version: link:../../packages/mailer
       '@dotpress/openapi':
         specifier: ^2.0.0-beta.1
         version: link:../../packages/openapi
@@ -594,10 +597,16 @@ importers:
       jose:
         specifier: ^6.2.15
         version: 6.2.15
+      vitest:
+        specifier: ^5.0.0
+        version: 5.1.0(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(@vitest/ui@5.1.0)(vite@8.3.6(@types/node@22.20.5)(esbuild@0.28.2)(yaml@2.9.1))
     devDependencies:
       '@dotpress/core':
         specifier: workspace:*
         version: link:../core
+      '@dotpress/mailer':
+        specifier: workspace:*
+        version: link:../mailer
       '@dotpress/testing':
         specifier: workspace:*
         version: link:../testing

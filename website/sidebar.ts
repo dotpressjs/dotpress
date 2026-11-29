@@ -71,6 +71,7 @@ const guides: SidebarGroup[] = [
       { text: 'Step-up', link: '/auth/step-up' },
       { text: 'Passkeys', link: '/auth/passkeys' },
       { text: 'Social login (OAuth)', link: '/auth/oauth' },
+      { text: 'Enterprise SSO', link: '/auth/sso' },
       { text: 'Messages and links', link: '/auth/messages' },
       { text: 'Cookie mode and CSRF', link: '/auth/cookies' },
       { text: 'Clients', link: '/auth/clients' },

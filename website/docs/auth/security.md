@@ -35,6 +35,15 @@
 - [ ] Behind a proxy, the server trusts the proxy headers, so that each client has its own IP address. [Proxy](./passwords#brute-force-protection)
 - [ ] Sign-up and password reset answer the same way whether the account exists or not. [Enumeration](./passwords#account-enumeration)
 
+## Enterprise SSO
+
+- [ ] `resolveUser` trusts an address only for the domains its connection owns, and rejects the others with `ssoRejected()`. [Resolving the user](./sso#resolving-the-user)
+- [ ] The domains that log in with their IdP are enforced (`enforced: true`), so that no password or link bypasses it. [Enforcement](./sso#discovery-and-enforcement)
+- [ ] `trustIdpMfa` is on only for IdPs that enforce their MFA. [MFA of the IdP](./sso#mfa-of-the-idp)
+- [ ] SAML IdP-initiated logins stay off unless a tenant needs them. [IdP-initiated logins](./sso#idp-initiated-logins)
+- [ ] With several instances, the SAML replay store is shared. [Replays](./sso#replays)
+- [ ] The certificates of the IdPs are rotated with both in `idpCertificates` during the switch. [Certificate rotation](./sso#certificate-rotation)
+
 ## Authorization
 
 - [ ] Every route reading or changing a resource checks that the user may access **this** resource, not only that a user is logged in. [Authorization](./protecting-routes#authentication-is-not-authorization)

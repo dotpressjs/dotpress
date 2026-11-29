@@ -47,6 +47,14 @@
     "./oauth": {
       "types": "./dist/oauth.d.ts",
       "default": "./dist/oauth.js"
+    },
+    "./saml": {
+      "types": "./dist/saml.d.ts",
+      "default": "./dist/saml.js"
+    },
+    "./sso": {
+      "types": "./dist/sso.d.ts",
+      "default": "./dist/sso.js"
     }
   },
   "engines": {
@@ -64,6 +72,7 @@
     "@dotpress/mailer": "workspace:^",
     "@simplewebauthn/server": "^14.1.0",
     "oauth4webapi": "^3.8.9",
+    "@node-saml/node-saml": "^5.2.0",
     "vitest": "^5.0.0",
     "zod": "^4.6.0"
   },
@@ -75,10 +84,12 @@
     "@dotpress/core": "workspace:*",
     "@dotpress/mailer": "workspace:*",
     "@dotpress/testing": "workspace:*",
+    "@node-saml/node-saml": "^5.2.0",
     "@simplewebauthn/server": "^14.1.0",
     "@types/jsonwebtoken": "^9.0.10",
     "jsonwebtoken": "^9.0.3",
     "oauth4webapi": "^3.8.9",
+    "xml-crypto": "^6.4.0",
     "zod": "^4.6.7"
   },
   "keywords": [
@@ -97,6 +108,9 @@
       "optional": true
     },
     "oauth4webapi": {
+      "optional": true
+    },
+    "@node-saml/node-saml": {
       "optional": true
     },
     "vitest": {

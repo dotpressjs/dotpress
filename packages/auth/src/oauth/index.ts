@@ -1,6 +1,5 @@
 import { decodeJwt } from 'jose'
 import {
-  AuthorizationResponseError,
   authorizationCodeGrantRequest,
   calculatePKCECodeChallenge,
   ClientSecretBasic,
@@ -12,19 +11,16 @@ import {
   generateRandomState,
   getValidatedIdTokenClaims,
   None,
-  OperationProcessingError,
   processAuthorizationCodeResponse,
   processDiscoveryResponse,
-  ResponseBodyError,
-  UnsupportedOperationError,
   validateAuthResponse,
-  WWWAuthenticateChallengeError,
   type AuthorizationServer,
   type Client,
   type ClientAuth,
   type TokenEndpointResponse,
 } from 'oauth4webapi'
 import { AuthError } from '../core/errors.js'
+import { protocolErrorCause, reachable } from './http.js'
 import {
   isOAuthProvider,
   type OAuthProvider,
@@ -169,48 +165,13 @@ const resolveOptions = (input: OAuthOptions): ResolvedOAuthOptions => {
   })
 }
 
-/**
- * The fetch of a provider: network errors and 5xx answers throw
- * `PROVIDER_UNAVAILABLE`.
- */
-const reachable =
-  (base: typeof fetch | undefined): typeof fetch =>
-  async (input, init) => {
-    let response: Response
-    try {
-      response = await (base ?? globalThis.fetch)(input, init)
-    } catch (cause) {
-      throw new AuthError('PROVIDER_UNAVAILABLE', { cause })
-    }
-    if (response.status >= 500) throw new AuthError('PROVIDER_UNAVAILABLE')
-    return response
-  }
-
-/** The cause of `OAUTH_FAILED`: the errors of the protocol carry no token. */
-const causeOf = (error: unknown): unknown => {
-  if (
-    error instanceof AuthorizationResponseError ||
-    error instanceof ResponseBodyError
-  ) {
-    return new Error(`${error.message}: ${error.error}`)
-  }
-  if (
-    error instanceof OperationProcessingError ||
-    error instanceof UnsupportedOperationError ||
-    error instanceof WWWAuthenticateChallengeError
-  ) {
-    return new Error(error.message)
-  }
-  return error
-}
-
 /** Runs a step of a flow: other errors than `AuthError` are `OAUTH_FAILED`. */
 const guard = async <T>(step: () => Promise<T>): Promise<T> => {
   try {
     return await step()
   } catch (error) {
     if (error instanceof AuthError) throw error
-    throw new AuthError('OAUTH_FAILED', { cause: causeOf(error) })
+    throw new AuthError('OAUTH_FAILED', { cause: protocolErrorCause(error) })
   }
 }
 

@@ -19,7 +19,7 @@ import {
 } from './accounts.js'
 import { assertKnown, wholeSeconds } from './assert.js'
 import { resolveMfa } from './mfa.js'
-import { resolveOAuth, resolvePasskeys } from './feature-objects.js'
+import { resolveOAuth, resolvePasskeys, resolveSso } from './feature-objects.js'
 import { DEFAULT_COOKIE_SETTINGS, resolveCookies } from './cookies.js'
 import { resolvePassword } from './password.js'
 import { resolveRateLimits } from './rate-limits.js'
@@ -60,6 +60,7 @@ const OPTIONS = [
   'mfa',
   'passkeys',
   'oauth',
+  'sso',
 ] satisfies (keyof AuthOptions)[]
 
 const KEY_OPTIONS = [
@@ -229,5 +230,6 @@ export const resolveSettings = (settings: AuthOptions): ResolvedAuthOptions => {
     mfa: resolveMfa(settings.mfa),
     passkeys: resolvePasskeys(settings.passkeys),
     oauth: resolveOAuth(settings.oauth),
+    sso: resolveSso(settings.sso),
   }
 }

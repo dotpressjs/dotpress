@@ -9,6 +9,8 @@ export default defineConfig({
     messages: 'src/messages/index.ts',
     passkeys: 'src/passkeys/index.ts',
     oauth: 'src/oauth/index.ts',
+    sso: 'src/sso/index.ts',
+    saml: 'src/saml/index.ts',
   },
   format: ['esm'],
   target: 'es2022',

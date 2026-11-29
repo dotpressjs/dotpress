@@ -25,6 +25,7 @@ const DEFAULT_LIMITS = {
   mfa: { sendCode: { max: 5, window: 15 * 60 } },
   passkeys: { ip: { max: 30, window: 15 * 60 } },
   oauth: { ip: { max: 30, window: 15 * 60 } },
+  sso: { ip: { max: 30, window: 15 * 60 } },
 } as const satisfies Record<
   Exclude<keyof RateLimitsOptions, 'store'>,
   Record<string, RateLimits>

@@ -1,6 +1,7 @@
 import { revokeTrustedDevices } from '../mfa/service.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
+  assertNoSsoEnforcement,
   assertPassword,
   consumeLinkToken,
   dummyLinkToken,
@@ -57,6 +58,7 @@ export const createPasswordResetService = (
   async request(input, options = {}) {
     const { settings, runWithMessages, link } = kit
     const email = normalizeEmail(input.email)
+    await assertNoSsoEnforcement(settings, email)
     const account = await settings.dataProvider.users!.findByEmail!(email)
     if (!account) {
       await dummyLinkToken()

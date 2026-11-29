@@ -31,7 +31,10 @@ export interface FirstFactor {
 }
 
 type GateReason =
-  'account_suspended' | 'account_disabled' | 'email_not_verified'
+  | 'account_suspended'
+  | 'account_disabled'
+  | 'email_not_verified'
+  | 'sso_required'
 
 export type FlowOutcome =
   | { status: 'authenticated'; tokens: IssuedTokens }
@@ -119,6 +122,13 @@ const UNVERIFIED = {
   reason: 'email_not_verified',
 } as const
 
+/** Methods that SSO enforcement lets through. */
+const EXEMPT_FROM_SSO: ReadonlySet<AuthMethod> = new Set([
+  'sso',
+  'impersonation',
+  'token',
+])
+
 export const createAuthenticationFlow = (
   settings: ResolvedAuthOptions,
   sessions: SessionService,
@@ -149,6 +159,24 @@ export const createAuthenticationFlow = (
         status: 'rejected',
         error: new AuthError(gate.code),
         reason: gate.reason,
+      }
+    }
+
+    // SSO enforcement: the domain of the address logs in with its IdP.
+    if (
+      settings.sso?.discover &&
+      account?.email &&
+      !EXEMPT_FROM_SSO.has(factor.method)
+    ) {
+      const discovery = await settings.sso.discover(account.email)
+      if (discovery?.enforced) {
+        return {
+          status: 'rejected',
+          error: new AuthError('SSO_REQUIRED', {
+            data: { connectionId: discovery.connectionId },
+          }),
+          reason: 'sso_required',
+        }
       }
     }
 

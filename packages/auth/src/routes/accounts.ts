@@ -239,17 +239,23 @@ const emailRequestChecks = (
 
 /**
  * Runs a request that answers the same for every address: a message that
- * cannot be sent is logged, not reported.
+ * cannot be sent is logged, not reported. An address of a domain that logs
+ * in with SSO gets `SSO_REQUIRED`: the routing of a domain is public.
  */
 const neutral = async (send: () => Promise<void>) => {
   try {
     await send()
+    return undefined
   } catch (error) {
+    if (error instanceof AuthError && error.code === 'SSO_REQUIRED') {
+      return routeErrorOf(error)
+    }
     if (!(
       error instanceof AuthError && error.code === 'PROVIDER_UNAVAILABLE'
     )) {
       throw error
     }
+    return undefined
   }
 }
 
@@ -332,7 +338,7 @@ export const registerForgotPasswordRoute = (
         emailRequestChecks(settings, req.body.email, clientIp(req))
       )
       if (limited) return limited
-      await neutral(() =>
+      const refused = await neutral(() =>
         reset.request(
           {
             email: req.body.email,
@@ -346,6 +352,7 @@ export const registerForgotPasswordRoute = (
           { logger, background: true }
         )
       )
+      if (refused) return refused
       return { status: 'accepted' as const }
     },
   })
@@ -677,7 +684,7 @@ export const registerRequestMagicLinkRoute = (
         emailRequestChecks(settings, email, clientIp(req))
       )
       if (limited) return limited
-      await neutral(() =>
+      const refused = await neutral(() =>
         magicLink.request(
           {
             email,
@@ -690,6 +697,7 @@ export const registerRequestMagicLinkRoute = (
           { logger, background: true }
         )
       )
+      if (refused) return refused
       return { status: 'accepted' as const }
     },
   })

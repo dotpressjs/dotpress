@@ -13,6 +13,7 @@ import {
 import { baseFeature } from './base.js'
 import { mfaFeature } from './mfa.js'
 import { oauthFeature } from './oauth.js'
+import { ssoFeature } from './sso.js'
 import { passkeysFeature } from './passkeys.js'
 import { sessionsFeature } from './sessions.js'
 
@@ -61,6 +62,7 @@ const FEATURES: readonly AuthFeature[] = [
   mfaFeature as AuthFeature,
   passkeysFeature as AuthFeature,
   oauthFeature as AuthFeature,
+  ssoFeature as AuthFeature,
 ]
 
 /** Names of the routes of every feature, enabled or not. */

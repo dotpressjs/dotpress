@@ -37,6 +37,7 @@ import type {
   TrustedDeviceStore,
 } from './mfa/types.js'
 import type { PasskeysFeature, PasskeyStore } from './passkeys/types.js'
+import type { IdentityStore, OAuthFeature } from './oauth/types.js'
 
 /**
  * Authenticated user, as returned by `DataProvider.findUserById()`.
@@ -423,6 +424,8 @@ export interface RateLimitsOptions {
   mfa?: { sendCode?: RateLimits }
   /** Passkey login challenges per IP address. Defaults to 30 per 15 minutes. */
   passkeys?: { ip?: RateLimits }
+  /** OAuth flows started per IP address. Defaults to 30 per 15 minutes. */
+  oauth?: { ip?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -445,6 +448,7 @@ export interface ResolvedRateLimits {
   stepUp: ResolvedGroup<'user'>
   mfa: ResolvedGroup<'sendCode'>
   passkeys: ResolvedGroup<'ip'>
+  oauth: ResolvedGroup<'ip'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -585,6 +589,8 @@ export interface DataProvider {
   trustedDevices?: TrustedDeviceStore
   /** Optional. Passkeys, with `passkeys`. */
   passkeys?: PasskeyStore
+  /** Optional. Provider accounts of the users, with `oauth`. */
+  identities?: IdentityStore
 }
 
 /**
@@ -834,6 +840,12 @@ export interface AuthOptions {
    * default.
    */
   passkeys?: PasskeysFeature
+  /**
+   * Login with Google, GitHub, Microsoft, Apple or any OIDC provider, and
+   * linked identities. `createOAuth()` of `@dotpress/auth/oauth`; needs
+   * `secrets` (state cookie) and `redirects`. Off by default.
+   */
+  oauth?: OAuthFeature
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -880,6 +892,7 @@ export interface ResolvedAuthOptions extends Required<
     | 'handoff'
     | 'mfa'
     | 'passkeys'
+    | 'oauth'
   >
 > {
   /** In seconds. */
@@ -914,6 +927,7 @@ export interface ResolvedAuthOptions extends Required<
   handoff: ResolvedHandoffOptions | undefined
   mfa: ResolvedMfaOptions | undefined
   passkeys: PasskeysFeature | undefined
+  oauth: OAuthFeature | undefined
 }
 
 /**

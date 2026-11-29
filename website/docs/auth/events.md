@@ -47,7 +47,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `session.revoked` | `reason` (`logout`, `user_revoked`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`…) |
 | `session.revoked_all` | `reason` (`logout_all`, `revoked_others`, `admin` by `revokeUserSessions()`, `account_disabled`…), with the sessions store `count` and `exceptSessionId` |
 | `session.token_reuse_detected` | `accessTokenId`: a used refresh token came back, its session is revoked |
-| `user.signed_up` | `method`: an account created by [sign-up](./sign-up) |
+| `user.signed_up` | `method`: an account created by [sign-up](./sign-up), with `provider` for a [social login](./oauth) |
 | `user.email_verified` | — |
 | `password.reset_requested` | —: a reset link sent, for existing accounts only |
 | `password.reset` | — |
@@ -68,6 +68,8 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `passkey.registered` | `passkeyId`, `deviceType`, `backedUp`: a [passkey](./passkeys) added |
 | `passkey.removed` | `passkeyId` |
 | `passkey.counter_invalid` | `passkeyId`: a [cloned passkey](./passkeys#cloned-passkeys), refused |
+| `identity.linked` | `identityId`, `provider`: a provider account [linked](./oauth#linking), by a link flow or by its verified address |
+| `identity.unlinked` | `identityId`, `provider` |
 
 `identifierHash` is the SHA-256 of the normalized username: it correlates the attempts on an account without storing what was typed.
 

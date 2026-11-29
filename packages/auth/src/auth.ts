@@ -68,6 +68,7 @@ import {
   createPasskeysService,
   type PasskeysService,
 } from './passkeys/service.js'
+import { createOAuthService, type OAuthService } from './oauth/service.js'
 import {
   createMfaServices,
   type MfaService,
@@ -141,7 +142,8 @@ export type AuthServices<O extends AuthOptions> = Service<
         readonly trustedDevices?: TrustedDevicesService
       }
     : unknown) &
-  Service<O, 'passkeys', PasskeysService>
+  Service<O, 'passkeys', PasskeysService> &
+  Service<O, 'oauth', OAuthService>
 
 export interface Auth {
   /**
@@ -259,6 +261,8 @@ export interface AuthInternals {
   readonly mfa: MfaServices | undefined
   /** Passkeys, with `passkeys`. */
   readonly passkeys: PasskeysService | undefined
+  /** OAuth logins and identities, with `oauth`. */
+  readonly oauth: OAuthService | undefined
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -371,6 +375,15 @@ export const createAuth = <const O extends AuthOptions>(
       { accounts: kit, feature: settings.passkeys, secrets },
       passkeyAssertions
     )
+  const oauthService =
+    settings.oauth &&
+    secrets &&
+    createOAuthService({
+      accounts: kit,
+      feature: settings.oauth,
+      secrets,
+      handoff: accounts.handoff,
+    })
 
   let routesPath: string | undefined
   let cors: PluginCors | undefined
@@ -534,6 +547,7 @@ export const createAuth = <const O extends AuthOptions>(
         stepUp: mfaServices?.stepUp,
         trustedDevices: mfaServices?.trustedDevices,
         passkeys: passkeysService,
+        oauth: oauthService,
       }).filter(([, service]) => service !== undefined)
     )
   )
@@ -551,6 +565,7 @@ export const createAuth = <const O extends AuthOptions>(
     accounts,
     mfa: mfaServices,
     passkeys: passkeysService,
+    oauth: oauthService,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors

@@ -1,0 +1,202 @@
+# Social login (OAuth)
+
+`oauth` adds the login with Google, GitHub, Microsoft, Apple, or any OpenID Connect or OAuth 2 provider, and the provider accounts linked to the users (the identities). It talks to the providers with `oauth4webapi`, an optional peer dependency, and needs `secrets.keys` (the state of a flow is encrypted), `redirects.allowed` (the pages the flows end on), and the `identities`, `users.findByEmail()`, `users.findAccount()` and, with sign-up, `users.create()` [stores](./data-provider#the-stores).
+
+```bash
+pnpm add oauth4webapi
+```
+
+```ts
+import { createGitHubProvider, createGoogleProvider, createOAuth } from '@dotpress/auth/oauth'
+
+createAuth({
+  // …
+  secrets: { keys: [{ id: '1', key: process.env.SECRET_KEY }] },
+  redirects: { allowed: ['https://app.example.com'] },
+  oauth: createOAuth({
+    redirectBaseUrl: 'https://api.example.com/auth',
+    providers: [
+      createGoogleProvider({ clientId: process.env.GOOGLE_CLIENT_ID, clientSecret: process.env.GOOGLE_CLIENT_SECRET }),
+      createGitHubProvider({ clientId: process.env.GITHUB_CLIENT_ID, clientSecret: process.env.GITHUB_CLIENT_SECRET }),
+    ],
+  }),
+})
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `providers` | — | The providers, created by the factories below, with distinct ids. Required. |
+| `redirectBaseUrl` | — | Public URL of the auth routes, like `https://api.example.com/auth`: `https`, or `http` for `localhost` and `127.0.0.1` only; no query nor hash. Required. |
+| `signUp` | `true` | New users sign up through the providers. `signUp.mode: 'closed'` of the [sign-up](./sign-up) also turns it off. |
+| `linking` | `'explicit'` | What a login does with the verified address of an existing account: `'explicit'` refuses it (`ACCOUNT_LINK_REQUIRED`), the user links the provider from a session; `'verified_email'` links it. See [Linking](#linking). |
+| `storeTokens` | `false` | Keeps the tokens of the providers, encrypted. See [Provider tokens](#provider-tokens). |
+
+`createOAuth()` and the provider factories throw a `TypeError` for an invalid or unknown option, at startup. `createAuth()` throws without `secrets.keys` or `redirects.allowed`.
+
+## Providers
+
+Register the callback URL `<redirectBaseUrl>/oauth/<provider>/callback` at the provider: `https://api.example.com/auth/oauth/google/callback`.
+
+| Factory | Id | Options | Notes |
+| --- | --- | --- | --- |
+| `createGoogleProvider()` | `google` | `clientId`, `clientSecret`, `scopes?` | OpenID Connect. The address is verified with the `email_verified` claim. |
+| `createMicrosoftProvider()` | `microsoft` | `clientId`, `clientSecret`, `tenant?`, `scopes?` | Microsoft Entra ID, OpenID Connect. `tenant`: `common` (default: work, school and personal accounts), `organizations`, `consumers`, or a directory (tenant) ID. The multi-tenant endpoints check the issuer of each ID token against its tenant (`tid`). The address is verified only with the `xms_edov` optional claim: configure it in the app registration. |
+| `createAppleProvider()` | `apple` | `clientId` (the Services ID), `teamId`, `keyId`, `privateKey` (the `.p8` PKCS#8 PEM key), `scopes?` | Sign in with Apple. Apple posts the callback (`form_post`) and gives the name of the user on the first login only. The client secret is a JWT signed with the key at each token request. |
+| `createGitHubProvider()` | `github` | `clientId`, `clientSecret`, `scopes?` | OAuth 2: the profile and the addresses come from the GitHub API. Default scopes `read:user user:email`. |
+| `createOidcProvider()` | `id` | `id`, `issuer`, `clientId`, `clientSecret?`, `scopes?`, `trustEmailVerified?` | Any OpenID Connect provider (Okta, Auth0, Keycloak, GitLab…), discovered from `<issuer>/.well-known/openid-configuration`. Without `clientSecret`, a public client with PKCE only. `trustEmailVerified: false` treats every address as unverified. |
+| `createOAuth2Provider()` | `id` | `id`, `authorizationEndpoint`, `tokenEndpoint`, `clientId`, `clientSecret?`, `scopes`, `profile` | A plain OAuth 2 provider: `profile({ accessToken, fetch })` reads the account from its API and returns `{ subject, email?, emailVerified?, name?, picture? }`. |
+
+The OpenID Connect providers ask `openid email profile` by default, and their `scopes` must include `openid`; Apple asks `name email`. An `id` has lowercase letters, digits and `-`. Every factory takes a `fetch` option, for a proxy or the tests.
+
+```ts
+const discord = createOAuth2Provider({
+  id: 'discord',
+  authorizationEndpoint: 'https://discord.com/oauth2/authorize',
+  tokenEndpoint: 'https://discord.com/api/oauth2/token',
+  clientId: process.env.DISCORD_CLIENT_ID,
+  clientSecret: process.env.DISCORD_CLIENT_SECRET,
+  scopes: ['identify', 'email'],
+  profile: async ({ accessToken, fetch }) => {
+    const response = await fetch('https://discord.com/api/users/@me', {
+      headers: { authorization: `Bearer ${accessToken}` },
+    })
+    const user = await response.json()
+    return { subject: user.id, email: user.email, emailVerified: user.verified }
+  },
+})
+```
+
+`emailVerified` defaults to `false`: return `true` only for an address the provider verified, since a verified address can log in to the account that owns it.
+
+## Login
+
+A link to the start route begins the flow:
+
+```html
+<a href="https://api.example.com/auth/oauth/google/start?redirectTo=https://app.example.com/home">Continue with Google</a>
+```
+
+| Route | Query or body | Answer |
+| --- | --- | --- |
+| `GET /auth/oauth/:provider/start` | `?redirectTo&mode&codeChallenge` | `302` to the provider. 30 per 15 minutes per IP (`rateLimits.oauth.ip`). |
+| `GET /auth/oauth/:provider/callback` | The parameters of the provider | `302` to `redirectTo` |
+| `POST /auth/oauth/:provider/callback` | The form of the provider | The same, for the `form_post` providers (Apple) |
+
+`redirectTo` must match `redirects.allowed`; otherwise the flow ends on the first allowed URL. A flow lasts 10 minutes. The callback redirects to `redirectTo` with:
+
+- the auth cookies (`mode=cookie`);
+- `?challenge=<challengeToken>`: the user has a second factor, to verify with `POST /auth/mfa/verify` (see [MFA](./mfa));
+- `?code=<code>`: a [handoff code](./magic-link#handoff-codes) (`mode=body`);
+- `?linked=<provider>`: a [link](#linking) succeeded;
+- `?error=<CODE>`: the flow failed, like `?error=ACCOUNT_LINK_REQUIRED`. An invalid or expired state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
+
+`mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. In body mode, the client exchanges the code for the tokens, with its PKCE verifier as `handoff.pkce` requires:
+
+```ts
+const verifier = randomVerifier()
+location.href = `${api}/auth/oauth/google/start?mode=body&redirectTo=${app}/callback&codeChallenge=${await s256(verifier)}`
+
+// on /callback?code=…
+const tokens = await post('/auth/token', { code, codeVerifier: verifier })
+```
+
+The session has the method `oauth` and the `amr` `fed`. The account gate, `beforeSession` and [MFA](./mfa) apply as for a password login: a trusted device skips the second factor.
+
+A login resolves its user in this order:
+
+1. The identity of the provider account: its user logs in.
+2. Without identity, the address must be verified by the provider: `OAUTH_EMAIL_NOT_VERIFIED` otherwise.
+3. An account with this address: linked with `linking: 'verified_email'`, `ACCOUNT_LINK_REQUIRED` otherwise.
+4. No account: a sign-up, with a verified address and no password, when `signUp` is on and the [sign-up](./sign-up) is not `closed`; `SIGN_UP_DISABLED` otherwise.
+
+## Linking
+
+A logged-in user links a provider account to the account:
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `POST /auth/oauth/:provider/link` | `{ redirectTo? }` | `{ url }`: the page of the provider to open. The callback redirects to `redirectTo` with `?linked=<provider>`. |
+| `GET /auth/identities` | — | `{ identities }`: `id`, `provider`, `email`, `createdAt`, `lastUsedAt` |
+| `DELETE /auth/identities/:id` | — | `{ status: 'removed' }` |
+
+The link and the removal require an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED`, see [step-up](./step-up)), and refuse [impersonations](./sessions#impersonation). The link request sets the state cookie: send it with the credentials of the API.
+
+- A provider account linked to another user answers `?error=IDENTITY_ALREADY_LINKED`.
+- The last way to log in of an account (no password, no passkey, no other identity) cannot be removed: `409 LAST_LOGIN_METHOD`.
+- An unknown identity, or an identity of another user, answers `404 IDENTITY_NOT_FOUND`.
+
+`linking: 'verified_email'` links at login the provider account to the account of its verified address. It trusts the providers with the accounts: keep `'explicit'` unless every provider verifies the addresses it gives.
+
+## Provider tokens
+
+With `storeTokens`, the identity keeps the tokens of the provider, `{ accessToken, refreshToken?, expiresAt?, scope? }`, as JSON encrypted with `secrets.keys`, renewed at each login: the app calls the API of the provider with them. Ask the scopes it needs in `scopes`.
+
+## The identities store
+
+`dataProvider.identities` keeps an identity as `{ id, userId, provider, subject, email, tokens, createdAt, lastUsedAt }`:
+
+```ts
+interface IdentityStore {
+  find(input: { provider: string; subject: string }): Promise<StoredIdentity | undefined>
+  listByUser(userId: string): Promise<StoredIdentity[]> // oldest first
+  create(identity: NewIdentity): Promise<{ id: string } | 'taken'> // 'taken': provider account already linked
+  update(id: string, patch: { lastUsedAt: Date; email: string | null; tokens?: string | null }): Promise<void>
+  delete(id: string): Promise<void>
+}
+```
+
+`subject` is the account id at the provider. Put a unique constraint on `provider` and `subject`. `email` is the address given at the last login; `tokens` is `null` without `storeTokens`.
+
+## Services
+
+`auth.oauth.start({ provider, mode, redirectTo?, codeChallenge?, linkUserId? })` returns the authorization URL and the encrypted state, `auth.oauth.callback({ provider, parameters, state, meta?, trustedDeviceToken? })` ends a flow, and `auth.oauth.identities.list(userId)` and `identities.unlink({ userId, identityId })` manage the identities, outside the routes. They throw an `AuthError`.
+
+## In tests
+
+`createFakeOidcProvider()` of `@dotpress/auth/testing` is an OpenID Connect provider in memory, without network: its `fetch` serves the discovery, the keys and the token endpoint, and `authorize()` plays the consent of a user.
+
+```ts
+import { createOAuth, createOidcProvider } from '@dotpress/auth/oauth'
+import { createFakeOidcProvider } from '@dotpress/auth/testing'
+
+const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+const oauth = createOAuth({
+  redirectBaseUrl: 'http://localhost/auth',
+  providers: [createOidcProvider({ id: 'idp', issuer: idp.issuer, clientId: 'client', clientSecret: 'secret', fetch: idp.fetch })],
+})
+
+const started = await fetch('/auth/oauth/idp/start?redirectTo=https://app.example.com', { redirect: 'manual' })
+// The state cookie of the flow, sent back to the callback.
+const stateCookie = started.headers.getSetCookie()[0]!.split(';')[0]!
+const parameters = idp.authorize(started.headers.get('location')!, { subject: 'u1', email: 'ada@example.com' })
+const res = await fetch(`/auth/oauth/idp/callback?${parameters}`, {
+  redirect: 'manual',
+  headers: { cookie: stateCookie },
+})
+```
+
+`authorize()` also takes `emailVerified`, `name`, `claims`, and `error` (a refused consent, like `access_denied`); `nonce` and `state` forge an invalid answer. `setUnavailable(true)` makes every endpoint answer `503`.
+
+## Security
+
+- Every flow uses PKCE, a `state` and, with OpenID Connect, a `nonce`. They live in the state cookie, `dotpress_oauth_state` (`__Secure-dotpress_oauth_state` with secure cookies), encrypted with `secrets.keys`, `HttpOnly`, on the path of the refresh token cookie, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax`, and `None` (secure) for the `form_post` providers, whose callback is a cross-site POST.
+- The ID tokens come from the token endpoint over TLS, and their issuer, audience, expiration and nonce are checked.
+- `redirectTo` must match `redirects.allowed`: the flows never end on another site.
+- An address is trusted only when the provider verified it, and only links an existing account with `linking: 'verified_email'`.
+- A provider that does not answer, or answers a `5xx`, fails the flow with `PROVIDER_UNAVAILABLE`.
+
+## Errors
+
+The callback carries the code in `?error=`; the other routes answer it.
+
+| Status | Code | When |
+| --- | --- | --- |
+| `400` | `OAUTH_STATE_INVALID` | A missing, expired or foreign state cookie |
+| `401` | `OAUTH_FAILED` | A refused consent, or an invalid answer of the provider |
+| `403` | `OAUTH_EMAIL_NOT_VERIFIED` | A new provider account without verified address |
+| `409` | `ACCOUNT_LINK_REQUIRED` | An account uses the address, with `linking: 'explicit'` |
+| `409` | `IDENTITY_ALREADY_LINKED` | The provider account is linked to another user |
+| `403` | `SIGN_UP_DISABLED` | A new user, with `signUp: false` or a closed sign-up |
+| `404` | `IDENTITY_NOT_FOUND` | An unknown identity, or an identity of another user |
+| `409` | `LAST_LOGIN_METHOD` | The last way to log in of the account |
+| `503` | `PROVIDER_UNAVAILABLE` | The provider does not answer |

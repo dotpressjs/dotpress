@@ -105,6 +105,8 @@ export interface UserSignedUpEvent extends EventBase {
   type: 'user.signed_up'
   userId: string
   method: AuthMethod
+  /** Provider of an OAuth sign-up. */
+  provider?: string
 }
 
 export interface UserEmailVerifiedEvent extends EventBase {
@@ -255,6 +257,21 @@ export interface PasskeyCounterInvalidEvent extends EventBase {
   passkeyId: string
 }
 
+/** A provider account linked to a user: by a link flow, or by email. */
+export interface IdentityLinkedEvent extends EventBase {
+  type: 'identity.linked'
+  userId: string
+  identityId: string
+  provider: string
+}
+
+export interface IdentityUnlinkedEvent extends EventBase {
+  type: 'identity.unlinked'
+  userId: string
+  identityId: string
+  provider: string
+}
+
 export type AuthEvent =
   | LoginSucceededEvent
   | LoginFailureEvent
@@ -286,6 +303,8 @@ export type AuthEvent =
   | PasskeyRegisteredEvent
   | PasskeyRemovedEvent
   | PasskeyCounterInvalidEvent
+  | IdentityLinkedEvent
+  | IdentityUnlinkedEvent
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   ? Omit<T, K>

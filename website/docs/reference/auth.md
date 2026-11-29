@@ -35,9 +35,10 @@ const auth = createAuth({ keys, issuer: 'https://api.example.com', dataProvider 
 | `handoff` | off | `true`, or `{ ttl?, pkce? }`: `POST /auth/token`. See [Handoff codes](/auth/magic-link#handoff-codes). |
 | `mfa` | off | `{ required?, totp?, email?, sms?, recoveryCodes?, trustedDevices?, maxFactors?, challenge? }`. See [Multi-factor authentication](/auth/mfa). |
 | `passkeys` | off | `createPasskeys({ rpName, rpId, origins, … })` of `@dotpress/auth/passkeys`. See [Passkeys](/auth/passkeys). |
+| `oauth` | off | `createOAuth({ providers, redirectBaseUrl, signUp?, linking?, storeTokens? })` of `@dotpress/auth/oauth`; needs `secrets.keys` and `redirects.allowed`. See [Social login](/auth/oauth). |
 | `clients` | — | `{ allowed, required?, isUserRoleAllowed?({ userId, role, clientId }), sessions? }`: see [Clients](/auth/clients). |
 | `cookies` | disabled | The cookie mode: see [Cookie settings](#cookie-settings). |
-| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
+| `rateLimits` | enabled, in memory | `{ store?, login?, signUp?, emailRequests?, tokenChecks?, stepUp?, mfa?, passkeys?, oauth? }`, or `false`. `login`: `usernameAndIp` (5 per minute), `username` (100 per hour), `ip` (off); `signUp.ip` (5 per hour); `emailRequests`: `email` (3 per hour), `ip` (10 per hour); `tokenChecks.ip` (10 per 15 minutes); `stepUp.user` (10 failures per 15 minutes); `mfa.sendCode` (5 codes per 15 minutes per user); `passkeys.ip` (30 login challenges per 15 minutes); `oauth.ip` (30 flows started per 15 minutes). Each a `{ max, window, count? }`, a list of them, or `false`. See [Brute force protection](/auth/passwords#brute-force-protection). |
 | `beforeLogin` | — | `({ username, clientId, ipAddress, req }) => …`, after the rate limits and before the password check. Return an `HttpError` to reject the attempt. |
 | `onLoginSuccess` | — | Called with `{ userId, username, clientId, ipAddress }`. |
 | `onLoginFailed` | — | Called with `{ username, errorType, clientId, ipAddress }`. `errorType`: `invalid_username`, `invalid_password`, `invalid_role`, `too_many_attempts`, `account_suspended`, `account_disabled` or `email_not_verified`. |
@@ -83,7 +84,7 @@ authPlugin(auth, { prefix: '/auth', routes: true, jwks: false })
 | Option | Default | Description |
 | --- | --- | --- |
 | `prefix` | `'/auth'` | Prefix of the routes. |
-| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal)… |
+| `routes` | `true` | `false` keeps only the authentication of the requests. An object turns routes off by name, to replace them with routes of the app: `{ passkeyLogin: false }` (`POST /passkeys/login/options` and `/passkeys/login`), `{ passkeys: false }` (registration, list, rename, removal), `{ oauth: false }` (`/oauth/:provider/start`, `/callback` and `/link`), `{ identities: false }` (`GET /identities`, `DELETE /identities/:id`)… |
 | `jwks` | `false` | Publishes the public keys at `GET /.well-known/jwks.json`, cached 5 minutes. |
 
 The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the `bearerAuth` security scheme (`AUTH_SECURITY_SCHEMES`) for OpenAPI.
@@ -114,6 +115,8 @@ The plugin is named `auth`, provides `ctx.user` and `ctx.auth`, and declares the
 | `POST /auth/mfa/passkey/options`, `POST /auth/step-up/passkey/options` | `{ challengeToken }`, — | With `mfa` and `passkeys`. See [Passkeys](/auth/passkeys#second-factor). |
 | `POST /auth/passkeys/login/options`, `POST /auth/passkeys/login` | —, `{ challengeToken, response, mode?, trustedDeviceToken? }` | With `passkeys.passwordless`. See [Passkeys](/auth/passkeys#login). |
 | `POST /auth/passkeys/registration/options`, `POST /auth/passkeys/registration`, `GET /auth/passkeys`, `PATCH /auth/passkeys/:id`, `DELETE /auth/passkeys/:id` | —, `{ challengeToken, response, name? }`, —, `{ name }`, — | With `passkeys`. See [Managing the passkeys](/auth/passkeys#managing-the-passkeys). |
+| `GET /auth/oauth/:provider/start`, `GET`, `POST /auth/oauth/:provider/callback` | `?redirectTo&mode&codeChallenge`, the parameters of the provider | `302` to the provider, `302` to `redirectTo` with the cookies, `?challenge=`, `?code=`, `?linked=` or `?error=`. With `oauth`; `POST` for the `form_post` providers. See [Social login](/auth/oauth#login). |
+| `POST /auth/oauth/:provider/link`, `GET /auth/identities`, `DELETE /auth/identities/:id` | `{ redirectTo? }`, —, — | `{ url }`, `{ identities }`, `{ status: 'removed' }`. With `oauth`. See [Linking](/auth/oauth#linking). |
 
 | Configuration | Cookies | Tokens in the body |
 | --- | --- | --- |
@@ -157,7 +160,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `409` | `PASSWORD_NOT_SET` | Password change of an account without password |
 | `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
 | `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
-| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change) |
+| `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change), or an OAuth provider that does not answer |
 | `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, with `handoff.pkce: 'required'` |
 | `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
@@ -168,7 +171,12 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `409` | `MFA_FACTOR_LIMIT_REACHED`, `MFA_FACTOR_ALREADY_ENROLLED`, `MFA_FACTOR_NOT_VERIFIED`, `MFA_NOT_ENABLED` | `mfa.maxFactors` reached, a factor of the same type, a pending factor made primary, recovery codes without factor |
 | `401` | `PASSKEY_VERIFICATION_FAILED`, `PASSKEY_COUNTER_INVALID` | An invalid passkey response or an unknown, expired or used challenge; a cloned passkey |
 | `404` | `PASSKEY_NOT_FOUND` | An unknown passkey, or a user without passkey |
-| `409` | `PASSKEY_ALREADY_REGISTERED`, `PASSKEY_LIMIT_REACHED`, `LAST_LOGIN_METHOD` | A passkey already stored, `passkeys.maxPerUser` reached, the last passkey of an account without password |
+| `409` | `PASSKEY_ALREADY_REGISTERED`, `PASSKEY_LIMIT_REACHED`, `LAST_LOGIN_METHOD` | A passkey already stored, `passkeys.maxPerUser` reached, the last way to log in of an account (no password, no other passkey nor identity) |
+| `400` | `OAUTH_STATE_INVALID` | A missing, expired or foreign OAuth state cookie |
+| `401` | `OAUTH_FAILED` | A refused consent, or an invalid answer of the provider |
+| `403` | `OAUTH_EMAIL_NOT_VERIFIED` | A new provider account without verified address |
+| `409` | `ACCOUNT_LINK_REQUIRED`, `IDENTITY_ALREADY_LINKED` | An account uses the address of the provider account, with `oauth.linking: 'explicit'`; the provider account is linked to another user |
+| `404` | `IDENTITY_NOT_FOUND` | An unknown identity, or an identity of another user |
 
 Outside the routes, the service throws an `AuthError` whose `code` is `INVALID_ACCESS_TOKEN`, `INVALID_REFRESH_TOKEN`, `EXPIRED_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED` or `SESSION_REVOKED`.
 
@@ -206,6 +214,7 @@ A `401` gets a `WWW-Authenticate: Bearer` header (RFC 6750), with `error="invali
 | `signUp.register()`, `emailVerification.resend()`, `emailVerification.verify()`, `passwordReset.request()`, `passwordReset.complete()`, `emailChange.request()`, `emailChange.confirm()`, `magicLink.request()`, `magicLink.verify()`, `handoff.issue()`, `handoff.exchange()` | The services of the account features, defined when the feature is on (and typed so). They throw an `AuthError`, never an HTTP error: the routes map its `code` to their error. A rejected login throws `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, `CLIENT_NOT_ALLOWED` (answered `401 INVALID_LOGIN`), `MFA_ENROLLMENT_REQUIRED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`. A login that needs a second factor returns `{ status: 'mfa_required', challenge }`. |
 | `mfa.challenge.send()`, `mfa.challenge.verify()`, `mfa.challenge.passkeyOptions()`, `mfa.factors.list()`, `mfa.factors.startEnrollment()`, `mfa.factors.confirm()`, `mfa.factors.setPrimary()`, `mfa.factors.remove()`, `mfa.recoveryCodes.regenerate()`, `stepUp.send()`, `stepUp.passkeyOptions()`, `stepUp.verify()`, `trustedDevices.list()`, `trustedDevices.revoke()`, `trustedDevices.revokeAll()` | With `mfa`. See [Multi-factor authentication](/auth/mfa) and [Step-up](/auth/step-up). |
 | `passkeys.login.options()`, `passkeys.login.verify()`, `passkeys.registration.options()`, `passkeys.registration.verify()`, `passkeys.list()`, `passkeys.rename()`, `passkeys.remove()` | With `passkeys`. See [Passkeys](/auth/passkeys#services). |
+| `oauth.start()`, `oauth.callback()`, `oauth.identities.list()`, `oauth.identities.unlink()` | With `oauth`. See [Social login](/auth/oauth#services). |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | Set or clear the cookies, in a route. |
 | `isCookieAuthenticationAllowed(req)` | `Promise<boolean>`: the protection against cross-site requests of the plugin. |
 | `getSessionExpiresAt(session)` | End of a session with an absolute timeout. |
@@ -277,6 +286,7 @@ interface DataProvider {
   mfa?: MfaStore // optional: second factors and recovery codes
   trustedDevices?: TrustedDeviceStore // optional: devices that skip the second factor
   passkeys?: PasskeyStore // optional: passkeys
+  identities?: IdentityStore // optional: OAuth provider accounts
 }
 ```
 

@@ -1,6 +1,7 @@
 import { completeLogin, type LoginResult } from '../accounts/login.js'
 import type { AccountsKit } from '../accounts/shared.js'
 import { AuthError } from '../core/errors.js'
+import { keepsLoginMethod } from '../core/login-methods.js'
 import { randomToken, sha256, type SecretBox } from '../core/secrets.js'
 import { verifiedFactors } from '../mfa/engine.js'
 import { replaceRecoveryCodes, revokeTrustedDevices } from '../mfa/service.js'
@@ -78,7 +79,7 @@ export interface PasskeysService {
   }): Promise<void>
   /**
    * Removes a passkey. Throws `PASSKEY_NOT_FOUND`, or `LAST_LOGIN_METHOD`
-   * for the last passkey of an account without password.
+   * for the last way to log in of an account without password.
    */
   remove(input: {
     userId: string
@@ -445,8 +446,7 @@ export const createPasskeysService = (
         const left = (await provider.passkeys!.list(userId)).filter(
           (passkey) => passkey.id !== passkeyId
         )
-        const account = await provider.users?.findAccount?.(userId)
-        if (left.length === 0 && account && !account.hasPassword) {
+        if (!(await keepsLoginMethod(provider, userId, { passkeyId }))) {
           throw new AuthError('LAST_LOGIN_METHOD')
         }
         await provider.passkeys!.delete(passkeyId)

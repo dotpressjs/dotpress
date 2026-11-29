@@ -75,7 +75,7 @@ The registration and the removal require an authentication of less than 10 minut
 - A user has `maxPerUser` passkeys at most: `409 PASSKEY_LIMIT_REACHED`. A passkey already stored answers `409 PASSKEY_ALREADY_REGISTERED`.
 - The first second factor of a user, passkey or [factor](./mfa#factors), gets the recovery codes (with `mfa.recoveryCodes`), shown once. Removing the last one takes them with it.
 - A new or removed passkey revokes the [trusted devices](./mfa#trusted-devices) of the user.
-- The last passkey of an account without password cannot be removed: `409 LAST_LOGIN_METHOD`.
+- A passkey that is the last way to log in of an account (no password, no other passkey nor [linked identity](./oauth#linking)) cannot be removed: `409 LAST_LOGIN_METHOD`.
 - An unknown passkey, or a passkey of another user, answers `404 PASSKEY_NOT_FOUND`.
 
 ## Second factor
@@ -152,4 +152,4 @@ await post('/auth/passkeys/login', { challengeToken: login.challengeToken, respo
 | `409` | `PASSKEY_ALREADY_REGISTERED` | A passkey already stored |
 | `409` | `PASSKEY_LIMIT_REACHED` | `maxPerUser` reached |
 | `404` | `PASSKEY_NOT_FOUND` | An unknown passkey, or a user without passkey |
-| `409` | `LAST_LOGIN_METHOD` | The last passkey of an account without password |
+| `409` | `LAST_LOGIN_METHOD` | The last way to log in of the account: no password, no other passkey nor identity |

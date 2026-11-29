@@ -256,6 +256,9 @@
                       "body",
                       "cookie"
                     ]
+                  },
+                  "trustedDeviceToken": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -272,38 +275,109 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "status": {
-                      "type": "string",
-                      "const": "authenticated"
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "authenticated"
+                        },
+                        "userId": {
+                          "type": "string"
+                        },
+                        "accessToken": {
+                          "type": "string"
+                        },
+                        "refreshToken": {
+                          "type": "string"
+                        },
+                        "expiresIn": {
+                          "type": "number"
+                        },
+                        "expiresAt": {
+                          "type": "string"
+                        },
+                        "sessionExpiresAt": {
+                          "type": "string"
+                        },
+                        "trustedDeviceToken": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "userId",
+                        "expiresIn",
+                        "expiresAt"
+                      ],
+                      "additionalProperties": false
                     },
-                    "userId": {
-                      "type": "string"
-                    },
-                    "accessToken": {
-                      "type": "string"
-                    },
-                    "refreshToken": {
-                      "type": "string"
-                    },
-                    "expiresIn": {
-                      "type": "number"
-                    },
-                    "expiresAt": {
-                      "type": "string"
-                    },
-                    "sessionExpiresAt": {
-                      "type": "string"
+                    {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "const": "mfa_required"
+                        },
+                        "challengeToken": {
+                          "type": "string"
+                        },
+                        "expiresAt": {
+                          "type": "string"
+                        },
+                        "factors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "totp",
+                                  "email",
+                                  "sms"
+                                ]
+                              },
+                              "label": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "primary": {
+                                "type": "boolean"
+                              },
+                              "hint": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "type",
+                              "label",
+                              "primary"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "recoveryCode": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "challengeToken",
+                        "expiresAt",
+                        "factors",
+                        "recoveryCode"
+                      ],
+                      "additionalProperties": false
                     }
-                  },
-                  "required": [
-                    "status",
-                    "userId",
-                    "expiresIn",
-                    "expiresAt"
-                  ],
-                  "additionalProperties": false
+                  ]
                 }
               }
             }
@@ -315,7 +389,7 @@
             "description": "Invalid credentials (`INVALID_LOGIN`)."
           },
           "403": {
-            "description": "Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), or rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`)."
+            "description": "Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`), or no second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`)."
           },
           "429": {
             "description": "Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header."
@@ -775,7 +849,7 @@
             "description": "Wrong current password (`INVALID_PASSWORD`)."
           },
           "403": {
-            "description": "Impersonation session (`IMPERSONATION_FORBIDDEN`)."
+            "description": "Impersonation session (`IMPERSONATION_FORBIDDEN`), or a user with second factors without one in the last 10 minutes (`MFA_REQUIRED`, see `password.changeRequiresMfa`)."
           },
           "409": {
             "description": "Account without password (`PASSWORD_NOT_SET`)."

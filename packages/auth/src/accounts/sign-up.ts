@@ -153,8 +153,9 @@ export const createSignUpService = (kit: AccountsKit): SignUpService => ({
       },
       { ...context, meta: context.meta ?? NO_REQUEST }
     )
-    // A gate or beforeSession rejection leaves the account created.
-    if (outcome.status === 'rejected') return { status: neutral }
+    // A rejection, or a second factor required, leaves the account
+    // created: the user logs in.
+    if (outcome.status !== 'authenticated') return { status: neutral }
     return { status: 'authenticated', userId, tokens: outcome.tokens }
   },
 })

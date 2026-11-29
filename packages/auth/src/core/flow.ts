@@ -1,7 +1,9 @@
 import type { Logger } from '@dotpress/core'
+import type { MfaChallenge } from '../mfa/types.js'
 import type {
   AccountStatus,
   AmrValue,
+  AuthAccount,
   AuthMethod,
   DataProvider,
   IssuedTokens,
@@ -33,16 +35,49 @@ type GateReason =
 
 export type FlowOutcome =
   | { status: 'authenticated'; tokens: IssuedTokens }
+  /** A second factor is required: `/auth/mfa/verify` starts the session. */
+  | { status: 'mfa_required'; challenge: MfaChallenge }
   | {
       status: 'rejected'
       /**
-       * `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`, or
-       * `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
+       * `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `EMAIL_NOT_VERIFIED`,
+       * `MFA_ENROLLMENT_REQUIRED`, or `SESSION_REJECTED` with the `reason`
+       * of `beforeSession` in `data`.
        */
       error: AuthError
       /** Set when the account gate rejected the login. */
       reason?: GateReason
     }
+
+/** What decides whether a login needs a second factor. */
+export interface SecondFactorCheck {
+  factor: FirstFactor
+  account: AuthAccount | undefined
+  status: AccountStatus
+  /** Asked by `beforeSession`. */
+  requested: boolean
+  trustedDeviceToken: string | undefined
+  meta: RequestMeta
+}
+
+/** Decides whether a login needs a second factor (`mfa`). */
+export interface SecondFactorGate {
+  /**
+   * A challenge when the login needs a second factor, or `undefined`.
+   * Throws `MFA_ENROLLMENT_REQUIRED` when it needs one the user cannot
+   * pass.
+   */
+  check(input: SecondFactorCheck): Promise<MfaChallenge | undefined>
+}
+
+export interface FlowContext {
+  meta: RequestMeta
+  logger?: Logger
+  /** Presented by the client: skips the second factor while valid. */
+  trustedDeviceToken?: string
+  /** The second factor was passed: the session starts. */
+  mfaPassed?: boolean
+}
 
 /**
  * Completes an authentication after its first factor:
@@ -50,13 +85,14 @@ export type FlowOutcome =
  * 1. first factor (password…), by the caller;
  * 2. account gate: suspended and disabled accounts are rejected;
  * 3. `beforeSession`;
- * 4. session: record, tokens, `session.created`, and the events of the
+ * 4. second factor, with `mfa`: a challenge instead of a session;
+ * 5. session: record, tokens, `session.created`, and the events of the
  *    caller (`onSession`), in one step.
  */
 export interface AuthenticationFlow {
   complete(
     factor: FirstFactor,
-    context: { meta: RequestMeta; logger?: Logger },
+    context: FlowContext,
     onSession?: (
       provider: DataProvider,
       record: RecordEvent,
@@ -86,7 +122,8 @@ const UNVERIFIED = {
 export const createAuthenticationFlow = (
   settings: ResolvedAuthOptions,
   sessions: SessionService,
-  run: RunStep
+  run: RunStep,
+  secondFactor: SecondFactorGate | undefined
 ): AuthenticationFlow => ({
   async complete(factor, context, onSession) {
     // Account gate: only after a valid first factor, so that the state of
@@ -115,7 +152,7 @@ export const createAuthenticationFlow = (
       }
     }
 
-    const rejected = await settings.beforeSession?.({
+    const decision = await settings.beforeSession?.({
       userId: factor.userId,
       method: factor.method,
       amr: factor.amr,
@@ -123,8 +160,8 @@ export const createAuthenticationFlow = (
       account,
       meta: context.meta,
     })
-    if (rejected) {
-      if (typeof rejected.reject !== 'string' || rejected.reject === '') {
+    if (decision && 'reject' in decision) {
+      if (typeof decision.reject !== 'string' || decision.reject === '') {
         throw new TypeError(
           'beforeSession(): reject must be a non-empty string.'
         )
@@ -132,8 +169,31 @@ export const createAuthenticationFlow = (
       return {
         status: 'rejected',
         error: new AuthError('SESSION_REJECTED', {
-          data: { reason: rejected.reject },
+          data: { reason: decision.reject },
         }),
+      }
+    }
+    const requested = decision?.requireMfa === true
+    if (requested && !secondFactor) {
+      throw new TypeError(
+        'beforeSession(): requireMfa needs the mfa setting of createAuth().'
+      )
+    }
+
+    if (secondFactor && !context.mfaPassed) {
+      try {
+        const challenge = await secondFactor.check({
+          factor,
+          account,
+          status,
+          requested,
+          trustedDeviceToken: context.trustedDeviceToken,
+          meta: context.meta,
+        })
+        if (challenge) return { status: 'mfa_required', challenge }
+      } catch (error) {
+        if (error instanceof AuthError) return { status: 'rejected', error }
+        throw error
       }
     }
 

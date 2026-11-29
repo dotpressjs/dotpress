@@ -12,10 +12,14 @@ import type {
   AuthMessageType,
   DataProvider,
   MessagesOptions,
+  MfaFactor,
+  MfaStore,
   RefreshTokenData,
   SessionStore,
   StoredSession,
   StoredVerificationToken,
+  TrustedDevice,
+  TrustedDeviceStore,
   UserStore,
   VerificationTokenStore,
 } from '@dotpress/auth'
@@ -23,7 +27,9 @@ import type {
 export interface MemoryDataProvider extends DataProvider {
   users: Required<UserStore>
   sessions: SessionStore
-  tokens: VerificationTokenStore
+  tokens: Required<VerificationTokenStore>
+  mfa: MfaStore
+  trustedDevices: TrustedDeviceStore
   readonly tables: MemoryTables
   readonly events: AuthEvent[]
 }
@@ -32,11 +38,25 @@ export interface MemoryDataProviderOptions {
   users?: readonly MemoryUser[]
 }
 
+export interface MemoryRecoveryCode {
+  userId: string
+  codeHash: string
+  usedAt: Date | null
+}
+
 export interface MemoryTables {
   users: Map<string, MemoryUser>
   refreshTokens: Map<string, RefreshTokenData>
   sessions: Map<string, StoredSession>
   tokens: Map<string, MemoryVerificationToken>
+  mfaFactors: Map<string, MfaFactor>
+  recoveryCodes: Map<string, MemoryRecoveryCode>
+  trustedDevices: Map<string, MemoryTrustedDevice>
+}
+
+export interface MemoryTrustedDevice extends TrustedDevice {
+  tokenHash: string
+  revokedAt: Date | null
 }
 
 export interface MemoryUser {
@@ -75,4 +95,13 @@ export declare const createMemoryDataProvider: (
 ) => MemoryDataProvider
 
 export declare const createMessageOutbox: () => MessageOutbox
+
+export declare const generateTotp: (
+  secret: string,
+  at?: Date,
+  options?: {
+    digits?: 6 | 8
+    period?: number
+  }
+) => Promise<string>
 ```

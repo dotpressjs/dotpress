@@ -76,6 +76,11 @@ export const lastAuthentication = (auth: AuthSession) =>
     auth.session?.reauthenticatedAt?.getTime() ?? 0
   )
 
+/** Time of the last second factor of a session, if any. */
+export const lastMfaVerification = (auth: AuthSession) =>
+  auth.session?.mfaVerifiedAt?.getTime() ??
+  (auth.amr.includes('mfa') ? auth.authTime.getTime() : undefined)
+
 /**
  * Requires a session authenticated within `maxAge`: at login, or by a
  * recent authentication (`auth.sessions.markReauthenticated()`). Otherwise
@@ -107,10 +112,7 @@ export const requireMfa = (options: { maxAge?: Duration } = {}) => {
       : seconds('requireMfa()', options.maxAge)
   return defineMiddleware<AuthenticatedContext>((ctx) => {
     if (!ctx.user || !ctx.auth) return unauthorizedError()
-    const { amr, authTime, session } = ctx.auth
-    const verifiedAt =
-      session?.mfaVerifiedAt?.getTime() ??
-      (amr.includes('mfa') ? authTime.getTime() : undefined)
+    const verifiedAt = lastMfaVerification(ctx.auth)
     const satisfied =
       verifiedAt !== undefined &&
       (maxAgeSeconds === undefined ||

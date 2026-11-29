@@ -20,6 +20,8 @@ export type VerificationPurpose =
   | 'email_change'
   | 'magic_link'
   | 'login_handoff'
+  | 'mfa_challenge'
+  | 'mfa_enrollment'
 
 /** A verification token to store: only its hash is given. */
 export interface NewVerificationToken {
@@ -78,6 +80,13 @@ export interface VerificationTokenStore {
     purposes: readonly VerificationPurpose[]
     at: Date
   }): Promise<void>
+  /**
+   * Counts a wrong code against a token, and returns the attempts. Atomic.
+   * Needed by `mfa`.
+   */
+  recordFailedAttempt?(id: string): Promise<number>
+  /** Replaces the payload of a valid token (a new code). Needed by `mfa`. */
+  update?(id: string, payload: Record<string, unknown>): Promise<void>
 }
 
 /**
@@ -138,6 +147,18 @@ export type AuthMessage =
       token: string
       expiresAt: Date
     }
+  | {
+      /** A one-time code of a second factor, by email or SMS. */
+      type: 'mfa_code'
+      channel: MessageChannel
+      /** An email address, or a phone number (E.164). */
+      to: string
+      userId: string
+      code: string
+      /** Login, step-up, or confirmation of a new factor. */
+      purpose: 'login' | 'step_up' | 'enrollment'
+      expiresAt: Date
+    }
 
 export type AuthMessageType = AuthMessage['type']
 
@@ -163,7 +184,15 @@ export interface MessagesOptions {
    * transactional provider; an error fails the step (outbox pattern).
    */
   timing?: 'after_commit' | 'in_transaction'
+  /**
+   * Channels `send` delivers. Defaults to every channel. `createAuth()`
+   * refuses `mfa.sms` without `sms`.
+   */
+  channels?: readonly MessageChannel[]
 }
+
+/** How a message reaches the user. */
+export type MessageChannel = 'email' | 'sms'
 
 /** Links of the messages, by type. */
 export type LinkType =
@@ -300,4 +329,5 @@ export interface ResolvedHandoffOptions {
 export interface ResolvedMessagesOptions {
   send: MessagesOptions['send']
   timing: 'after_commit' | 'in_transaction'
+  channels: readonly MessageChannel[]
 }

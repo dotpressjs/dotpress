@@ -29,6 +29,14 @@ export type AuthRouteName =
   | 'requestMagicLink'
   | 'verifyMagicLink'
   | 'exchangeHandoff'
+  /** `POST /mfa/send` and `POST /mfa/verify`. */
+  | 'mfaChallenge'
+  /** `/mfa/factors` and `POST /mfa/recovery-codes`. */
+  | 'mfaFactors'
+  /** `POST /step-up/send` and `POST /step-up`. */
+  | 'stepUp'
+  /** `/trusted-devices`. */
+  | 'trustedDevices'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

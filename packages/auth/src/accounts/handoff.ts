@@ -44,6 +44,8 @@ export interface HandoffService {
     code: string
     codeVerifier?: string
     meta?: RequestMeta
+    /** Skips the second factor while valid (`mfa.trustedDevices`). */
+    trustedDeviceToken?: string
   }): Promise<LoginResult>
 }
 
@@ -108,6 +110,7 @@ export const createHandoffService = (kit: AccountsKit): HandoffService => ({
       {
         identifier: stringOf(payload.identifier) ?? userId,
         meta: input.meta,
+        trustedDeviceToken: input.trustedDeviceToken,
       }
     )
   },

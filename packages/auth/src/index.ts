@@ -17,6 +17,7 @@ export type {
   LinksOptions,
   MagicLinkOptions,
   LinkType,
+  MessageChannel,
   MessageContext,
   MessagesOptions,
   NewUser,
@@ -57,6 +58,7 @@ export {
   signUpRejected,
   type AuthErrorCode,
   type AuthRouteErrorCode,
+  type MfaErrorCode,
 } from './core/errors.js'
 
 export type {
@@ -78,6 +80,17 @@ export type {
   UserEmailChangeRequestedEvent,
   UserEmailVerifiedEvent,
   UserSignedUpEvent,
+  MfaChallengeCreatedEvent,
+  MfaFactorAddedEvent,
+  MfaFactorRemovedEvent,
+  MfaFailedEvent,
+  MfaPrimaryChangedEvent,
+  MfaRecoveryCodeUsedEvent,
+  MfaRecoveryCodesRegeneratedEvent,
+  MfaSucceededEvent,
+  SessionStepUpEvent,
+  TrustedDeviceCreatedEvent,
+  TrustedDeviceRevokedEvent,
 } from './core/events.js'
 
 export type {
@@ -102,6 +115,29 @@ export type {
 } from './password/policy.js'
 
 export type { PasswordService } from './password/service.js'
+
+export type {
+  MfaChallenge,
+  MfaChallengeFactor,
+  MfaFactor,
+  MfaFactorType,
+  MfaMethod,
+  MfaOptions,
+  MfaRequirement,
+  MfaStore,
+  NewMfaFactor,
+  TotpOptions,
+  TrustedDevice,
+  TrustedDeviceStore,
+} from './mfa/types.js'
+export type {
+  MfaFactorInfo,
+  MfaLoginResult,
+  MfaService,
+  SentCode,
+  StepUpService,
+  TrustedDevicesService,
+} from './mfa/service.js'
 
 export {
   forbidImpersonation,
@@ -133,6 +169,7 @@ export type {
   AuthUser,
   BeforeLoginEvent,
   BeforeSessionEvent,
+  BeforeSessionResult,
   SessionRejection,
   ClaimsInput,
   ClientOptions,

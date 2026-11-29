@@ -5,6 +5,7 @@ import type {
   LinksOptions,
   LinkType,
   MagicLinkOptions,
+  MessageChannel,
   MessagesOptions,
   PasswordResetOptions,
   RedirectsOptions,
@@ -61,11 +62,13 @@ const featureOptions = <T extends object>(
   return value
 }
 
+const MESSAGE_CHANNELS: readonly MessageChannel[] = ['email', 'sms']
+
 export const resolveMessages = (
   input: MessagesOptions | undefined
 ): ResolvedMessagesOptions | undefined => {
   if (input === undefined) return undefined
-  assertKnown(input, ['send', 'timing'], 'messages.')
+  assertKnown(input, ['send', 'timing', 'channels'], 'messages.')
   if (typeof input.send !== 'function') {
     throw new TypeError('createAuth(): messages.send must be a function.')
   }
@@ -75,7 +78,17 @@ export const resolveMessages = (
       'createAuth(): messages.timing must be "after_commit" or "in_transaction".'
     )
   }
-  return { send: input.send, timing }
+  const channels = input.channels ?? MESSAGE_CHANNELS
+  if (
+    !Array.isArray(channels) ||
+    channels.length === 0 ||
+    channels.some((channel) => !MESSAGE_CHANNELS.includes(channel))
+  ) {
+    throw new TypeError(
+      'createAuth(): messages.channels must be a non-empty list of "email" and "sms".'
+    )
+  }
+  return { send: input.send, timing, channels: [...new Set(channels)] }
 }
 
 export const resolveLinks = (

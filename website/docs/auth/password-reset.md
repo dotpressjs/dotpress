@@ -40,8 +40,9 @@ Authorization: Bearer …
 | `400 WEAK_PASSWORD` | Against the policy, or `rule: 'same_as_current'` |
 | `409 PASSWORD_NOT_SET` | An account without password (SSO) |
 | `403 IMPERSONATION_FORBIDDEN` | An [impersonation](./sessions#impersonation) session |
+| `403 MFA_REQUIRED` | With [`mfa`](./mfa#password-change), a user with factors without a second factor in the last 10 minutes (`password.changeRequiresMfa`) |
 
-The other sessions of the user are revoked (`password_changed`); the current one stays, with the [sessions store](./sessions#the-sessions-store). Without it, sessions cannot be singled out: every session is revoked, the current one included. `password_changed` is sent when `messages` is set.
+The other sessions of the user are revoked (`password_changed`); the current one stays, with the [sessions store](./sessions#the-sessions-store). Without it, sessions cannot be singled out: every session is revoked, the current one included. `password_changed` is sent when `messages` is set. A change or a reset revokes the [trusted devices](./mfa#trusted-devices) of the user.
 
 `rateLimits.stepUp` counts failures only, with the `peek()` method of the rate limit store: `createAuth()` rejects a store without it, unless `rateLimits.stepUp.user` counts attempts.
 

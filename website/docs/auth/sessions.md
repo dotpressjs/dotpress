@@ -67,13 +67,13 @@ session: {
 
 | `ctx.auth` | Claim | Description |
 | --- | --- | --- |
-| `method` | `auth_method` | `password`, `token` (`generateTokensForUser()`), `impersonation`, and the methods of the next features. |
+| `method` | `auth_method` | `password`, `magic_link`, `passkey`, `oauth`, `sso`, `impersonation`, or `token` (`generateTokensForUser()` without method). |
 | `amr` | `amr` | Authentication method references (RFC 8176): `['pwd']` for a password login. |
 | `authTime` | `auth_time` | The start of the session. |
 | `actor` | `act` | `{ userId }` of the staff member, for an impersonation. |
 | `session` | — | The record of the session, with the sessions store. |
 
-`generateTokensForUser({ userId, method?, amr?, meta? })` sets them for the sessions started by the app (magic links of its own, SSO); `method` defaults to `token`. It returns the `sessionId`.
+`generateTokensForUser({ userId, username?, clientId?, method?, amr?, meta? })` sets them for the sessions started by the app (magic links of its own, SSO); `method` defaults to `token`. It returns the `sessionId`.
 
 `claims({ userId, clientId, method, session })` adds claims of the app to every access token, at login and at each refresh. The claims of Dotpress (`sub`, `sid`, `amr`…) are reserved: returning one throws.
 
@@ -86,7 +86,7 @@ With the optional `sessions` store of the data provider, each session has a reco
 - `POST /auth/sessions/revoke-others`: revokes every other session, after an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED` otherwise; `session.revokeOthersRequiresRecentAuth: false` turns the check off);
 - a check of the record on every authenticated request: a revoked session is rejected at once, without `isSessionRevoked`. `lastActiveAt` is written at most once per `session.touchInterval` (5 minutes).
 
-The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`, the reasons of the next features (`password_changed`…), or one of the app.
+The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin` (the default of `revoke()` and `revokeAll()`), `impersonation_ended`, `password_changed`, `password_reset`, `email_changed`, or one of the app.
 
 Sessions started before the store, without record, stay valid, checked by `isSessionRevoked` when defined.
 
@@ -123,7 +123,7 @@ Outside the routes, `auth.revokeSession(refreshToken, { scope })` does the same,
 When a password is changed or reset, revoke every session of the user: a stolen session must not survive the change.
 :::
 
-From the [Auth example](/examples/auth):
+The routes of the auth do it: a [password reset](./password-reset#reset) revokes every session (`passwordReset.revokeSessions`), a [password change](./password-reset#change) every other session, and an [email change](./email-verification#email-change) every session (`emailChange.revokeSessions`). In a route of your own, revoke them yourself:
 
 ```ts
 await store.users.setPasswordHash(user.id, await auth.passwords.hash(req.body.newPassword))
@@ -131,7 +131,7 @@ await store.users.setPasswordHash(user.id, await auth.passwords.hash(req.body.ne
 await auth.revokeUserSessions(user.id)
 ```
 
-Do the same when an account is disabled, or when the email address changes.
+Do the same when an account is disabled.
 
 ## Revocation
 

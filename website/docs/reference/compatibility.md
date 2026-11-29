@@ -10,12 +10,12 @@ From 2.0, the packages follow [semantic versioning](https://semver.org): a minor
   | Union | Package |
   | --- | --- |
   | `HttpMethod`, `LogLevel` | `@dotpress/core` |
-  | `AuthErrorCode`, `AuthRouteErrorCode`, `LoginErrorType` | `@dotpress/auth` |
+  | `AuthErrorCode`, `AuthRouteErrorCode`, `LoginErrorType`, `LoginFailureReason`, `AuthEvent['type']`, `AuthMessageType`, `AuthMethod`, `AmrValue`, `SessionRevocationReason` | `@dotpress/auth` |
   | `DeadReason`, `RetryReason`, `HandleResult['status']` | `@dotpress/events` |
   | `StoreOperation`, `CacheAccess['type']`, `CacheAccess['reason']` | `@dotpress/cache` |
   | `MailFormat` | `@dotpress/mailer` |
 
-- **New optional members of the contracts you implement**: `HttpAdapter`, `DataProvider`, `RateLimitStore`, `Transport`, `Source`, `CacheStore`, `MailProvider`. An implementation written for an earlier minor keeps working.
+- **New optional members of the contracts you implement**: `HttpAdapter`, `DataProvider` (its stores included), `PasswordHasher`, `RateLimitStore`, `Transport`, `Source`, `CacheStore`, `MailProvider`. An implementation written for an earlier minor keeps working.
 - **New optional fields** of the objects Dotpress returns, like the OpenAPI document.
 - **Error messages.** They are written for people: test the error class, its `code` or its `status`, not its message.
 

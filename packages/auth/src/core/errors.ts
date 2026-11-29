@@ -180,6 +180,8 @@ export type AuthRouteErrorCode =
   | 'INVALID_REFRESH_TOKEN'
   /** The session reached its inactivity or absolute timeout. */
   | 'EXPIRED_REFRESH_TOKEN'
+  /** The session of the access token is revoked. */
+  | 'SESSION_REVOKED'
   /** `/auth/restore` without the cookie mode. */
   | 'COOKIES_NOT_ENABLED'
   /** `/auth/restore` without `cookies.accessTokenInCookie`. */
@@ -271,6 +273,10 @@ const CATALOG: Readonly<
   EXPIRED_REFRESH_TOKEN: {
     status: 401,
     message: 'The session has expired. Log in again.',
+  },
+  SESSION_REVOKED: {
+    status: 401,
+    message: 'The session has been revoked. Log in again.',
   },
   COOKIES_NOT_ENABLED: {
     status: 401,
@@ -456,6 +462,7 @@ const ROUTE_CODES = new Set<string>([
   'EMAIL_NOT_VERIFIED',
   'SESSION_REJECTED',
   'MFA_REQUIRED',
+  'SESSION_REVOKED',
   'REAUTHENTICATION_REQUIRED',
   ...MFA_CODES,
   ...PASSKEY_CODES,

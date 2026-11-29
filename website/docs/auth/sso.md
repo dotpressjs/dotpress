@@ -185,8 +185,8 @@ A link to the start route begins the flow:
 | Route | Query or body | Answer |
 | --- | --- | --- |
 | `GET /auth/sso/:connectionId/start` | `?redirectTo&mode&codeChallenge` | `302` to the IdP. 30 per 15 minutes per IP (`rateLimits.sso.ip`). `404 SSO_NOT_CONFIGURED` for an unknown or disabled connection. |
-| `GET /auth/sso/:connectionId/oidc/callback` | The parameters of the IdP | `302` to `redirectTo` |
-| `POST /auth/sso/:connectionId/saml/acs` | The form of the IdP (`SAMLResponse`) | `303` to `redirectTo` |
+| `GET /auth/sso/:connectionId/oidc/callback` | The parameters of the IdP | A redirect to `redirectTo` |
+| `POST /auth/sso/:connectionId/saml/acs` | The form of the IdP (`SAMLResponse`) | A redirect to `redirectTo` |
 | `GET /auth/sso/:connectionId/saml/metadata` | — | The metadata of the service provider (`application/samlmetadata+xml`) |
 
 `redirectTo` must match `redirects.allowed`; otherwise the flow ends on the first allowed URL. A flow lasts 10 minutes. The callback redirects to `redirectTo` with:
@@ -196,7 +196,7 @@ A link to the start route begins the flow:
 - `?code=<code>`: a [handoff code](./magic-link#handoff-codes) (`mode=body`), to exchange with `POST /auth/token`, with the PKCE verifier of `codeChallenge`;
 - `?error=<CODE>`: the flow failed, like `?error=SSO_REJECTED`. An invalid or expired state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
 
-`mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. The flow works as the [social login](./oauth#login) one.
+`mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. Without either, the start route is not registered. The flow works as the [social login](./oauth#login) one.
 
 The session has the method `sso` and the `amr` `fed`. The account gate, `beforeSession` and [MFA](./mfa) apply as for a password login: a trusted device skips the second factor.
 
@@ -254,7 +254,7 @@ Each assertion is accepted once: its ID is kept in the replay store until its en
 
 ### Cookies
 
-The state cookie, `dotpress_sso_state` (`__Secure-dotpress_sso_state` with secure cookies), is encrypted with `secrets.keys`, `HttpOnly`, on the path of the refresh token cookie, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax` for OpenID Connect, and `None` (secure) for SAML, whose ACS receives a cross-site POST. The ACS answers `303` so that the browser follows with a `GET`.
+The state cookie, `dotpress_sso_state` (`__Secure-dotpress_sso_state` with secure cookies), is encrypted with `secrets.keys`, `HttpOnly`, on the path of the refresh token cookie, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax` for OpenID Connect, and `None` (secure) for SAML, whose ACS receives a cross-site POST. A callback that sets the auth cookies answers `303`, so that the browser follows the SAML POST with a `GET`; the other redirects (`?code=`, `?challenge=`, `?error=`) answer `302`.
 
 ## The identities
 

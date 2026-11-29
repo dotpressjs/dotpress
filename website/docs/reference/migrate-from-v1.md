@@ -364,11 +364,12 @@ const app = await createApp({ adapter: expressAdapter(), plugins: [authPlugin(au
 | `generateAccessToken()` | Removed: a token without session could not be revoked. `generateTokensForUser()` issues a token pair in a new session. |
 | `revokeTokens(userId)` of your data provider, to log a user out everywhere | `await auth.revokeUserSessions(userId)` |
 | `setAuthCookies(res, tokens)`, `clearAuthCookies(res)` | `auth.setAuthCookies(ctx.res, tokens)`, `auth.clearAuthCookies(ctx.res)` |
+| `generatePasswordHash(password, rounds)` | `await auth.passwords.hash(password)`, or `hashPassword(password, { hasher })` without a service. The hasher and its cost come from the `password.hasher` setting. |
 | `req.user` | `ctx.user`, and the token in `ctx.auth` |
-| — | `requireAuth`, `requireRole(...roles)`, `requireClient(...clientIds)` |
+| — | `requireAuth`, `requireRole(...roles)`, `requireClient(...clientIds)`, `requireRecentAuth()`, `requireMfa()`, `requireAuthMethod()`, `forbidImpersonation` |
 | `refreshTokenTTLInDays: 14` | `session: { idleTimeout: '14d' }`, and `session.absoluteTimeout` |
 | `aud` setting, login field `aud` or `client` | `clients: { allowed, required?, isUserRoleAllowed? }`, login field `clientId` |
-| The routes under `/auth` | Unchanged; `authPlugin(auth, { prefix })` to move them, `{ routes: false }` to remove them |
+| The routes under `/auth` | Unchanged; `authPlugin(auth, { prefix })` to move them, `{ routes: false }` to remove them all, `{ routes: { login: false } }` to remove one |
 
 ### Settings to change
 
@@ -396,8 +397,11 @@ const app = await createApp({ adapter: expressAdapter(), plugins: [authPlugin(au
 | `revokeTokens(userId)` | Renamed `revokeUserTokens(userId)`. |
 | `revokeSessionTokens(sessionId)` | New, required: revokes every refresh token of a session. |
 | `findUserById(id)` | Returns an `AuthUser`, and `undefined` for deleted, disabled or banned accounts: their sessions are no longer refreshed. |
+| `findUserIdentifiers(username)` | `passwordHash` may be `null`, for accounts without password. New optional field: `status` (`suspended` and `disabled` accounts get a `403` after a valid password). |
 | `isSessionRevoked(sessionId)` | New, optional: rejects the access tokens of a revoked session at once. |
-| `updatePasswordHash(userId, hash)` | New, optional: upgrades the hashes of another cost at login. |
+| `updatePasswordHash(userId, hash)` | New, optional: upgrades the hashes of another cost, or of a legacy hasher, at login. |
+
+The other new members are optional: `transaction()`, `recordEvent()`, and the stores of the features (`users`, `sessions`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`). `createAuth()` names the missing methods a feature needs, at startup.
 
 For an SQL table:
 
@@ -428,11 +432,12 @@ Your columns keep their names: map `jwt_id` to `accessTokenId`. Refresh tokens s
 
 ### Responses of the routes
 
+- **The login response has a `status`**: `'authenticated'` when the session starts. With [multi-factor authentication](/auth/mfa), an account that needs a second factor gets `'mfa_required'` and a `challengeToken` instead of tokens.
 - **Tokens set as cookies are no longer in the body.** With the refresh token in a cookie, the body has the `accessToken` only; with both in cookies, no token. `userId`, `expiresIn` and `expiresAt` are always there.
 - **The access token is read from the `Authorization: Bearer` header** (or its cookie), no longer from an `accessToken` field of the body. Send the header on `/auth/logout` too. `/auth/refresh` still reads its body as before.
-- **Errors**: the code of an error is in the `error` field (`INVALID_LOGIN`), with a sentence in `message`. An invalid token on `/auth/refresh` or `/auth/restore` gives `401 INVALID_REFRESH_TOKEN` (v1: `500`). New: `429 TOO_MANY_LOGIN_ATTEMPTS`, with `Retry-After`, and `403 CROSS_ORIGIN_REQUEST`.
+- **Errors**: the code of an error is in the `error` field (`INVALID_LOGIN`), with a sentence in `message`. An invalid token on `/auth/refresh` or `/auth/restore` gives `401 INVALID_REFRESH_TOKEN` (v1: `500`). New: `429 TOO_MANY_LOGIN_ATTEMPTS`, with `Retry-After` and `data.retryAfterSeconds`, `403 CROSS_ORIGIN_REQUEST`, and, after a valid password, `403 ACCOUNT_SUSPENDED` or `403 ACCOUNT_DISABLED` for the [account status](/auth/sessions#account-status).
 - **Logout is idempotent**: without a valid token, it answers `200` and clears the cookies (v1: `401`).
-- **`onLoginFailed`** has a new `errorType`, `'too_many_attempts'`: an exhaustive `switch` needs a case. Its events report `clientId` instead of `client`.
+- **`onLoginFailed`** has new `errorType` values: `'too_many_attempts'`, `'account_suspended'`, `'account_disabled'`, `'email_not_verified'` and `'sso_required'`. An exhaustive `switch` needs a case, or a `default`. Its events report `clientId` instead of `client`.
 
 ### Access tokens
 
@@ -445,6 +450,7 @@ Access tokens follow [RFC 9068](https://www.rfc-editor.org/rfc/rfc9068):
 | `aud` | the client given at login, not checked | the API (`audience`, `issuer` by default), checked |
 | Client | `aud` | `client_id`, in `ctx.auth.clientId` |
 | Session | — | `sid`, in `ctx.auth.sessionId` |
+| Authentication | `auth_time` | `auth_time`, required; `auth_method` and `amr` (RFC 8176): `ctx.auth.authTime`, `ctx.auth.method`, `ctx.auth.amr` |
 
 Services that verify the tokens themselves must accept the new `aud`, and the `at+jwt` type if they check it.
 
@@ -484,6 +490,55 @@ Do not change the path of the refresh token cookie without renaming it: the brow
 - [ ] Plugins declared with `definePlugin()`.
 - [ ] `AppTypes` replaced by `AuthUser` and `RequestContext` augmentations.
 - [ ] Auth: `createAuth()` with `issuer`, PKCS#8 and SPKI keys, the new data provider methods and columns.
-- [ ] Auth: the new defaults reviewed (lifetimes, cost, throttling, logout, cookies).
-- [ ] Clients send the access token in the `Authorization` header, and no longer read tokens set as cookies from the body.
-- [ ] With several instances: a shared store for the login throttling.
+- [ ] Auth: the new defaults reviewed (lifetimes, cost, rate limits, logout, cookies).
+- [ ] Clients send the access token in the `Authorization` header, read the `status` of the login response, and no longer read tokens set as cookies from the body.
+- [ ] With several instances: a shared store for the rate limits.
+
+## From a prerelease of 2.0
+
+The prereleases of 2.0 list their breaking changes in the changelog of each package. Since `2.0.0-beta.0`, the authentication changed as follows.
+
+### Password hashing
+
+`passwordHashRounds` is replaced by a hasher, and the password methods of the service move to `auth.passwords`. `auth.rehashPassword()` is removed: the login route upgrades the hashes itself, with `updatePasswordHash()` (or `users.setPasswordHash()`).
+
+```ts
+// 2.0.0-beta.0
+const auth = createAuth({ keys, dataProvider, issuer, passwordHashRounds: 10 })
+await auth.hashPassword(password)
+await auth.verifyPassword(password, hash)
+auth.passwordNeedsRehash(hash)
+await generatePasswordHash(password, { rounds: 10 })
+
+// 2.0.0-beta.1
+const hasher = createBcryptHasher({ rounds: 10 })
+const auth = createAuth({ keys, dataProvider, issuer, password: { hasher } })
+await auth.passwords.hash(password)
+await auth.passwords.verify(password, hash)
+auth.passwords.needsRehash(hash)
+await hashPassword(password, { hasher })
+```
+
+`PasswordHashOptions` is replaced by `HashPasswordOptions`. `passwordHashRounds` throws with the new name. See [Hashers](/auth/passwords#hashers).
+
+### Rate limits
+
+`loginThrottle` is replaced by `rateLimits`, and `LoginThrottleOptions` by `RateLimitsOptions`. The defaults do not change.
+
+```ts
+// 2.0.0-beta.0
+createAuth({ …, loginThrottle: { store, limits: { usernameAndIp: { max: 5, window: '1m' } } } })
+
+// 2.0.0-beta.1
+createAuth({ …, rateLimits: { store, login: { usernameAndIp: { max: 5, window: '1m' } } } })
+```
+
+`loginThrottle` throws with the new name. The keys of the counters include the window (`dotpress:login:username-ip:60:<hash>`): the counters of a shared store start again from zero. See [Brute force protection](/auth/passwords#brute-force-protection).
+
+### Sessions and tokens
+
+- The `POST /auth/login` response has `status: 'authenticated'`.
+- `generateTokensForUser()` returns the `sessionId` of the new session.
+- Access tokens carry `auth_method` and `amr`. Tokens without `auth_time` are rejected; the tokens of `2.0.0-beta.0` have it.
+- `verifyAccessToken()` also checks the session record, when the data provider has a `sessions` store.
+- `LoginErrorType` has new values: see [Responses of the routes](#responses-of-the-routes).

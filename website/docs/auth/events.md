@@ -17,7 +17,7 @@ createAuth({
 - `dataProvider.recordEvent(event)` stores the event inside the transaction of its step, with `dataProvider.transaction()`: the login and its audit row are written together, or not at all. An error fails the step.
 - `onEvent(event)` is called after the step is committed: logs, metrics. Its errors are logged and ignored.
 
-`onLoginSuccess`, `onLoginFailed` and `onRefreshTokenReuse` stay available as shortcuts.
+`onLoginSuccess`, `onLoginFailed` and `onRefreshTokenReuse` are also available, as shortcuts.
 
 ## Transactions
 
@@ -43,7 +43,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `login.failed` | `method`, `reason` (`unknown_user`, `invalid_password`, `invalid_role`, `locked`, `account_suspended`, `account_disabled`, `email_not_verified`, `sso_required`), `identifierHash` |
 | `login.locked` | `identifierHash`: a login rate limit counter crossed its limit |
 | `password.rehashed` | `fromHasher`, `toHasher`: a hash upgraded at login |
-| `session.created` | `method` (`password` at login, `token` for `generateTokensForUser()`, `impersonation`), `amr`, `actorId` for an impersonation, `expiresAt` with an absolute timeout |
+| `session.created` | `method` (`password`, `magic_link`, `passkey`, `oauth`, `sso`, `impersonation`, or `token` for `generateTokensForUser()` without method), `amr`, `actorId` for an impersonation, `expiresAt` with an absolute timeout |
 | `session.revoked` | `reason` (`logout`, `user_revoked`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`…) |
 | `session.revoked_all` | `reason` (`logout_all`, `revoked_others`, `admin` by `revokeUserSessions()`, `account_disabled`…), with the sessions store `count` and `exceptSessionId` |
 | `session.token_reuse_detected` | `accessTokenId`: a used refresh token came back, its session is revoked |
@@ -56,7 +56,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `user.email_changed` | —: the addresses are the data of the app |
 | `magic_link.requested` | —: a login link sent; without `userId` for an address without account |
 | `mfa.challenge_created` | `kind` (`login`, `step_up`): a second factor asked |
-| `mfa.succeeded` | `method` (`totp`, `email`, `sms`, `recovery_code`), `factorId` |
+| `mfa.succeeded` | `method` (`totp`, `email`, `sms`, `recovery_code`, `passkey`), `factorId` |
 | `mfa.failed` | `method`, `factorId`: a wrong code |
 | `mfa.factor_added`, `mfa.factor_removed` | `factorId`, `factorType` |
 | `mfa.primary_changed` | `factorId` |
@@ -64,7 +64,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `mfa.recovery_codes_regenerated` | — |
 | `trusted_device.created` | `deviceId` |
 | `trusted_device.revoked` | `deviceId` (one device), `count`, `reason` (`user`, `factors_changed`, `password_changed`) |
-| `session.step_up` | `method`: a [step-up](./step-up) of the session |
+| `session.step_up` | `method` (`password`, or the method of the second factor): a [step-up](./step-up) of the session |
 | `passkey.registered` | `passkeyId`, `deviceType`, `backedUp`: a [passkey](./passkeys) added |
 | `passkey.removed` | `passkeyId` |
 | `passkey.counter_invalid` | `passkeyId`: a [cloned passkey](./passkeys#cloned-passkeys), refused |

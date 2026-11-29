@@ -310,6 +310,7 @@ export type AuthRouteErrorCode =
   | 'NO_TOKENS_PROVIDED'
   | 'INVALID_REFRESH_TOKEN'
   | 'EXPIRED_REFRESH_TOKEN'
+  | 'SESSION_REVOKED'
   | 'COOKIES_NOT_ENABLED'
   | 'ACCESS_TOKEN_NOT_IN_COOKIE'
   | 'NO_REFRESH_TOKEN'
@@ -1598,7 +1599,6 @@ export type SessionRevocationReason =
   | 'password_changed'
   | 'password_reset'
   | 'email_changed'
-  | 'mfa_changed'
   | 'token_reuse'
   | 'account_disabled'
   | 'admin'
@@ -1998,7 +1998,6 @@ export interface UserIdentifiers {
   passwordHash: string | null
   role?: string
   status?: AccountStatus
-  email?: string
 }
 
 export interface UserSignedUpEvent extends EventBase {

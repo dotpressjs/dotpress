@@ -1,6 +1,6 @@
 # Messages and links
 
-The account features (sign-up, email verification, password reset, email change) reach the users by email. Dotpress never sends anything itself: it produces messages, and `messages.send` delivers them.
+The account features (sign-up, email verification, password reset and change, email change, magic link) reach the users by email, and the codes of [MFA](./mfa) by email or SMS. Dotpress never sends anything itself: it produces messages, and `messages.send` delivers them.
 
 ```ts
 import { createAuth } from '@dotpress/auth'
@@ -33,12 +33,12 @@ Every message has `type`, `to` and `userId`. `send(message, { provider, locale, 
 
 | `messages.timing` | `send` is called | A failure |
 | --- | --- | --- |
-| `'after_commit'` (default) | after the step is committed | is logged; `POST /auth/email/change` answers `503 PROVIDER_UNAVAILABLE` |
+| `'after_commit'` (default) | after the step is committed | is logged; the routes that wait for the delivery answer `503 PROVIDER_UNAVAILABLE`: `POST /auth/email/change`, and the routes that send an MFA code (login, step-up, enrollment) |
 | `'in_transaction'` | inside the transaction of the step, with its `provider` | fails the step: nothing is written, the route answers `503 PROVIDER_UNAVAILABLE` |
 
 `'in_transaction'` fits the outbox pattern: `send` writes a row in the same transaction as the account, and a worker sends the emails. Nothing is sent for a step that fails, and nothing is lost for a step that succeeds.
 
-The routes that answer the same for every address (`/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot`) do not wait for the delivery in `'after_commit'` mode: a request for an existing account would take longer than for an unknown one, and reveal it. Their failures are logged, not reported.
+The routes that answer the same for every address (`/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot`, `/auth/magic-link`) do not wait for the delivery in `'after_commit'` mode: a request for an existing account would take longer than for an unknown one, and reveal it. Their failures are logged, not reported. The same goes for the notices sent after a change (`password_changed`, `email_changed`).
 
 ## Links
 
@@ -57,7 +57,7 @@ Tokens are 256 random bits, stored as their SHA-256 hash in the [`tokens` store]
 
 ## Redirects
 
-`redirectTo`, sent to `/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot` and `/auth/email/change`, is added to the link when `redirects.allowed` accepts it: the same origin, and the same path or a path below it. Other values are dropped, so that a link of your emails never redirects to another site.
+`redirectTo`, sent to `/auth/sign-up`, `/auth/email/resend`, `/auth/password/forgot`, `/auth/email/change` and `/auth/magic-link`, is added to the link when `redirects.allowed` accepts it: the same origin, and the same path or a path below it. Other values are dropped, so that a link of your emails never redirects to another site. The [social login](./oauth) and [SSO](./sso) flows check their `redirectTo` against the same list.
 
 ## With createAuthMessages()
 
@@ -86,7 +86,7 @@ createAuth({
 
 An SMS template is a function `(data, { locale }) => text`; a mail template is rendered by the mailer. Both use the locale of the request.
 
-The SMS sender is any object with `send({ to, text })`: the client of an SMS provider, or a function of the app. `createAuthMessages()` declares its channels (`messages.channels`): `['email']` without `sms`, and `createAuth()` then refuses `mfa.sms`. A `messages.send` of the app declares its own with `channels`; it delivers every channel by default.
+The SMS sender is any object with `send({ to, text })`: the client of an SMS provider, or a function of the app. `createAuthMessages()` declares its channels (`messages.channels`): `['email']` without `sms`, and `createAuth()` then refuses `mfa.sms`. A `messages.send` of the app declares its own with `channels`; it delivers every channel by default. `createAuthMessages({ timing })` sets the [timing](#timing).
 
 ## In tests
 

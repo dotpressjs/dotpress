@@ -82,4 +82,4 @@ defineRoute({
 
 `ctx.req.ip` is the address of the client as seen by the HTTP server. Behind a load balancer or a reverse proxy, it is the address of the proxy, unless the server trusts the proxy headers (`X-Forwarded-For`): configure it on the server, for instance the `trust proxy` setting of Express, or the `trustProxy` option of Fastify. Only trust the proxies you run: a client can send any `X-Forwarded-For` header.
 
-The login throttling of `@dotpress/auth` uses this address: see [Passwords and brute force](/auth/passwords).
+The rate limits of `@dotpress/auth` use this address: see [Passwords and brute force](/auth/passwords).

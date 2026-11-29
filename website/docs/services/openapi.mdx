@@ -84,7 +84,7 @@ When the input and output of a schema differ (defaults, transforms, the `additio
 
 ## Security
 
-A route is secured by the security schemes its middlewares declare, including group and global middlewares. `requireAuth`, `requireRole()` and `requireClient()` of `@dotpress/auth` declare `bearerAuth`, and the auth plugin declares the scheme: the API reference shows an Authorize button, and the secured routes a lock.
+A route is secured by the security schemes its middlewares declare, including group and global middlewares. The guards of `@dotpress/auth` (`requireAuth`, `requireRole()`, `requireClient()`, `requireRecentAuth()`, `requireMfa()`, `requireAuthMethod()`, `forbidImpersonation`) declare `bearerAuth`, and the auth plugin declares the scheme: the API reference shows an Authorize button, and the secured routes a lock.
 
 Your own middlewares declare theirs:
 

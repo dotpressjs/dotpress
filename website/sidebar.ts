@@ -72,6 +72,7 @@ const guides: SidebarGroup[] = [
     items: [
       { text: 'OpenAPI and API docs', link: '/services/openapi' },
       { text: 'Emails', link: '/services/mailer' },
+      { text: 'SMS', link: '/services/sms' },
       { text: 'Events and workers', link: '/services/events' },
       { text: 'Cache and memoization', link: '/services/cache' },
       { text: 'Testing helpers', link: '/services/testing' },
@@ -104,6 +105,7 @@ const reference: SidebarGroup[] = [
       { text: 'Auth', link: '/reference/auth' },
       { text: 'Events', link: '/reference/events' },
       { text: 'Mailer', link: '/reference/mailer' },
+      { text: 'SMS', link: '/reference/sms' },
       { text: 'Cache', link: '/reference/cache' },
       { text: 'OpenAPI', link: '/reference/openapi' },
       { text: 'Testing', link: '/reference/testing' },

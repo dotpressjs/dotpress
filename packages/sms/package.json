@@ -1,0 +1,76 @@
+{
+  "name": "@dotpress/sms",
+  "version": "2.0.0-beta.0",
+  "description": "SMS with interchangeable providers over fetch: Twilio, Telnyx, Vonage, OVHcloud, Brevo, Amazon SNS",
+  "author": "Renaud Guyon",
+  "license": "MIT",
+  "homepage": "https://dotpress.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dotpressjs/dotpress.git",
+    "directory": "packages/sms"
+  },
+  "bugs": {
+    "url": "https://github.com/dotpressjs/dotpress/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./twilio": {
+      "types": "./dist/twilio.d.ts",
+      "default": "./dist/twilio.js"
+    },
+    "./telnyx": {
+      "types": "./dist/telnyx.d.ts",
+      "default": "./dist/telnyx.js"
+    },
+    "./vonage": {
+      "types": "./dist/vonage.d.ts",
+      "default": "./dist/vonage.js"
+    },
+    "./ovhcloud": {
+      "types": "./dist/ovhcloud.d.ts",
+      "default": "./dist/ovhcloud.js"
+    },
+    "./brevo": {
+      "types": "./dist/brevo.d.ts",
+      "default": "./dist/brevo.js"
+    },
+    "./aws-sns": {
+      "types": "./dist/aws-sns.d.ts",
+      "default": "./dist/aws-sns.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src test",
+    "test": "vitest run",
+    "test:watch": "vitest watch"
+  },
+  "keywords": [
+    "dotpress",
+    "sms",
+    "otp",
+    "typescript",
+    "twilio",
+    "telnyx",
+    "vonage",
+    "ovhcloud",
+    "brevo",
+    "aws-sns",
+    "aws"
+  ]
+}

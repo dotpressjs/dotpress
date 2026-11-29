@@ -1,0 +1,254 @@
+import type { Duration } from '@dotpress/core'
+import type * as z from 'zod'
+import type { AuthMethod, DataProvider, RequestMeta } from '../types.js'
+
+/** Input of `users.create()`: a new account. */
+export interface NewUser {
+  /** Normalized by Dotpress: trimmed, lowercase. */
+  email: string
+  passwordHash: string | null
+  emailVerified: boolean
+  method: AuthMethod
+  /** Fields of the `signUp.schema` setting, validated. */
+  extra: Record<string, unknown>
+}
+
+/** Purpose of a verification token: what it proves. */
+export type VerificationPurpose =
+  'email_verification' | 'password_reset' | 'email_change'
+
+/** A verification token to store: only its hash is given. */
+export interface NewVerificationToken {
+  purpose: VerificationPurpose
+  /** SHA-256 of the token, hexadecimal. */
+  tokenHash: string
+  userId: string | null
+  /** Address the token was sent to: the new address of an email change. */
+  identifier: string | null
+  /** Subdivision of a purpose; `null` for the links. */
+  scope: string | null
+  /** Data of the flow, never a secret. */
+  payload: Record<string, unknown>
+  expiresAt: Date
+  maxAttempts: number
+}
+
+export interface StoredVerificationToken extends NewVerificationToken {
+  id: string
+  attempts: number
+  createdAt: Date
+}
+
+/** Lookup of a valid token: neither consumed nor expired, attempts left. */
+export interface VerificationTokenQuery {
+  tokenHash: string
+  purpose: VerificationPurpose
+  at: Date
+}
+
+/**
+ * Optional store of the single-use tokens sent by email (`dataProvider.
+ * tokens`): verification, password reset and email change links.
+ */
+export interface VerificationTokenStore {
+  /**
+   * Stores a token, and invalidates the active ones of the same purpose,
+   * user and scope. Atomic.
+   */
+  create(token: NewVerificationToken): Promise<{ id: string }>
+  /** Reads a valid token without consuming it. */
+  find(
+    query: VerificationTokenQuery
+  ): Promise<StoredVerificationToken | undefined>
+  /**
+   * Consumes a valid token and returns it; `undefined` when it is unknown,
+   * expired, already consumed or out of attempts. Atomic: of two parallel
+   * consumptions, one wins.
+   */
+  consume(
+    query: VerificationTokenQuery
+  ): Promise<StoredVerificationToken | undefined>
+  /** Invalidates the active tokens of a user for some purposes. */
+  invalidate(input: {
+    userId: string
+    purposes: readonly VerificationPurpose[]
+    at: Date
+  }): Promise<void>
+}
+
+/**
+ * A message to deliver to a user: Dotpress never sends anything itself.
+ * `url` is the link of the app page that posts `token` to the API.
+ */
+export type AuthMessage =
+  | {
+      type: 'email_verification'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | {
+      /** A sign-up with the address of an existing account. */
+      type: 'sign_up_existing_account'
+      to: string
+      userId: string
+      /** Link to reset the password, with `passwordReset`. */
+      resetUrl: string | undefined
+    }
+  | {
+      type: 'password_reset'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | { type: 'password_changed'; to: string; userId: string }
+  | {
+      /** Sent to the new address, to confirm it. */
+      type: 'email_change'
+      to: string
+      userId: string
+      url: string
+      token: string
+      expiresAt: Date
+    }
+  | {
+      /** Sent to the old address once the change is confirmed. */
+      type: 'email_changed'
+      to: string
+      userId: string
+      newEmail: string
+    }
+
+export type AuthMessageType = AuthMessage['type']
+
+/** Context of a message delivery. */
+export interface MessageContext {
+  /**
+   * The data provider of the step: bound to its transaction with
+   * `timing: 'in_transaction'` (outbox pattern).
+   */
+  provider: DataProvider
+  /** First language of the `Accept-Language` header of the request. */
+  locale: string | undefined
+  /** The request; missing for service calls without `meta`. */
+  meta: RequestMeta | undefined
+}
+
+export interface MessagesOptions {
+  /** Delivers a message: an email, an outbox row, a queue job… */
+  send(message: AuthMessage, context: MessageContext): Promise<void>
+  /**
+   * `'after_commit'` (default): called after the step, its errors logged.
+   * `'in_transaction'`: called inside the transaction of the step, with the
+   * transactional provider; an error fails the step (outbox pattern).
+   */
+  timing?: 'after_commit' | 'in_transaction'
+}
+
+/** Links of the messages, by type. */
+export type LinkType = 'email_verification' | 'password_reset' | 'email_change'
+
+export interface LinksOptions {
+  /** URL of the app the links open, like `https://app.example.com`. */
+  baseUrl?: string
+  /**
+   * Paths of the app pages, from `baseUrl`. Defaults to `/verify-email`,
+   * `/reset-password` and `/confirm-email-change`.
+   */
+  paths?: Partial<Record<LinkType, string>>
+  /** Builds the links instead of `baseUrl` and `paths`. */
+  build?: (input: {
+    type: LinkType
+    token: string
+    redirectTo: string | undefined
+  }) => string
+}
+
+export interface RedirectsOptions {
+  /**
+   * URLs accepted for `redirectTo`: an origin (`https://app.example.com`),
+   * or an origin and a path prefix (`https://app.example.com/account`).
+   * Other values are ignored (open redirect protection).
+   */
+  allowed: readonly string[]
+}
+
+export interface SignUpOptions {
+  /**
+   * `'open'` (default), `'invite_only'` (`users.create()` validates the
+   * invitation, a field of `schema`), or `'closed'` (`403
+   * SIGN_UP_DISABLED`).
+   */
+  mode?: 'open' | 'invite_only' | 'closed'
+  /** Fields of the sign-up besides `email` and `password`, given to `users.create()`. */
+  schema?: (zod: typeof z) => Record<string, z.ZodType>
+  /**
+   * Starts a session at sign-up. Defaults to `true`, and is not allowed
+   * with `emailVerification.required`.
+   */
+  autoLogin?: boolean
+}
+
+export interface EmailVerificationOptions {
+  /**
+   * Rejects password logins of unverified accounts (`403
+   * EMAIL_NOT_VERIFIED`). Defaults to `false`.
+   */
+  required?: boolean
+  /** Lifetime of the links. Defaults to 24 hours. */
+  ttl?: Duration
+  /** Starts a session when the email is verified. Defaults to `false`. */
+  autoLogin?: boolean
+}
+
+export interface PasswordResetOptions {
+  /** Lifetime of the links. Defaults to 1 hour. */
+  ttl?: Duration
+  /** Revokes every session of the user. Defaults to `true`. */
+  revokeSessions?: boolean
+  /** Starts a session after the reset. Defaults to `false`. */
+  autoLogin?: boolean
+}
+
+export interface EmailChangeOptions {
+  /** Lifetime of the links. Defaults to 1 hour. */
+  ttl?: Duration
+  /** Notifies the old address once the change is confirmed. Defaults to `true`. */
+  notifyOldAddress?: boolean
+  /** Revokes every session of the user. Defaults to `true`. */
+  revokeSessions?: boolean
+}
+
+export interface ResolvedSignUpOptions {
+  mode: 'open' | 'invite_only' | 'closed'
+  schema: SignUpOptions['schema']
+  autoLogin: boolean
+}
+
+export interface ResolvedEmailVerificationOptions {
+  required: boolean
+  /** In seconds. */
+  ttl: number
+  autoLogin: boolean
+}
+
+export interface ResolvedPasswordResetOptions {
+  ttl: number
+  revokeSessions: boolean
+  autoLogin: boolean
+}
+
+export interface ResolvedEmailChangeOptions {
+  ttl: number
+  notifyOldAddress: boolean
+  revokeSessions: boolean
+}
+
+export interface ResolvedMessagesOptions {
+  send: MessagesOptions['send']
+  timing: 'after_commit' | 'in_transaction'
+}

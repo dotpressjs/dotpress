@@ -32,6 +32,28 @@ import {
   type PasswordService,
 } from './password/service.js'
 import { resolveFeatures, type EnabledFeature } from './features/registry.js'
+import {
+  createEmailChangeService,
+  type EmailChangeService,
+} from './accounts/email-change.js'
+import {
+  createEmailVerificationService,
+  type EmailVerificationService,
+} from './accounts/email-verification.js'
+import {
+  createPasswordChange,
+  type ChangePassword,
+} from './accounts/password-change.js'
+import {
+  createPasswordResetService,
+  type PasswordResetService,
+} from './accounts/password-reset.js'
+import {
+  createLinkBuilder,
+  createMessageRunner,
+  type AccountsKit,
+} from './accounts/shared.js'
+import { createSignUpService, type SignUpService } from './accounts/sign-up.js'
 import type {
   AuthInitOptions,
   AuthOptions,
@@ -44,6 +66,48 @@ import type {
   TokenPair,
   TokenSubject,
 } from './types.js'
+
+/** `auth.passwords`: the password functions, and the password change. */
+export interface AuthPasswords extends PasswordService {
+  /**
+   * Changes the password of a user after checking the current one, and
+   * revokes the other sessions. Needs `users.findAccount()` and
+   * `users.setPasswordHash()`.
+   */
+  change: ChangePassword
+}
+
+/** The services of the account features, `undefined` when off. */
+export interface AccountServices {
+  signUp: SignUpService | undefined
+  emailVerification: EmailVerificationService | undefined
+  passwordReset: PasswordResetService | undefined
+  emailChange: EmailChangeService | undefined
+  changePassword: ChangePassword
+}
+
+/**
+ * Whether the option `Key` turns a feature on: set, and neither `false`
+ * nor `undefined`.
+ */
+type Enabled<O, Key extends string> = O extends { [K in Key]: infer Option }
+  ? Option extends false | undefined
+    ? false
+    : true
+  : false
+
+type Service<O, Key extends string, S> =
+  Enabled<O, Key> extends true ? { readonly [K in Key]: S } : unknown
+
+/** Services of the features enabled by the options of `createAuth()`. */
+export type AuthServices<O extends AuthOptions> = Service<
+  O,
+  'signUp',
+  SignUpService
+> &
+  Service<O, 'emailVerification', EmailVerificationService> &
+  Service<O, 'passwordReset', PasswordResetService> &
+  Service<O, 'emailChange', EmailChangeService>
 
 export interface Auth {
   /**
@@ -129,9 +193,9 @@ export interface Auth {
   isCookieAuthenticationAllowed(req: DotpressRequest): Promise<boolean>
   /**
    * Password hashing, verification and policy, with the `password`
-   * setting.
+   * setting, and the password change of a user.
    */
-  readonly passwords: PasswordService
+  readonly passwords: AuthPasswords
   /** Listing, revocation and impersonation of the sessions. */
   readonly sessions: SessionsService
 }
@@ -155,6 +219,8 @@ export interface AuthInternals {
   readonly refresh: RefreshService
   /** Account gate, `beforeSession` and session of the first factors. */
   readonly flow: AuthenticationFlow
+  /** Services of the account features, and the password change. */
+  readonly accounts: AccountServices
   /**
    * Imports the keys. Fails with an explicit message on invalid keys.
    * `authPlugin()` calls it at startup, with the browser path of its routes.
@@ -181,9 +247,11 @@ export const internalsOf = (auth: unknown): AuthInternals | undefined =>
  * const auth = createAuth({ keys, dataProvider })
  * await createApp({ adapter, plugins: [authPlugin(auth)] })
  */
-export const createAuth = (input: AuthOptions): Auth => {
+export const createAuth = <const O extends AuthOptions>(
+  input: O
+): Auth & AuthServices<O> => {
   const settings = resolveSettings(input)
-  const features = resolveFeatures(input, settings.dataProvider)
+  const features = resolveFeatures(settings)
   let keys: Promise<ImportedKeys> | undefined
 
   const getKeys = () => {
@@ -211,6 +279,23 @@ export const createAuth = (input: AuthOptions): Auth => {
   )
   const sessionsApi = createSessionsApi(settings, sessions, run)
   const flow = createAuthenticationFlow(settings, sessions, run)
+  const kit: AccountsKit = {
+    settings,
+    run,
+    runWithMessages: createMessageRunner(settings, run),
+    passwords,
+    flow,
+    sessions,
+    link: createLinkBuilder(settings),
+  }
+  const accounts: AccountServices = {
+    signUp: settings.signUp && createSignUpService(kit),
+    emailVerification:
+      settings.emailVerification && createEmailVerificationService(kit),
+    passwordReset: settings.passwordReset && createPasswordResetService(kit),
+    emailChange: settings.emailChange && createEmailChangeService(kit),
+    changePassword: createPasswordChange(kit),
+  }
 
   let routesPath: string | undefined
   let cors: PluginCors | undefined
@@ -355,10 +440,22 @@ export const createAuth = (input: AuthOptions): Auth => {
       verify: (password, hash) => passwords.verify(password, hash),
       needsRehash: (hash) => passwords.needsRehash(hash),
       check: (password, identifiers) => passwords.check(password, identifiers),
+      change: accounts.changePassword,
     },
 
     sessions: sessionsApi,
   }
+  const services = Object.assign(
+    auth,
+    Object.fromEntries(
+      Object.entries({
+        signUp: accounts.signUp,
+        emailVerification: accounts.emailVerification,
+        passwordReset: accounts.passwordReset,
+        emailChange: accounts.emailChange,
+      }).filter(([, service]) => service !== undefined)
+    )
+  )
 
   internals.set(auth, {
     settings,
@@ -370,6 +467,7 @@ export const createAuth = (input: AuthOptions): Auth => {
     sessions,
     refresh,
     flow,
+    accounts,
     init: async (options = {}) => {
       if (options.routesPath !== undefined) bindRoutesPath(options.routesPath)
       if (options.cors !== undefined) cors = options.cors
@@ -378,5 +476,5 @@ export const createAuth = (input: AuthOptions): Auth => {
       await Promise.all([getKeys(), passwords.prepare()])
     },
   })
-  return auth
+  return services as Auth & AuthServices<O>
 }

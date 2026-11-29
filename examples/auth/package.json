@@ -2,7 +2,7 @@
   "name": "@dotpress-examples/auth",
   "version": "0.0.0",
   "private": true,
-  "description": "Dotpress authentication: sign-up, login, token rotation, cookie sessions, roles and logout",
+  "description": "Dotpress authentication: sign-up with email verification, login, token rotation, cookie sessions, password reset, roles and logout",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -18,6 +18,7 @@
     "@dotpress/adapter-express": "^2.0.0-beta.1",
     "@dotpress/auth": "^2.0.0-beta.1",
     "@dotpress/core": "^2.0.0-beta.1",
+    "@dotpress/mailer": "^2.0.0-beta.1",
     "@dotpress/openapi": "^2.0.0-beta.1",
     "express": "^5.3.0",
     "zod": "^4.6.7"

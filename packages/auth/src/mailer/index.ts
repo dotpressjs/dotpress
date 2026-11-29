@@ -1,0 +1,179 @@
+import {
+  defineTemplate,
+  type Mailer,
+  type MailTemplate,
+} from '@dotpress/mailer'
+import { z } from 'zod'
+import type {
+  AuthMessage,
+  AuthMessageType,
+  MessagesOptions,
+} from '../accounts/types.js'
+
+const link = z.object({ url: z.string(), expiresAt: z.string() })
+
+/** Data of the template of each message type. */
+export interface AuthMailData {
+  email_verification: { url: string; expiresAt: string }
+  sign_up_existing_account: { resetUrl?: string | undefined }
+  password_reset: { url: string; expiresAt: string }
+  password_changed: Record<string, never>
+  email_change: { url: string; expiresAt: string }
+  email_changed: { newEmail: string }
+}
+
+/** A template for each message type, with its data. */
+export type AuthMailTemplates = {
+  [Type in AuthMessageType]: MailTemplate<AuthMailData[Type]>
+}
+
+const paragraphs = (...lines: string[]) =>
+  lines.map((line) => `<p>${line}</p>`).join('\n')
+
+const button = (label: string) =>
+  `<p><a href="{{url}}">${label}</a></p>\n<p>Or copy this link: {{url}}</p>`
+
+/** The templates of `createMailerMessages()`, in English. */
+export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
+  email_verification: defineTemplate({
+    name: 'auth.email_verification',
+    schema: link,
+    subject: 'Verify your email address',
+    html: paragraphs(
+      'Confirm that this address is yours to activate your account.',
+      button('Verify my email address'),
+      'This link expires on {{expiresAt}}. If you did not sign up, ignore this email.'
+    ),
+  }),
+  sign_up_existing_account: defineTemplate({
+    name: 'auth.sign_up_existing_account',
+    schema: z.object({ resetUrl: z.string().optional() }),
+    subject: 'You already have an account',
+    html: paragraphs(
+      'Someone tried to sign up with this address, which already has an account.',
+      '{{#resetUrl}}Forgot your password? <a href="{{resetUrl}}">Reset it</a>.{{/resetUrl}}',
+      'If it was not you, ignore this email: nothing changed.'
+    ),
+  }),
+  password_reset: defineTemplate({
+    name: 'auth.password_reset',
+    schema: link,
+    subject: 'Reset your password',
+    html: paragraphs(
+      'Choose a new password for your account.',
+      button('Reset my password'),
+      'This link expires on {{expiresAt}}. If you did not ask for it, ignore this email: your password does not change.'
+    ),
+  }),
+  password_changed: defineTemplate({
+    name: 'auth.password_changed',
+    schema: z.object({}),
+    subject: 'Your password was changed',
+    html: paragraphs(
+      'The password of your account was changed, and your other sessions were closed.',
+      'If it was not you, reset your password now and contact us.'
+    ),
+  }),
+  email_change: defineTemplate({
+    name: 'auth.email_change',
+    schema: link,
+    subject: 'Confirm your new email address',
+    html: paragraphs(
+      'Confirm that this address is yours to make it the address of your account.',
+      button('Confirm my new address'),
+      'This link expires on {{expiresAt}}. If you did not ask for it, ignore this email.'
+    ),
+  }),
+  email_changed: defineTemplate({
+    name: 'auth.email_changed',
+    schema: z.object({ newEmail: z.string() }),
+    subject: 'Your email address was changed',
+    html: paragraphs(
+      'The address of your account is now {{newEmail}}.',
+      'If it was not you, contact us now.'
+    ),
+  }),
+}
+
+export interface MailerMessagesOptions {
+  /**
+   * Templates replacing the default ones, by message type: translated
+   * templates, or the layout of the app. Each receives the data of
+   * `AuthMailData`.
+   */
+  templates?: Partial<AuthMailTemplates>
+}
+
+/** Data of the template of a message. */
+const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
+  switch (message.type) {
+    case 'email_verification':
+    case 'password_reset':
+    case 'email_change':
+      return { url: message.url, expiresAt: message.expiresAt.toISOString() }
+    case 'sign_up_existing_account':
+      return message.resetUrl === undefined
+        ? {}
+        : { resetUrl: message.resetUrl }
+    case 'password_changed':
+      return {}
+    case 'email_changed':
+      return { newEmail: message.newEmail }
+  }
+}
+
+/**
+ * Delivers the messages of `@dotpress/auth` by email, with a mailer of
+ * `@dotpress/mailer`: `messages: createMailerMessages(mailer)`. Each
+ * message is rendered with its template, in the locale of the request.
+ *
+ * @example
+ * const auth = createAuth({
+ *   // …
+ *   messages: createMailerMessages(mailer, {
+ *     templates: { password_reset: myResetTemplate },
+ *   }),
+ * })
+ */
+export const createMailerMessages = (
+  mailer: Mailer,
+  options: MailerMessagesOptions = {}
+): MessagesOptions => {
+  if (typeof mailer?.send !== 'function') {
+    throw new TypeError(
+      'createMailerMessages(): expected a mailer of @dotpress/mailer.'
+    )
+  }
+  if (typeof options !== 'object' || options === null) {
+    throw new TypeError('createMailerMessages(): options must be an object.')
+  }
+  for (const key of Object.keys(options)) {
+    if (key !== 'templates') {
+      throw new TypeError(`createMailerMessages(): unknown option "${key}".`)
+    }
+  }
+  const templates: AuthMailTemplates = {
+    ...DEFAULT_AUTH_MAIL_TEMPLATES,
+    ...options.templates,
+  }
+  for (const type of Object.keys(options.templates ?? {})) {
+    if (!(type in DEFAULT_AUTH_MAIL_TEMPLATES)) {
+      throw new TypeError(
+        `createMailerMessages(): unknown message type "templates.${type}".`
+      )
+    }
+  }
+
+  return {
+    async send(message, { locale }) {
+      const template = templates[message.type] as MailTemplate<
+        AuthMailData[AuthMessageType]
+      >
+      await mailer.send(template, {
+        to: message.to,
+        locale,
+        data: dataOf(message),
+      })
+    },
+  }
+}

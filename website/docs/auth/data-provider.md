@@ -35,6 +35,49 @@ describeDataProvider({
 
 Return only what the handlers need from `findUserById()`: it becomes `ctx.user`, and is returned by `GET /auth/me`. Never the password hash.
 
+## The stores
+
+The features beyond login read and write more: optional stores, objects of the data provider. `createAuth()` names the methods an enabled feature lacks.
+
+| Store | Methods | Used by |
+| --- | --- | --- |
+| `users` | `findAccount(userId)` | The account gate at login (`active`, `unverified`, `suspended`, `disabled`), the account features |
+| | `findByEmail(email)` | Sign-up, email verification, password reset, email change. The address is trimmed and lowercased. |
+| | `create(user, meta)` | [Sign-up](./sign-up), in the transaction of the step |
+| | `markEmailVerified(userId, at)` | [Email verification](./email-verification): also activates an `unverified` account |
+| | `setPasswordHash(userId, hash)` | [Password reset and change](./password-reset); also upgrades the hashes at login without `updatePasswordHash()` |
+| | `setEmail(userId, email)` | [Email change](./email-verification#email-change): `'updated'`, or `'taken'` (unique constraint) |
+| `sessions` | `create`, `find`, `listByUser`, `update`, `revoke`, `revokeByUser` | [Session records](./sessions#the-sessions-store) |
+| `tokens` | `create`, `find`, `consume`, `invalidate` | The links of the [messages](./messages) |
+
+`findAccount()` and `findByEmail()` return `{ userId, email, emailVerified, status, hasPassword, passwordHash }`.
+
+The `tokens` store keeps single-use tokens by their SHA-256 hash:
+
+- `create(token)` stores `{ purpose, tokenHash, userId, identifier, scope, payload, expiresAt, maxAttempts }` and returns `{ id }`. It invalidates the active tokens of the same `purpose`, `userId` and `scope`. Atomic.
+- `find({ tokenHash, purpose, at })` returns a valid token (not consumed, not expired, `attempts < maxAttempts`) with its `id`, `attempts` and `createdAt`, without consuming it.
+- `consume({ tokenHash, purpose, at })` consumes a valid token and returns it. Atomic: of two parallel consumptions, one wins, with a conditional `UPDATE … WHERE consumed_at IS NULL`.
+- `invalidate({ userId, purposes, at })` invalidates the active tokens of a user.
+
+```sql
+CREATE TABLE verification_tokens (
+  id TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT REFERENCES users (id) ON DELETE CASCADE,
+  identifier TEXT,
+  scope TEXT,
+  payload JSONB NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  max_attempts INTEGER NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+`describeDataProvider()` checks the stores the data provider defines.
+
 ## The refresh tokens table
 
 A refresh token is stored by its SHA-256 hash, never in clear. The tokens of a session share a `sessionId`, the session ID:

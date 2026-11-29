@@ -2,11 +2,11 @@
 
 A private notes API with [Dotpress](https://dotpress.dev) and `@dotpress/auth`, on [Express](https://expressjs.com):
 
-- sign-up, login, and the access token in the `Authorization` header (mobile apps, other services);
+- sign-up with email verification, login, and the access token in the `Authorization` header (mobile apps, other services);
 - cookie sessions for browsers: both tokens in `httpOnly` cookies, protected against cross-site request forgery;
 - refresh token rotation, with the session revoked when a used refresh token comes back;
 - logout of the current device or of every device, effective at once;
-- password change, which logs out every device;
+- forgotten password reset, password change and email change, with the links sent by email ([`@dotpress/mailer`](https://dotpress.dev/services/mailer));
 - routes for authenticated users (`requireAuth`), and for admins (`requireRole('admin')`);
 - the OpenAPI document and the Scalar page, with the guarded routes marked as secured.
 
@@ -21,16 +21,29 @@ npm install
 ADMIN_PASSWORD='choose a long passphrase' npm run dev
 ```
 
-Without `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, a temporary key pair is generated at startup: the tokens stop working at each restart. `ADMIN_PASSWORD` creates an `admin` account (`ADMIN_USERNAME` changes its name).
+Without `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, a temporary key pair is generated at startup: the tokens stop working at each restart. `ADMIN_PASSWORD` creates a verified `admin@example.com` account with the `admin` role (`ADMIN_EMAIL` changes its address).
+
+The emails are printed in the console instead of being sent. Their links open the pages of the front-end, at `APP_URL` (`http://localhost:5173` by default), which post the token to the API:
 
 ```sh
-curl -X POST localhost:3000/users -H 'content-type: application/json' \
-  -d '{"username":"alice","password":"correct horse battery staple"}'
+curl -X POST localhost:3000/auth/sign-up -H 'content-type: application/json' \
+  -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
+# { "status": "verification_sent" }: the console prints the link, /verify-email?token=…
+curl -X POST localhost:3000/auth/email/verify -H 'content-type: application/json' \
+  -d '{"token":"<token of the link>"}'
 curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
-  -d '{"username":"alice","password":"correct horse battery staple"}'
+  -d '{"username":"alice@example.com","password":"correct horse battery staple"}'
 # { "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }
 curl localhost:3000/notes -H 'authorization: Bearer <accessToken>'
 ```
+
+| Route | Content |
+| --- | --- |
+| `POST /auth/sign-up` | Creates an unverified account, and sends the verification link |
+| `POST /auth/email/verify`, `POST /auth/email/resend` | Verifies the address: the login answers `403 EMAIL_NOT_VERIFIED` until then |
+| `POST /auth/password/forgot`, `POST /auth/password/reset` | Forgotten password: a link, then a new password that logs out every device |
+| `POST /auth/password/change` | Password change, with the current password: logs out every device |
+| `POST /auth/email/change`, `POST /auth/email/change/confirm` | Email change, confirmed by a link sent to the new address |
 
 `http://localhost:3000/docs` lists every route: log in there, then paste the access token in the Authorize dialog. `npm test` runs the tests, `npm run typecheck` checks the types.
 
@@ -40,6 +53,7 @@ curl localhost:3000/notes -H 'authorization: Bearer <accessToken>'
 | --- | --- |
 | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | RSA key pair, PEM encoded (PKCS#8 and SPKI). Required when `NODE_ENV` is `production`. Line breaks may be escaped (`\n`). |
 | `JWT_ISSUER` | URL of the API, written in the tokens and checked on every request. One value per environment. |
+| `APP_URL` | URL of the front-end the links of the emails open. |
 | `PORT` | Defaults to `3000`. |
 
 ```sh
@@ -47,13 +61,13 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private.pem
 openssl pkey -in private.pem -pubout -out public.pem
 ```
 
-Keep the private key in the secrets of your platform, never in the repository.
+Keep the private key in the secrets of your platform, never in the repository. Replace the console provider of the mailer, in `src/server.ts`, with the provider of your email service.
 
-The users, the refresh tokens and the notes are kept in memory, and the login throttle counts the attempts in memory: they are lost at restart, and not shared between instances. Replace `src/store.ts` and `src/notes.ts` with your database, and give the login throttle a shared store when you run several instances.
+The users, the refresh tokens, the links sent by email and the notes are kept in memory, and the login throttle counts the attempts in memory: they are lost at restart, and not shared between instances. Replace `src/store.ts` and `src/notes.ts` with your database, and give the login throttle a shared store when you run several instances.
 
 ## Body or cookies
 
-The client chooses at login:
+The client chooses at login; `username` carries the email:
 
 | Login body | Tokens | Next requests |
 | --- | --- | --- |
@@ -66,16 +80,17 @@ In cookie mode, the API accepts the cookies from its own origin only. A front-en
 
 | File | Content |
 | --- | --- |
-| `src/auth.ts` | The authentication service (`createAuth()`), and the type of `ctx.user` |
-| `src/store.ts` | The users and the refresh tokens (`DataProvider`), to replace with your database |
-| `src/routes.ts` | Sign-up and password change, the notes of the user, the admin routes |
+| `src/auth.ts` | The authentication service (`createAuth()`) with its account features, and the type of `ctx.user` |
+| `src/store.ts` | The users, the refresh tokens and the links sent by email (`DataProvider`), to replace with your database |
+| `src/routes.ts` | The notes of the user, the admin routes |
 | `src/notes.ts` | The notes, to replace with your database |
 | `src/keys.ts` | The key pair, from the environment |
 | `src/app.ts` | The app, with the auth and OpenAPI plugins |
-| `src/server.ts` | The Express server |
+| `src/server.ts` | The Express server, and the mailer |
 | `test/tokens.test.ts` | Body mode: login, refresh, rotation, logout, brute force protection |
 | `test/cookies.test.ts` | Cookie mode: cookies, cross-site requests, restore, logout |
-| `test/users.test.ts` | Sign-up, password change, notes of each user, roles, OpenAPI |
+| `test/accounts.test.ts` | Sign-up and email verification, password reset and change, email change |
+| `test/routes.test.ts` | Notes of each user, roles, OpenAPI |
 | `test/keys.test.ts` | The key pair |
 | `test/server.test.ts` | Tests over HTTP, on Express |
 

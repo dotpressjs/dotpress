@@ -142,6 +142,10 @@ A counter that crosses its limit emits a `login.locked` [event](./events).
 The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, Hono `getIp`): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
 :::
 
+### Other routes
+
+The same store counts the other routes, with their own groups: `signUp.ip` (5 sign-ups per hour), `emailRequests.email` and `emailRequests.ip` (3 and 10 emails per hour: verification resend, forgotten password, email change), `tokenChecks.ip` (10 link checks per 15 minutes), and `stepUp.user` (10 wrong current passwords per 15 minutes, counting failures only). They answer `429 TOO_MANY_REQUESTS` with `Retry-After`.
+
 ### A shared store
 
 The default store, `createMemoryRateLimitStore()`, keeps the counters in memory: with several instances of the API, each one counts on its own. Use a shared store, which increments a counter atomically. `RateLimitStore` is the contract of `@dotpress/core`, so a store can serve other rate limits of your app too:

@@ -35,6 +35,10 @@
     "./conformance": {
       "types": "./dist/conformance.d.ts",
       "default": "./dist/conformance.js"
+    },
+    "./mailer": {
+      "types": "./dist/mailer.d.ts",
+      "default": "./dist/mailer.js"
     }
   },
   "engines": {
@@ -49,6 +53,7 @@
   },
   "peerDependencies": {
     "@dotpress/core": "workspace:^",
+    "@dotpress/mailer": "workspace:^",
     "zod": "^4.6.0",
     "vitest": "^5.0.0"
   },
@@ -58,6 +63,7 @@
   },
   "devDependencies": {
     "@dotpress/core": "workspace:*",
+    "@dotpress/mailer": "workspace:*",
     "@dotpress/testing": "workspace:*",
     "@types/jsonwebtoken": "^9.0.10",
     "jsonwebtoken": "^9.0.3",
@@ -72,6 +78,9 @@
     "typescript"
   ],
   "peerDependenciesMeta": {
+    "@dotpress/mailer": {
+      "optional": true
+    },
     "vitest": {
       "optional": true
     }

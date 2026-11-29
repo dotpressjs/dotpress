@@ -18,6 +18,14 @@ export type AuthRouteName =
   | 'sessions'
   | 'revokeSession'
   | 'revokeOtherSessions'
+  | 'signUp'
+  | 'verifyEmail'
+  | 'resendVerification'
+  | 'forgotPassword'
+  | 'resetPassword'
+  | 'changePassword'
+  | 'changeEmail'
+  | 'confirmEmailChange'
 
 export interface AuthPluginOptions {
   /** Prefix of the authentication routes. Defaults to `/auth`. */

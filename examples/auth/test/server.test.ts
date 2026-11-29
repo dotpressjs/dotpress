@@ -1,19 +1,23 @@
 import { expressAdapter } from '@dotpress/adapter-express'
-import { createBcryptHasher } from '@dotpress/auth'
 import { createMemoryLogger } from '@dotpress/testing'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { createNotesApp } from '../src/app.ts'
 import { generateKeys } from '../src/keys.ts'
 import { createStore } from '../src/store.ts'
 import {
+  APP_URL,
   bearer,
   cookieHeader,
   cookiesOf,
+  createTestMailer,
+  linkToken,
   PASSWORD,
+  passwordHasher,
   type Tokens,
 } from './support.ts'
 
 // The same app on a real Express server, reached over HTTP.
+const { outbox, mailer } = createTestMailer()
 let baseUrl: string
 let close: () => Promise<void>
 
@@ -24,7 +28,9 @@ beforeAll(async () => {
     keys: generateKeys(),
     store: createStore(),
     issuer: 'https://api.example.com',
-    passwordHasher: createBcryptHasher({ rounds: 4 }),
+    appUrl: APP_URL,
+    mailer,
+    passwordHasher,
     logger: createMemoryLogger(),
   })
   const { port } = await app.listen(0, '127.0.0.1')
@@ -45,25 +51,32 @@ const post = (
     body: JSON.stringify(body),
   })
 
+/** Signs up, and verifies the email with the link received. */
+const signUp = async (email: string) => {
+  const res = await post('/auth/sign-up', { email, password: PASSWORD })
+  expect(res.status).toBe(202)
+  const token = await linkToken(outbox, email, 'verify-email')
+  expect((await post('/auth/email/verify', { token })).status).toBe(200)
+}
+
 it('signs up, and logs in with the tokens in the body', async () => {
-  const signUp = await post('/users', { username: 'alice', password: PASSWORD })
-  expect(signUp.status).toBe(201)
+  await signUp('alice@example.com')
 
   const login = await post('/auth/login', {
-    username: 'alice',
+    username: 'alice@example.com',
     password: PASSWORD,
   })
   const { accessToken } = (await login.json()) as Tokens
 
   const me = await fetch(`${baseUrl}/auth/me`, { headers: bearer(accessToken) })
-  expect(await me.json()).toMatchObject({ username: 'alice' })
+  expect(await me.json()).toMatchObject({ email: 'alice@example.com' })
 })
 
 it('logs in with cookies', async () => {
-  await post('/users', { username: 'bob', password: PASSWORD })
+  await signUp('bob@example.com')
 
   const login = await post('/auth/login', {
-    username: 'bob',
+    username: 'bob@example.com',
     password: PASSWORD,
     mode: 'cookie',
   })

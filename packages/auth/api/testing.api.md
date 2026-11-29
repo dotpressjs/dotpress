@@ -8,16 +8,22 @@
 import type {
   AccountStatus,
   AuthEvent,
+  AuthMessage,
+  AuthMessageType,
   DataProvider,
+  MessagesOptions,
   RefreshTokenData,
   SessionStore,
   StoredSession,
+  StoredVerificationToken,
   UserStore,
+  VerificationTokenStore,
 } from '@dotpress/auth'
 
 export interface MemoryDataProvider extends DataProvider {
   users: Required<UserStore>
   sessions: SessionStore
+  tokens: VerificationTokenStore
   readonly tables: MemoryTables
   readonly events: AuthEvent[]
 }
@@ -30,6 +36,7 @@ export interface MemoryTables {
   users: Map<string, MemoryUser>
   refreshTokens: Map<string, RefreshTokenData>
   sessions: Map<string, StoredSession>
+  tokens: Map<string, MemoryVerificationToken>
 }
 
 export interface MemoryUser {
@@ -43,7 +50,29 @@ export interface MemoryUser {
   [field: string]: unknown
 }
 
+export interface MemoryVerificationToken extends StoredVerificationToken {
+  consumedAt: Date | undefined
+}
+
+export interface MessageOutbox {
+  send: MessagesOptions['send']
+  readonly messages: AuthMessage[]
+  last<Type extends AuthMessageType>(
+    type: Type,
+    to?: string
+  ):
+    | Extract<
+        AuthMessage,
+        {
+          type: Type
+        }
+      >
+    | undefined
+}
+
 export declare const createMemoryDataProvider: (
   options?: MemoryDataProviderOptions
 ) => MemoryDataProvider
+
+export declare const createMessageOutbox: () => MessageOutbox
 ```

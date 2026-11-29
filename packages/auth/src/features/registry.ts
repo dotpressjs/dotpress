@@ -1,6 +1,13 @@
 import type { RouteGroup } from '@dotpress/core'
 import type { RouteContext } from '../routes/shared.js'
-import type { AuthOptions, DataProvider } from '../types.js'
+import type { DataProvider, ResolvedAuthOptions } from '../types.js'
+import {
+  emailChangeFeature,
+  emailVerificationFeature,
+  passwordChangeFeature,
+  passwordResetFeature,
+  signUpFeature,
+} from './accounts.js'
 import { baseFeature } from './base.js'
 import { sessionsFeature } from './sessions.js'
 
@@ -15,8 +22,11 @@ export type RegisterRoute = (group: RouteGroup, context: RouteContext) => void
 export interface AuthFeature<Resolved = unknown> {
   /** Name used in the error messages: the option, or `base`. */
   readonly name: string
-  /** Resolved options, or `undefined` when the feature is off. */
-  resolve(input: AuthOptions): Resolved | undefined
+  /**
+   * Resolved options, or `undefined` when the feature is off. Throws a
+   * `TypeError` when a setting it needs is missing.
+   */
+  resolve(settings: ResolvedAuthOptions): Resolved | undefined
   /**
    * Methods of the data provider the feature calls, as paths from the
    * provider: `findRefreshToken`, `users.create`…
@@ -36,6 +46,11 @@ export interface EnabledFeature {
 const FEATURES: readonly AuthFeature[] = [
   baseFeature as AuthFeature,
   sessionsFeature as AuthFeature,
+  signUpFeature as AuthFeature,
+  emailVerificationFeature as AuthFeature,
+  passwordResetFeature as AuthFeature,
+  passwordChangeFeature as AuthFeature,
+  emailChangeFeature as AuthFeature,
 ]
 
 /** Names of the routes of every feature, enabled or not. */
@@ -57,11 +72,11 @@ const hasMethod = (provider: DataProvider, path: string) => {
  * methods of the data provider that an enabled feature needs and lacks.
  */
 export const resolveFeatures = (
-  input: AuthOptions,
-  provider: DataProvider
+  settings: ResolvedAuthOptions
 ): readonly EnabledFeature[] =>
   FEATURES.flatMap((feature) => {
-    const resolved = feature.resolve(input)
+    const provider: DataProvider = settings.dataProvider
+    const resolved = feature.resolve(settings)
     if (resolved === undefined) return []
 
     const missing = feature

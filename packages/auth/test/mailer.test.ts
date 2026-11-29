@@ -63,6 +63,14 @@ const MESSAGES: AuthMessage[] = [
     userId: 'u1',
     newEmail: 'ada@lovelace.dev',
   },
+  {
+    type: 'magic_link',
+    to: 'grace@example.com',
+    userId: null,
+    url: 'https://app.test/magic-link?token=mno',
+    token: 'mno',
+    expiresAt,
+  },
 ]
 
 describe('createMailerMessages()', () => {

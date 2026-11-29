@@ -1,11 +1,16 @@
 import type {
   ResolvedEmailChangeOptions,
+  ResolvedHandoffOptions,
+  ResolvedMagicLinkOptions,
   ResolvedEmailVerificationOptions,
   ResolvedPasswordResetOptions,
   ResolvedSignUpOptions,
 } from '../accounts/types.js'
 import {
   registerChangeEmailRoute,
+  registerExchangeHandoffRoute,
+  registerRequestMagicLinkRoute,
+  registerVerifyMagicLinkRoute,
   registerChangePasswordRoute,
   registerConfirmEmailChangeRoute,
   registerForgotPasswordRoute,
@@ -129,4 +134,33 @@ export const emailChangeFeature: AuthFeature<ResolvedEmailChangeOptions> = {
     changeEmail: registerChangeEmailRoute,
     confirmEmailChange: registerConfirmEmailChangeRoute,
   },
+}
+
+/** `POST /magic-link` and `POST /magic-link/verify`. */
+export const magicLinkFeature: AuthFeature<ResolvedMagicLinkOptions> = {
+  name: 'magicLink',
+  resolve(settings) {
+    if (!settings.magicLink) return undefined
+    needsMessages('magicLink', settings)
+    return settings.magicLink
+  },
+  stores: (options) => [
+    'users.findAccount',
+    'users.findByEmail',
+    'users.markEmailVerified',
+    ...(options.signUp ? ['users.create'] : []),
+    ...LINK_TOKENS,
+  ],
+  routes: {
+    requestMagicLink: registerRequestMagicLinkRoute,
+    verifyMagicLink: registerVerifyMagicLinkRoute,
+  },
+}
+
+/** `POST /token`: exchange of the handoff codes. */
+export const handoffFeature: AuthFeature<ResolvedHandoffOptions> = {
+  name: 'handoff',
+  resolve: (settings) => settings.handoff,
+  stores: () => ['users.findAccount', ...LINK_TOKENS],
+  routes: { exchangeHandoff: registerExchangeHandoffRoute },
 }

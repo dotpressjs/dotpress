@@ -15,7 +15,11 @@ export interface NewUser {
 
 /** Purpose of a verification token: what it proves. */
 export type VerificationPurpose =
-  'email_verification' | 'password_reset' | 'email_change'
+  | 'email_verification'
+  | 'password_reset'
+  | 'email_change'
+  | 'magic_link'
+  | 'login_handoff'
 
 /** A verification token to store: only its hash is given. */
 export interface NewVerificationToken {
@@ -122,6 +126,18 @@ export type AuthMessage =
       userId: string
       newEmail: string
     }
+  | {
+      /**
+       * A login link. `userId` is `null` for an address without account,
+       * with `magicLink.signUp`: the account is created when it is used.
+       */
+      type: 'magic_link'
+      to: string
+      userId: string | null
+      url: string
+      token: string
+      expiresAt: Date
+    }
 
 export type AuthMessageType = AuthMessage['type']
 
@@ -150,14 +166,15 @@ export interface MessagesOptions {
 }
 
 /** Links of the messages, by type. */
-export type LinkType = 'email_verification' | 'password_reset' | 'email_change'
+export type LinkType =
+  'email_verification' | 'password_reset' | 'email_change' | 'magic_link'
 
 export interface LinksOptions {
   /** URL of the app the links open, like `https://app.example.com`. */
   baseUrl?: string
   /**
    * Paths of the app pages, from `baseUrl`. Defaults to `/verify-email`,
-   * `/reset-password` and `/confirm-email-change`.
+   * `/reset-password`, `/confirm-email-change` and `/magic-link`.
    */
   paths?: Partial<Record<LinkType, string>>
   /** Builds the links instead of `baseUrl` and `paths`. */
@@ -246,6 +263,38 @@ export interface ResolvedEmailChangeOptions {
   ttl: number
   notifyOldAddress: boolean
   revokeSessions: boolean
+}
+
+export interface MagicLinkOptions {
+  /** Lifetime of the links. Defaults to 15 minutes. */
+  ttl?: Duration
+  /**
+   * Sends a link to unknown addresses too: the account is created
+   * (`users.create()`, verified) when the link is used. Defaults to
+   * `false`.
+   */
+  signUp?: boolean
+}
+
+export interface ResolvedMagicLinkOptions {
+  ttl: number
+  signUp: boolean
+}
+
+export interface HandoffOptions {
+  /** Lifetime of the codes. Defaults to 60 seconds. */
+  ttl?: Duration
+  /**
+   * `'required'` (default): every code is bound to a PKCE
+   * `codeChallenge` (S256), its `codeVerifier` is required at exchange.
+   * `'optional'`: codes without challenge are accepted.
+   */
+  pkce?: 'required' | 'optional'
+}
+
+export interface ResolvedHandoffOptions {
+  ttl: number
+  pkce: 'required' | 'optional'
 }
 
 export interface ResolvedMessagesOptions {

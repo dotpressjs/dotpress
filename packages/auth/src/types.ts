@@ -13,13 +13,17 @@ import type { AuthEvent } from './core/events.js'
 import type {
   EmailChangeOptions,
   EmailVerificationOptions,
+  HandoffOptions,
   LinksOptions,
+  MagicLinkOptions,
   MessagesOptions,
   NewUser,
   PasswordResetOptions,
   RedirectsOptions,
   ResolvedEmailChangeOptions,
   ResolvedEmailVerificationOptions,
+  ResolvedHandoffOptions,
+  ResolvedMagicLinkOptions,
   ResolvedMessagesOptions,
   ResolvedPasswordResetOptions,
   ResolvedSignUpOptions,
@@ -776,6 +780,13 @@ export interface AuthOptions {
   passwordReset?: PasswordResetOptions | boolean
   /** `POST /auth/email/change` and `/auth/email/change/confirm`. Off by default. */
   emailChange?: EmailChangeOptions | boolean
+  /** `POST /auth/magic-link` and `/auth/magic-link/verify`. Off by default. */
+  magicLink?: MagicLinkOptions | boolean
+  /**
+   * `POST /auth/token`: exchange of the one-time codes of the redirect
+   * flows (`auth.handoff.issue()`). Off by default.
+   */
+  handoff?: HandoffOptions | boolean
 }
 
 /** Options of the setup of an auth service by `authPlugin()`. */
@@ -818,6 +829,8 @@ export interface ResolvedAuthOptions extends Required<
     | 'emailVerification'
     | 'passwordReset'
     | 'emailChange'
+    | 'magicLink'
+    | 'handoff'
   >
 > {
   /** In seconds. */
@@ -848,6 +861,8 @@ export interface ResolvedAuthOptions extends Required<
   emailVerification: ResolvedEmailVerificationOptions | undefined
   passwordReset: ResolvedPasswordResetOptions | undefined
   emailChange: ResolvedEmailChangeOptions | undefined
+  magicLink: ResolvedMagicLinkOptions | undefined
+  handoff: ResolvedHandoffOptions | undefined
 }
 
 /**

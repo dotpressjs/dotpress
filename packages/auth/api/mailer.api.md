@@ -28,6 +28,10 @@ export interface AuthMailData {
   email_changed: {
     newEmail: string
   }
+  magic_link: {
+    url: string
+    expiresAt: string
+  }
 }
 
 export type AuthMailTemplates = {

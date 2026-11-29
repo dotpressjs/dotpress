@@ -54,6 +54,14 @@ import {
   type AccountsKit,
 } from './accounts/shared.js'
 import { createSignUpService, type SignUpService } from './accounts/sign-up.js'
+import {
+  createMagicLinkService,
+  type MagicLinkService,
+} from './accounts/magic-link.js'
+import {
+  createHandoffService,
+  type HandoffService,
+} from './accounts/handoff.js'
 import type {
   AuthInitOptions,
   AuthOptions,
@@ -83,6 +91,8 @@ export interface AccountServices {
   emailVerification: EmailVerificationService | undefined
   passwordReset: PasswordResetService | undefined
   emailChange: EmailChangeService | undefined
+  magicLink: MagicLinkService | undefined
+  handoff: HandoffService | undefined
   changePassword: ChangePassword
 }
 
@@ -107,7 +117,9 @@ export type AuthServices<O extends AuthOptions> = Service<
 > &
   Service<O, 'emailVerification', EmailVerificationService> &
   Service<O, 'passwordReset', PasswordResetService> &
-  Service<O, 'emailChange', EmailChangeService>
+  Service<O, 'emailChange', EmailChangeService> &
+  Service<O, 'magicLink', MagicLinkService> &
+  Service<O, 'handoff', HandoffService>
 
 export interface Auth {
   /**
@@ -294,6 +306,8 @@ export const createAuth = <const O extends AuthOptions>(
       settings.emailVerification && createEmailVerificationService(kit),
     passwordReset: settings.passwordReset && createPasswordResetService(kit),
     emailChange: settings.emailChange && createEmailChangeService(kit),
+    magicLink: settings.magicLink && createMagicLinkService(kit),
+    handoff: settings.handoff && createHandoffService(kit),
     changePassword: createPasswordChange(kit),
   }
 
@@ -453,6 +467,8 @@ export const createAuth = <const O extends AuthOptions>(
         emailVerification: accounts.emailVerification,
         passwordReset: accounts.passwordReset,
         emailChange: accounts.emailChange,
+        magicLink: accounts.magicLink,
+        handoff: accounts.handoff,
       }).filter(([, service]) => service !== undefined)
     )
   )

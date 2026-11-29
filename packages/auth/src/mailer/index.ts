@@ -20,6 +20,7 @@ export interface AuthMailData {
   password_changed: Record<string, never>
   email_change: { url: string; expiresAt: string }
   email_changed: { newEmail: string }
+  magic_link: { url: string; expiresAt: string }
 }
 
 /** A template for each message type, with its data. */
@@ -93,6 +94,16 @@ export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
       'If it was not you, contact us now.'
     ),
   }),
+  magic_link: defineTemplate({
+    name: 'auth.magic_link',
+    schema: link,
+    subject: 'Your login link',
+    html: paragraphs(
+      'Use this link to log in.',
+      button('Log in'),
+      'This link expires on {{expiresAt}} and works once. If you did not ask for it, ignore this email.'
+    ),
+  }),
 }
 
 export interface MailerMessagesOptions {
@@ -110,6 +121,7 @@ const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
     case 'email_verification':
     case 'password_reset':
     case 'email_change':
+    case 'magic_link':
       return { url: message.url, expiresAt: message.expiresAt.toISOString() }
     case 'sign_up_existing_account':
       return message.resetUrl === undefined

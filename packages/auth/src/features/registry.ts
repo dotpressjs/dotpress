@@ -4,6 +4,8 @@ import type { DataProvider, ResolvedAuthOptions } from '../types.js'
 import {
   emailChangeFeature,
   emailVerificationFeature,
+  handoffFeature,
+  magicLinkFeature,
   passwordChangeFeature,
   passwordResetFeature,
   signUpFeature,
@@ -51,6 +53,8 @@ const FEATURES: readonly AuthFeature[] = [
   passwordResetFeature as AuthFeature,
   passwordChangeFeature as AuthFeature,
   emailChangeFeature as AuthFeature,
+  magicLinkFeature as AuthFeature,
+  handoffFeature as AuthFeature,
 ]
 
 /** Names of the routes of every feature, enabled or not. */

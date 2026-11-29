@@ -2,7 +2,7 @@ import type { DotpressRequest, Logger } from '@dotpress/core'
 import { AuthError } from '../core/errors.js'
 import type { RecordEvent, RunStep, StepContext } from '../core/events.js'
 import type { AuthenticationFlow } from '../core/flow.js'
-import { randomToken, sha256 } from '../core/secrets.js'
+import { randomToken, sha256, toBase64Url } from '../core/secrets.js'
 import type { SessionService } from '../core/session-service.js'
 import type { InternalPasswordService } from '../password/service.js'
 import type {
@@ -131,6 +131,7 @@ const DEFAULT_PATHS: Readonly<Record<LinkType, string>> = {
   email_verification: '/verify-email',
   password_reset: '/reset-password',
   email_change: '/confirm-email-change',
+  magic_link: '/magic-link',
 }
 
 /** URL of a link of a message: an app page that posts the token to the API. */
@@ -188,14 +189,19 @@ export interface IssuedLinkToken {
   expiresAt: Date
 }
 
-/** Stores a new token of a link: 256 random bits, stored as SHA-256. */
+/**
+ * Stores a new single-use token: 256 random bits, stored as SHA-256. It
+ * invalidates the active tokens of the same purpose, user and scope.
+ */
 export const issueLinkToken = async (
   store: VerificationTokenStore,
   input: {
     purpose: VerificationPurpose
-    userId: string
-    identifier: string
+    userId: string | null
+    identifier: string | null
     ttl: number
+    scope?: string | null
+    payload?: Record<string, unknown>
   }
 ): Promise<IssuedLinkToken> => {
   const token = randomToken()
@@ -205,12 +211,42 @@ export const issueLinkToken = async (
     tokenHash: await sha256(token),
     userId: input.userId,
     identifier: input.identifier,
-    scope: null,
-    payload: {},
+    scope: input.scope ?? null,
+    payload: input.payload ?? {},
     expiresAt,
     maxAttempts: 1,
   })
   return { token, expiresAt }
+}
+
+/** A PKCE `codeChallenge` (S256): base64url SHA-256, 43 characters. */
+export const isCodeChallenge = (value: unknown): value is string =>
+  typeof value === 'string' && /^[\w-]{43}$/.test(value)
+
+/**
+ * Checks the `codeVerifier` of a token bound to a PKCE `codeChallenge`
+ * (S256, RFC 7636): `INVALID_CODE_VERIFIER` when it is missing or does
+ * not match. A token without challenge accepts any request.
+ */
+export const assertCodeVerifier = async (
+  codeChallenge: unknown,
+  codeVerifier: string | undefined
+) => {
+  if (codeChallenge === undefined || codeChallenge === null) return
+  const digest =
+    codeVerifier === undefined
+      ? undefined
+      : toBase64Url(
+          new Uint8Array(
+            await crypto.subtle.digest(
+              'SHA-256',
+              new TextEncoder().encode(codeVerifier)
+            )
+          )
+        )
+  if (digest === undefined || digest !== codeChallenge) {
+    throw new AuthError('INVALID_CODE_VERIFIER')
+  }
 }
 
 /**

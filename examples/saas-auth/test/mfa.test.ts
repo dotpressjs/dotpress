@@ -149,7 +149,11 @@ describe('email codes', () => {
 describe('sensitive routes', () => {
   it('asks a second factor to change the SSO of an organization', async () => {
     const owner = await api.tenants.findUserByEmail('ada@acme.com')
-    await api.createOrganization({ id: 'acme', ownerId: owner!.id })
+    await api.createOrganization({
+      id: 'acme',
+      domain: 'acme.com',
+      ownerId: owner!.id,
+    })
     const accessToken = await api.accessTokenOf('ada@acme.com')
     const configure = (token: string) =>
       api.call(
@@ -162,7 +166,7 @@ describe('sensitive routes', () => {
             clientId: 'client',
             clientSecret: 'secret',
           },
-          enforced: true,
+          jit: true,
         },
         token
       )
@@ -185,8 +189,9 @@ describe('sensitive routes', () => {
     expect(configured.body.sso).toEqual({
       protocol: 'oidc',
       enabled: true,
-      enforced: true,
-      jit: false,
+      enforced: false,
+      jit: true,
+      tested: false,
     })
 
     // 10 minutes later, the second factor is too old.

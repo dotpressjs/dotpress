@@ -122,6 +122,52 @@ describe('OpenID Connect', () => {
     expect(redirect.searchParams.get('error')).toBe('SSO_REJECTED')
   })
 
+  it('refuses an address the IdP did not verify', async () => {
+    await setupAcme({ enforced: false, jit: true })
+
+    const { redirect } = await acmeLogin({
+      subject: 'idp-grace',
+      email: 'grace@acme.com',
+      emailVerified: false,
+    })
+    expect(redirect.searchParams.get('error')).toBe('SSO_REJECTED')
+    expect(await api.tenants.findUserByEmail('grace@acme.com')).toBeUndefined()
+  })
+
+  it('refuses every login while the domain is unproven', async () => {
+    const ownerId = await api.createUser('ada@acme.com')
+    await api.createOrganization(
+      { id: 'acme', domain: 'acme.com', ownerId, domainVerified: false },
+      acmeSso({ enforced: false, jit: true })
+    )
+
+    const { redirect } = await acmeLogin({
+      subject: 'idp-grace',
+      email: 'grace@acme.com',
+    })
+    expect(redirect.searchParams.get('error')).toBe('SSO_REJECTED')
+    expect(
+      (await api.post('/auth/sso/discover', { email: 'grace@acme.com' })).body
+    ).toEqual({ connectionId: null })
+  })
+
+  it('adds an account of the domain only once its address is verified', async () => {
+    await setupAcme({ enforced: false, jit: true })
+    // An account someone opened for Grace's address, never verified.
+    const { id } = await api.tenants.createUser({
+      email: 'grace@acme.com',
+      passwordHash: null,
+      emailVerified: false,
+    })
+
+    const { redirect } = await acmeLogin({
+      subject: 'idp-grace',
+      email: 'grace@acme.com',
+    })
+    expect(redirect.searchParams.get('error')).toBe('SSO_REJECTED')
+    expect(await api.tenants.findRole('acme', id)).toBeUndefined()
+  })
+
   it('logs a member in with the cookies', async () => {
     await setupAcme({ enforced: false, jit: false })
 
@@ -168,7 +214,8 @@ describe('enforcement', () => {
 })
 
 describe('SAML', () => {
-  it('logs in with a signed assertion, once', async () => {
+  /** Globex, owned by Ada, with its SAML IdP. */
+  const setupGlobex = async (connection: { trustEmail: boolean }) => {
     const saml = createFakeSamlIdp()
     const ownerId = await api.createUser('ada@globex.com')
     await api.createOrganization(
@@ -180,12 +227,19 @@ describe('SAML', () => {
           idpEntityId: saml.entityId,
           idpSsoUrl: saml.ssoUrl,
           idpCertificates: [saml.certificate],
+          trustEmail: connection.trustEmail,
           enabled: true,
         },
         enforced: false,
         jit: true,
       }
     )
+    return saml
+  }
+
+  it('logs in with a signed assertion, once', async () => {
+    // The IdP of Globex verifies the addresses it asserts.
+    const saml = await setupGlobex({ trustEmail: true })
 
     const started = await api.request(
       `/auth/sso/globex/start?redirectTo=${encodeURIComponent(HOME)}`,
@@ -217,11 +271,36 @@ describe('SAML', () => {
     })
     expect(await me.json()).toMatchObject({ email: 'bob@globex.com' })
 
-    // The replay store remembers the assertion.
+    // The flow is single use: the response cannot be posted again.
     const replayed = await acs()
     expect(
       new URL(replayed.headers.get('location')!).searchParams.get('error')
-    ).toBe('SSO_ASSERTION_INVALID')
+    ).toBe('OAUTH_STATE_INVALID')
+  })
+
+  it('refuses the addresses of an IdP not trusted for them', async () => {
+    const saml = await setupGlobex({ trustEmail: false })
+    const started = await api.request(
+      `/auth/sso/globex/start?redirectTo=${encodeURIComponent(HOME)}`,
+      { redirect: 'manual' }
+    )
+    const response = saml.respond(started.headers.get('location')!, {
+      nameId: 'bob',
+      email: 'bob@globex.com',
+    })
+    const acs = await api.request('/auth/sso/globex/saml/acs', {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: cookieHeader(started),
+      },
+      body: response.toString(),
+    })
+    expect(
+      new URL(acs.headers.get('location')!).searchParams.get('error')
+    ).toBe('SSO_REJECTED')
+    expect(await api.tenants.findUserByEmail('bob@globex.com')).toBeUndefined()
   })
 
   it('publishes the metadata of the service provider', async () => {

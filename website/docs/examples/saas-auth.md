@@ -3,13 +3,13 @@
 A multi-tenant API with every feature of `@dotpress/auth`, on Hono, over SQLite through `node:sqlite`, built in Node.js:
 
 - sign-up with email verification, login with the tokens in the body or in `httpOnly` cookies, password reset and change, email change;
-- [magic links](/auth/magic-link), bound with PKCE to the device that asked for them;
+- [magic links](/auth/magic-link); a client that sends a PKCE `codeChallenge` binds its link to the device that asked for it;
 - [multi-factor authentication](/auth/mfa): authenticator apps, codes by email, recovery codes, trusted devices, and the [step-up](/auth/step-up) of a session;
 - [passkeys](/auth/passkeys): a login without password;
 - [social login](/auth/oauth) with Google and GitHub, and the [handoff codes](/auth/magic-link#handoff-codes) of the apps;
-- [enterprise SSO](/auth/sso) per organization, over OpenID Connect or SAML 2.0, with just-in-time provisioning and enforcement for the domain of the organization;
+- [enterprise SSO](/auth/sso) per organization, over OpenID Connect or SAML 2.0, for a domain proven with a DNS record, with just-in-time provisioning, and enforcement once an owner logged in with the connection;
 - impersonation by the administrators, an audit log of every [event](/auth/events), rate limits counted in the database;
-- organizations and their projects, reachable by their members only, with `requireMfa()` and `requireRecentAuth()` on the sensitive routes.
+- organizations and their projects, reachable by their members only, invitations by email, with `requireMfa()` and `requireRecentAuth()` on the sensitive routes.
 
 The SQL data provider implements every [store](/auth/data-provider#the-stores), `transaction()` and `recordEvent()`, and passes the [conformance suite](/auth/data-provider#conformance).
 
@@ -21,10 +21,10 @@ Source: [`examples/saas-auth`](https://github.com/dotpressjs/dotpress/tree/main/
 npx degit dotpressjs/dotpress/examples/saas-auth my-api
 cd my-api
 npm install
-ADMIN_PASSWORD='choose a long passphrase' npm start
+ADMIN_PASSWORD='choose a long passphrase' npm run dev
 ```
 
-The database is created in `data/saas-auth.db`. Without `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` and `AUTH_SECRET_KEY`, development keys are used; they are required when `NODE_ENV` is `production`. Google and GitHub sign-in turn on with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. The README of the example lists every variable, and walks through the flows with `curl`.
+`npm run dev` sets `NODE_ENV=development`: the missing `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `AUTH_SECRET_KEY`, `API_URL` and `APP_URL` get development defaults, with a warning. Without it (`npm start`), they are required, and the URLs must be https. Behind a reverse proxy, `TRUSTED_PROXIES` lists its addresses: `X-Forwarded-For` then gives the client address. Google and GitHub sign-in turn on with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. The database is created in `data/saas-auth.db`. The README of the example lists every variable, and walks through the flows with `curl`.
 
 The emails, with their links and codes, are printed in the console:
 
@@ -78,11 +78,20 @@ Each organization may have one connection, whose id is the id of the organizatio
 ```ts file="<root>/../examples/saas-auth/src/sso.ts"
 ```
 
+An organization speaks for the domain it proved only. `POST /orgs` stores the domain unverified, and answers the TXT record to publish (`_dotpress-challenge.<domain>`); `POST /orgs/:orgId/domain/verify` reads it with `resolveTxt()` of `node:dns/promises`. Until then, `discover` does not route the domain, `PUT /orgs/:orgId/sso` answers `403 DOMAIN_NOT_VERIFIED`, and `resolveUser` refuses every login. The domains of public mailbox providers are refused. `resolveUser` also refuses an address the IdP did not verify (`email_verified` of OpenID Connect, `trustEmail` of a SAML connection), and adds an existing account to the organization only once that account verified its address.
+
+`PUT /orgs/:orgId/sso` checks the connection as `createSso()` does, and the SAML certificates, before storing it; the client secret is encrypted with `AUTH_SECRET_KEY` (`src/secret-cipher.ts`, AES-256-GCM bound to the organization). `enforced: true` is refused (`409 SSO_NOT_TESTED`) until an owner logged in with the current connection: a broken connection would lock the whole domain out.
+
+The issuer of an OpenID Connect connection comes from the owners: the requests to the IdPs go through `createSafeFetch()`, which allows https only, to hosts whose every address is public, without redirects, within a timeout and a size limit:
+
+```ts file="<root>/../examples/saas-auth/src/safe-fetch.ts"
+```
+
 The tests play the identity providers: `createFakeOidcProvider()` of `@dotpress/auth/testing` for OpenID Connect, and a SAML IdP in memory (`test/support/fake-saml-idp.ts`) that signs its responses with `xml-crypto`.
 
 ## The routes
 
-The organizations are reachable by their members only: the others get `404`, so that their existence is not revealed. Deleting a project asks a recent login (`requireRecentAuth()`), changing the SSO connection a recent second factor (`requireMfa()`): the [step-up](/auth/step-up) satisfies both without a new login.
+The organizations are reachable by their members only: the others get `404`, so that their existence is not revealed. A user owns 5 organizations at most. Members join by invitation: `POST /orgs/:orgId/invitations` answers `202` whether the address has an account or not (20 invitations per owner per day), and the invited address accepts with the token of its email (`POST /invitations/accept`). Deleting a project asks a recent login (`requireRecentAuth()`), changing the SSO connection a recent second factor (`requireMfa()`): the [step-up](/auth/step-up) satisfies both without a new login. The impersonation records the request that started it (`meta`).
 
 ```ts file="<root>/../examples/saas-auth/src/routes.ts"
 ```
@@ -90,9 +99,9 @@ The organizations are reachable by their members only: the others get `404`, so 
 ## Before production
 
 - Give the keys from the secrets of your platform, and replace the console provider of the mailer with the one of your email service.
-- The rate limit counters and the SAML replay store live in the database: every instance shares them. With another store, keep it [shared](/auth/passwords#a-shared-store).
-- On PostgreSQL or MySQL, give each transaction its own connection of the pool; the queries stay the same, with their placeholders.
-- Prove the ownership of an email domain (a DNS record) before trusting it for SSO routing and provisioning, and encrypt the client secrets of the SSO connections.
+- The rate limit counters and the SAML replay store live in the database: every instance shares them. With another store, keep it [shared](/auth/passwords#a-shared-store). `src/db/maintenance.ts` deletes the expired rows every hour.
+- The queries of `src/db/provider.ts` are SQLite SQL: on PostgreSQL, port `json_each()`, `IS ?` and `rowid`, and give each transaction its own connection of the pool; MySQL also lacks `RETURNING`. Run the conformance suite on the port.
+- `createSafeFetch()` resolves the host of an IdP before connecting, and `fetch` resolves it again: an egress proxy that refuses the private networks closes that gap (DNS rebinding).
 - Go through the [security checklist](/auth/security).
 
 ## Learn more

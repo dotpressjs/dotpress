@@ -9,14 +9,18 @@ export interface TenantSsoOptions {
   apiUrl: string
   /** Remembers the SAML assertions already used, until their end. */
   replayStore: RateLimitStore
-  /** The fetch of the requests to the OpenID Connect IdPs: the tests give a fake IdP. */
-  fetch?: typeof fetch
+  /**
+   * The fetch of the requests to the OpenID Connect IdPs: `createSafeFetch()`,
+   * since their URLs come from the owners; the tests give a fake IdP.
+   */
+  fetch: typeof fetch
 }
 
 /**
  * Enterprise SSO per organization: each organization may have one
  * connection, OpenID Connect or SAML, whose id is the id of the
- * organization. Its owners set it with `PUT /orgs/:orgId/sso`.
+ * organization. Its owners set it with `PUT /orgs/:orgId/sso`, once they
+ * proved the domain of the organization.
  */
 export const createTenantSso = ({
   tenants,
@@ -28,14 +32,15 @@ export const createTenantSso = ({
     baseUrl: `${apiUrl}/auth`,
     protocols: [createSamlProtocol()],
     replayStore,
-    ...(fetch && { fetch }),
+    fetch,
 
     // Loaded at each login: an edit of the owners applies at once.
     findConnection: async (connectionId) =>
       (await tenants.findOrganization(connectionId))?.sso?.connection,
 
     // The login page asks the connection of an address before asking a
-    // password. With `enforced`, the domain has no other way in.
+    // password. With `enforced`, the domain has no other way in. Only a
+    // proven domain routes its addresses.
     discover: async (email) => {
       const org = await tenants.findOrganizationByDomain(domainOf(email))
       return org?.sso?.connection.enabled
@@ -48,25 +53,48 @@ export const createTenantSso = ({
     resolveUser: async ({ connection, profile, existingUserId }) => {
       const org = await tenants.findOrganization(connection.id)
       if (!org) throw ssoRejected('UNKNOWN_ORGANIZATION')
-      if (existingUserId && (await tenants.findRole(org.id, existingUserId))) {
-        return { userId: existingUserId }
+      // The IdP of an organization speaks for the domain it proved only.
+      if (!org.domain || !org.domainVerifiedAt) {
+        throw ssoRejected('DOMAIN_NOT_VERIFIED')
       }
-      // An IdP vouches for the addresses of its own domain only.
-      if (!profile.email || domainOf(profile.email) !== org.domain) {
+      // A login of an owner proves the connection works: the owners may
+      // then enforce it (`PUT /orgs/:orgId/sso`).
+      const member = async (userId: string) => {
+        if ((await tenants.findRole(org.id, userId)) === 'owner') {
+          await tenants.markSsoTested(org.id)
+        }
+        return { userId }
+      }
+      if (existingUserId && (await tenants.findRole(org.id, existingUserId))) {
+        return member(existingUserId)
+      }
+
+      // An IdP vouches for the addresses of its own domain only, that it
+      // verified: `email_verified` of OpenID Connect, `trustEmail` of a
+      // SAML connection.
+      const { email } = profile
+      if (!email || domainOf(email) !== org.domain) {
         throw ssoRejected('FOREIGN_DOMAIN')
       }
-      const userId =
-        existingUserId ?? (await tenants.findUserByEmail(profile.email))?.id
-      if (userId && (await tenants.findRole(org.id, userId))) {
-        return { userId }
+      if (!profile.emailVerified) throw ssoRejected('EMAIL_NOT_VERIFIED')
+      const account = existingUserId
+        ? await tenants.findUserById(existingUserId)
+        : await tenants.findUserByEmail(email)
+      if (account && (await tenants.findRole(org.id, account.id))) {
+        return member(account.id)
       }
       if (!org.sso?.jit) throw ssoRejected('NOT_A_MEMBER')
-      if (userId) {
-        await tenants.addMember(org.id, userId, 'member')
-        return { userId }
+      if (account) {
+        // An account that never proved its address may be someone else's:
+        // it joins once verified.
+        if (account.email_verified !== 1) {
+          throw ssoRejected('ACCOUNT_NOT_VERIFIED')
+        }
+        await tenants.addMember(org.id, account.id, 'member')
+        return { userId: account.id }
       }
       const created = await tenants.createMember(org.id, {
-        email: profile.email,
+        email,
         passwordHash: null,
         emailVerified: true,
         name: profile.name ?? null,

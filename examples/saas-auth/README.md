@@ -4,13 +4,13 @@ A multi-tenant API with [Dotpress](https://dotpress.dev) and every feature of `@
 
 - sign-up with email verification, login with the tokens in the body or in `httpOnly` cookies, refresh rotation, logout, the sessions of the user;
 - password reset and change, email change;
-- magic links, bound with PKCE to the device that asked for them;
+- magic links; a client that sends a PKCE `codeChallenge` binds its link to the device that asked for it;
 - multi-factor authentication: authenticator apps (TOTP), codes by email, recovery codes, trusted devices, and the step-up of a session;
 - passkeys (WebAuthn): a login without password;
 - social login with Google and GitHub, when their clients are configured, and the handoff codes of the apps (`POST /auth/token`);
-- enterprise SSO per organization, over OpenID Connect or SAML 2.0: just-in-time provisioning of the members, enforcement for the domain of the organization;
-- impersonation by the administrators, an audit log of every auth event, rate limits counted in the database;
-- organizations and their projects, reachable by their members only, with a second factor or a recent login for the sensitive routes.
+- enterprise SSO per organization, over OpenID Connect or SAML 2.0, for a domain proven with a DNS record: just-in-time provisioning of the members, enforcement for the domain once an owner logged in with the connection;
+- organizations and their projects, reachable by their members only, invitations by email, with a second factor or a recent login for the sensitive routes;
+- impersonation by the administrators, an audit log of every auth event, rate limits counted in the database.
 
 The SQL data provider implements every store of `@dotpress/auth`, `transaction()` and `recordEvent()`, and passes its conformance suite (`describeDataProvider()`). It is an API only: the front-end, at `APP_URL`, has the pages the emails link to and the pages the OAuth and SSO flows end on.
 
@@ -22,25 +22,27 @@ Requires Node.js 22.18 or later: Node.js runs the TypeScript sources directly, a
 npx degit dotpressjs/dotpress/examples/saas-auth my-api
 cd my-api
 npm install
-ADMIN_PASSWORD='choose a long passphrase' npm start
+ADMIN_PASSWORD='choose a long passphrase' npm run dev
 ```
 
-The database is created in `data/saas-auth.db`. Without `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, a temporary key pair signs the tokens: they stop working at each restart. Without `AUTH_SECRET_KEY`, a development key encrypts the secrets. Both are required when `NODE_ENV` is `production`.
+`npm run dev` sets `NODE_ENV=development`: the missing keys and URLs get development defaults, with a warning. Without it (`npm start`), the keys, `API_URL` and `APP_URL` are required, and the URLs must be https. Without `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, a temporary key pair signs the tokens: they stop working at each restart. Without `AUTH_SECRET_KEY`, a public development key encrypts the secrets. The database is created in `data/saas-auth.db`.
 
-| Variable | Default | Content |
+| Variable | Development default | Content |
 | --- | --- | --- |
+| `NODE_ENV` | — | `development` allows the defaults of this column, and http URLs. |
 | `PORT` | `3000` | Port of the server. |
 | `API_URL` | `http://localhost:$PORT` | Public URL of the API: `iss` of the tokens, base of the OAuth and SSO callbacks. |
-| `APP_URL` | `http://localhost:5173` | URL of the front-end: links of the emails, end of the OAuth and SSO flows, origin of the passkeys. |
+| `APP_URL` | `http://localhost:5173` | URL of the front-end: links of the emails, end of the OAuth and SSO flows, origin of the passkeys, the only origin allowed by CORS and trusted for the cookies. |
 | `DATABASE_PATH` | `data/saas-auth.db` | The SQLite file. |
 | `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | generated | RSA key pair, PEM encoded (PKCS#8 and SPKI). Line breaks may be escaped (`\n`). |
-| `AUTH_SECRET_KEY`, `AUTH_SECRET_KEY_ID` | development key, `1` | 32 random bytes, base64 encoded (`openssl rand -base64 32`): encrypts the TOTP secrets and the state of the OAuth and SSO flows. |
+| `AUTH_SECRET_KEY`, `AUTH_SECRET_KEY_ID` | development key, `1` | 32 random bytes, base64 encoded (`openssl rand -base64 32`): encrypts the TOTP secrets, the state of the OAuth and SSO flows, and the client secrets of the SSO connections. |
+| `TRUSTED_PROXIES` | — | Addresses or CIDR ranges of the reverse proxies, comma separated (`10.0.0.0/8,::1`): behind them, `X-Forwarded-For` gives the client address of the rate limits and the sessions. |
 | `PASSKEY_RP_ID` | host of `APP_URL` | Domain of the passkeys: the host of the front-end, or a parent domain. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | Sign in with Google. Redirect URI: `$API_URL/auth/oauth/google/callback`. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | — | Sign in with GitHub. Redirect URI: `$API_URL/auth/oauth/github/callback`. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | `admin@example.com`, — | Creates an administrator at startup, to try impersonation and the audit log. |
 
-The emails, with their links and codes, are printed in the console instead of being sent.
+The emails, with their links and codes, are printed in the console instead of being sent. The expired rows (rate limit counters, tokens, sessions, invitations) are deleted at startup, then every hour.
 
 ## Walkthrough
 
@@ -58,14 +60,34 @@ curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
 export TOKEN='<accessToken>'
 ```
 
-Create an organization for your domain, and a project:
+Create an organization, and a project. The domain is a claim until a DNS record proves it: the answer gives the TXT record to publish. Public mailbox domains (`gmail.com`…) are refused, and a user owns 5 organizations at most:
 
 ```sh
 curl -X POST localhost:3000/orgs -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"id":"acme","name":"Acme","domain":"acme.com"}'
+# { …, "domainVerified": false,
+#   "domainVerification": { "type": "TXT", "name": "_dotpress-challenge.acme.com", "value": "dotpress-domain-verification=…" } }
 curl -X POST localhost:3000/orgs/acme/projects -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"name":"Roadmap"}'
 curl localhost:3000/orgs/acme/projects -H "authorization: Bearer $TOKEN"
+```
+
+Once the record is published, prove the domain:
+
+```sh
+curl -X POST localhost:3000/orgs/acme/domain/verify -H "authorization: Bearer $TOKEN"
+# { …, "domainVerified": true }, or 422 DOMAIN_NOT_VERIFIED while the record is missing
+```
+
+Invite a colleague: the answer is the same whether the address has an account or not. The email links to `$APP_URL/invitations/accept?token=…`, whose page posts the token with the access token of the invited address:
+
+```sh
+curl -X POST localhost:3000/orgs/acme/invitations -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"email":"bob@example.com"}'
+# 202 { "status": "invitation_sent" }
+curl -X POST localhost:3000/invitations/accept -H "authorization: Bearer $BOB_TOKEN" -H 'content-type: application/json' \
+  -d '{"token":"<token of the link>"}'
+# { "orgId": "acme", "role": "member" }
 ```
 
 Enroll an authenticator app: add the `otpauthUri` to the app (or the `secret`), then confirm with its code. The answer has the recovery codes, shown once:
@@ -80,17 +102,19 @@ curl -X POST localhost:3000/auth/mfa/factors/<factorId>/confirm -H "authorizatio
 
 The next login answers `{ "status": "mfa_required", "challengeToken": "…" }`, completed by `POST /auth/mfa/verify` with `{ "challengeToken", "method": "totp", "code" }`, or `"method": "recovery_code"`.
 
-Changing the SSO connection of an organization asks a second factor verified within 10 minutes (`requireMfa()`): step up the current session, then use the new access token:
+Changing the SSO connection of an organization asks a proven domain, and a second factor verified within 10 minutes (`requireMfa()`): step up the current session, then use the new access token. The connection is checked before it is stored (`400 INVALID_SSO_CONNECTION`), and its client secret is encrypted with `AUTH_SECRET_KEY`:
 
 ```sh
 curl -X POST localhost:3000/auth/step-up -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"method":"totp","code":"123456"}'
 export TOKEN='<accessToken of the step-up>'
 curl -X PUT localhost:3000/orgs/acme/sso -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"connection":{"protocol":"oidc","issuer":"https://acme.okta.com","clientId":"…","clientSecret":"…"},"enforced":true,"jit":true}'
+  -d '{"connection":{"protocol":"oidc","issuer":"https://acme.okta.com","clientId":"…","clientSecret":"…"},"enforced":false,"jit":true}'
 ```
 
-Register the redirect URI `$API_URL/auth/sso/acme/oidc/callback` at the IdP. A SAML connection takes `{ "protocol": "saml", "idpEntityId", "idpSsoUrl", "idpCertificates": ["<PEM>"] }`; its IdP reads `GET /auth/sso/acme/saml/metadata`. From then on:
+Register the redirect URI `$API_URL/auth/sso/acme/oidc/callback` at the IdP. A SAML connection takes `{ "protocol": "saml", "idpEntityId", "idpSsoUrl", "idpCertificates": ["<PEM>"], "trustEmail": true }`; its IdP reads `GET /auth/sso/acme/saml/metadata`. `trustEmail` states that the IdP verifies the addresses it asserts: without it, a SAML login matches no account by its address. OpenID Connect relies on the `email_verified` claim.
+
+A connection is enforced (`"enforced": true`) once an owner logged in with it: a broken connection would lock the whole domain out (`409 SSO_NOT_TESTED` before). A changed connection must be tested again. From then on:
 
 ```sh
 curl -X POST localhost:3000/auth/sso/discover -H 'content-type: application/json' -d '{"email":"bob@acme.com"}'
@@ -114,30 +138,38 @@ The auth plugin serves the `/auth` routes of every feature: see the [authenticat
 
 | Route | Guard | Content |
 | --- | --- | --- |
-| `GET /orgs`, `POST /orgs` | `requireAuth` | The organizations of the user; a new one, owned by its creator. Its `domain` must be the one of the creator's address. |
+| `GET /orgs`, `POST /orgs` | `requireAuth` | The organizations of the user; a new one, owned by its creator (5 at most), with an unproven `domain` and its TXT record. `403 PUBLIC_EMAIL_DOMAIN`, `403 ORGANIZATION_LIMIT`. |
+| `POST /orgs/:orgId/domain/verify` | owner, `forbidImpersonation` | Proves the domain with its TXT record `_dotpress-challenge.<domain>` (10 checks per hour). `422 DOMAIN_NOT_VERIFIED`, `409` when another organization proved it. |
 | `GET /orgs/:orgId/projects`, `POST /orgs/:orgId/projects` | member | The projects of an organization. Other users get `404`. |
 | `DELETE /orgs/:orgId/projects/:projectId` | owner, `requireRecentAuth({ maxAge: '10m' })` | Deletes a project: a recent login, or a step-up with the password. |
-| `POST /orgs/:orgId/members` | owner | Adds an existing account, `{ email, role? }`. |
-| `PUT /orgs/:orgId/sso`, `DELETE /orgs/:orgId/sso` | owner, `forbidImpersonation`, `requireMfa({ maxAge: '10m' })` | The SSO connection of the organization: `{ connection, enforced, jit }`. |
+| `POST /orgs/:orgId/invitations` | owner, `forbidImpersonation` | Invites `{ email, role? }` by email: always `202`, 20 invitations per owner per day (`429`). |
+| `POST /invitations/accept` | `requireAuth`, `forbidImpersonation` | Joins with the token of an invitation (`{ token }`), for its own verified address, within 7 days. `400 INVALID_INVITATION`. |
+| `PUT /orgs/:orgId/sso`, `DELETE /orgs/:orgId/sso` | owner, `forbidImpersonation`, `requireMfa({ maxAge: '10m' })` | The SSO connection of the organization: `{ connection, enforced, jit }`. `403 DOMAIN_NOT_VERIFIED`, `400 INVALID_SSO_CONNECTION`, `409 SSO_NOT_TESTED`. |
 | `POST /admin/impersonate` | `requireRole('admin')`, `forbidImpersonation`, `requireRecentAuth()` | Tokens of a 30-minute session as another user (`{ userId }`), with the admin in the `act` claim. |
 | `GET /admin/audit-events` | `requireRole('admin')` | The last 50 events of the audit log. |
 | `POST /impersonation/end` | `requireAuth` | Ends the current impersonation. |
+
+An SSO login is refused (`SSO_REJECTED`) for an organization whose domain is unproven, for an address outside its domain or that the IdP did not verify, and, for an existing account that joins the organization, until that account verified its address.
 
 ## Files
 
 | File | Content |
 | --- | --- |
 | `src/config.ts` | The settings, from the environment, with the development defaults |
-| `src/db/schema.sql` | The tables: users, organizations, memberships, projects, and the tables of the auth |
+| `src/db/schema.sql` | The tables: users, organizations, memberships, invitations, projects, and the tables of the auth |
 | `src/db/database.ts` | The SQLite connection: statements, `atomic()`, and transactions across awaits |
 | `src/db/provider.ts` | The SQL data provider: every store, `transaction()`, `recordEvent()` |
 | `src/db/rate-limits.ts` | The rate limit counters in the database, also the SAML replay store |
-| `src/db/tenants.ts` | Organizations, memberships, projects, the audit log |
+| `src/db/maintenance.ts` | The deletion of the expired rows |
+| `src/db/tenants.ts` | Organizations, memberships, invitations, projects, the audit log |
 | `src/auth.ts` | The auth service, with every feature, and the type of `ctx.user` |
 | `src/sso.ts` | The SSO connections of the organizations, and the provisioning of their members |
-| `src/routes.ts` | The organizations, the admin routes |
-| `src/app.ts` | The app, on any Hono adapter |
-| `src/server.ts` | The Node.js server, the mailer and the administrator account |
+| `src/safe-fetch.ts` | The fetch of the requests to the IdPs of the tenants: public https hosts only |
+| `src/secret-cipher.ts` | The encryption of the client secrets of the SSO connections |
+| `src/client-ip.ts` | The client address behind the trusted proxies |
+| `src/routes.ts` | The organizations, the invitations, the admin routes |
+| `src/app.ts` | The app, on any Hono adapter, with CORS for the front-end |
+| `src/server.ts` | The Node.js server, the mailer, the pruning and the administrator account |
 
 ## Tests
 
@@ -146,22 +178,25 @@ The auth plugin serves the `/auth` routes of every feature: see the [authenticat
 | File | Content |
 | --- | --- |
 | `test/conformance.test.ts` | The conformance suite of `@dotpress/auth` on the SQL provider, every feature required |
-| `test/database.test.ts` | Nested transactions, requests held during a transaction, the rate limit store |
+| `test/database.test.ts` | Nested transactions, requests held during a transaction, the rate limit store, the pruning |
 | `test/accounts.test.ts` | Sign-up, verification, login in both modes, brute force protection, password reset and change |
 | `test/mfa.test.ts` | TOTP, recovery codes, trusted devices, email codes, `requireMfa()` and `requireRecentAuth()` with step-up |
 | `test/passkeys.test.ts` | Registration and login with a virtual authenticator, cloned passkeys |
 | `test/oauth.test.ts` | Sign in with Google against a fake provider, cookie mode, handoff code with PKCE |
-| `test/sso.test.ts` | OIDC provisioning and its refusals, enforcement, SAML login and replay, metadata |
+| `test/sso.test.ts` | OIDC provisioning and its refusals, enforcement, SAML login and its trust of the addresses, metadata |
 | `test/magic-link.test.ts` | Magic links bound to their device |
-| `test/tenants.test.ts` | Tenant isolation, owners and members, impersonation |
-| `test/server.test.ts` | The Node.js server over HTTP, the settings |
+| `test/tenants.test.ts` | Domain proof, tenant isolation, owners and members, invitations, impersonation |
+| `test/security.test.ts` | Regressions of the security review: domain takeover, account pre-hijack, SSO configuration, the fetch of the IdPs, the client address |
+| `test/server.test.ts` | The Node.js server over HTTP behind a proxy, the settings |
 | `test/support/fake-saml-idp.ts` | A SAML IdP in memory, signing its responses with `xml-crypto` |
 
 ## Before production
 
-- Give the key pair (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) and `AUTH_SECRET_KEY` from the secrets of your platform, never from the repository. To rotate `AUTH_SECRET_KEY`, list the new key first in `secrets.keys` (`src/auth.ts`) and keep the old one until the data it encrypted is gone.
+- Give the key pair (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`) and `AUTH_SECRET_KEY` from the secrets of your platform, never from the repository. To rotate `AUTH_SECRET_KEY`, list the new key first in `secrets.keys` (`src/auth.ts`) and in `createSecretCipher()` (`src/app.ts`), and keep the old one until the data it encrypted is gone.
 - Replace the console provider of the mailer, in `src/server.ts`, with the provider of your email service.
+- Behind a reverse proxy or a load balancer, set `TRUSTED_PROXIES`: otherwise every client shares the IP rate limits of the proxy address.
 - Several instances share the database: the rate limit counters and the SAML replay store, in the `rate_limits` table, are shared too. With another database, keep a shared store (`rateLimits.store`): see [A shared store](https://dotpress.dev/auth/passwords#a-shared-store). The memory store of `@dotpress/core` counts per instance.
-- SQLite runs one writer at a time: `src/db/database.ts` queues the transactions of the requests on its single connection. On PostgreSQL or MySQL, give each transaction its own connection of the pool; the queries of `src/db/provider.ts` stay the same, with their placeholders.
-- An organization claims its email domain from the address of its creator. Prove the ownership of a domain (a DNS record) before trusting it for SSO routing and provisioning, and encrypt the client secrets of the SSO connections in the database.
+- SQLite runs one writer at a time: `src/db/database.ts` queues the transactions of the requests on its single connection, and opens them with `BEGIN IMMEDIATE`. The queries of `src/db/provider.ts` are SQLite SQL: on PostgreSQL, port `json_each()` (to `unnest()` of an array parameter), `IS ?` (to `IS NOT DISTINCT FROM`) and `rowid`, keep `RETURNING` and the guarded `UPDATE … WHERE` statements, and give each transaction its own connection of the pool; MySQL has no `RETURNING` either, so the single-use consumptions need `SELECT … FOR UPDATE` in a transaction. Run the conformance suite on the port.
+- `src/safe-fetch.ts` resolves the host of an IdP before connecting, but `fetch` resolves it again: send the requests to the IdPs through an egress proxy that refuses the private networks to close that gap (DNS rebinding).
+- The schema is applied at startup, with `CREATE … IF NOT EXISTS`: an existing database does not get new columns. Use migrations.
 - Go through the [security checklist](https://dotpress.dev/auth/security).

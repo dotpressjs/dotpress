@@ -10,6 +10,13 @@ export interface OidcSsoConnection {
   clientSecret: string
   /** Defaults to `openid email profile`. */
   scopes?: readonly string[]
+  /**
+   * The IdP verifies the addresses it sends, but its ID tokens have no
+   * `email_verified` claim: the profile has `emailVerified: true` with an
+   * email when the claim is absent. A claim other than `true` (`false`)
+   * still leaves the address unverified. Defaults to `false`.
+   */
+  trustEmail?: boolean
   enabled: boolean
 }
 
@@ -45,8 +52,9 @@ export interface SsoProfile {
   /** Normalized by Dotpress: trimmed, lowercase. */
   email: string | undefined
   /**
-   * OIDC: `email_verified`. SAML: `true` with an email when the
-   * connection has `trustEmail`.
+   * OIDC: `email_verified`, or an absent claim when the connection has
+   * `trustEmail`. SAML: `true` with an email when the connection has
+   * `trustEmail`.
    */
   emailVerified: boolean
   name: string | undefined

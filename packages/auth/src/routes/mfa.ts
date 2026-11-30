@@ -118,8 +118,17 @@ export const registerMfaChallengeRoutes = (
     handler: async ({ req, res, requestId }) => {
       try {
         const userId = await services.challengeUser(req.body.challengeToken)
+        // A code by SMS: also per phone number, shared by the accounts
+        // that enrolled it.
+        const phoneNumber =
+          rateLimits && (await services.smsNumber(userId, req.body.factorId))
         const limited = await limitRequest(rateLimits, res, [
           ['mfa-send:user', rateLimits?.mfa.sendCode ?? [], userId],
+          [
+            'mfa-send:phone',
+            rateLimits?.mfa.phoneNumber ?? [],
+            phoneNumber || '',
+          ],
         ])
         if (limited) return limited
         const sent = await services.mfa.challenge.send({
@@ -148,7 +157,7 @@ export const registerMfaChallengeRoutes = (
         400: 'Wrong code or passkey (`INVALID_CODE`): the attempt is counted.',
         401: `${INVALID_CHALLENGE} Cloned passkey (\`PASSKEY_COUNTER_INVALID\`).`,
         403: `Account suspended or disabled, or rejected by \`beforeSession\`. ${CROSS_ORIGIN_RESPONSE}`,
-        429: `${TOO_MANY} Also after \`rateLimits.mfa.verify\` wrong codes of the user.`,
+        429: `${TOO_MANY} Also after \`rateLimits.mfa.verify\` wrong codes, or attempts, of the user.`,
       },
     },
     schema: (zod) => ({
@@ -589,7 +598,7 @@ export const registerStepUpRoutes = (
   group: RouteGroup,
   { auth: service, settings, internal }: RouteContext
 ) => {
-  const { stepUp } = internal.mfa!
+  const { stepUp, smsNumber } = internal.mfa!
   const { cookies } = settings
   const rateLimits = settings.rateLimits
 
@@ -611,8 +620,15 @@ export const registerStepUpRoutes = (
       }),
     }),
     handler: async ({ req, res, auth, requestId }) => {
+      const phoneNumber =
+        rateLimits && (await smsNumber(auth.userId, req.body.factorId))
       const limited = await limitRequest(rateLimits, res, [
         ['mfa-send:user', rateLimits?.mfa.sendCode ?? [], auth.userId],
+        [
+          'mfa-send:phone',
+          rateLimits?.mfa.phoneNumber ?? [],
+          phoneNumber || '',
+        ],
       ])
       if (limited) return limited
       try {
@@ -675,7 +691,7 @@ export const registerStepUpRoutes = (
         400: 'Wrong code (`INVALID_CODE`).',
         401: 'Wrong password (`INVALID_PASSWORD`), revoked session (`SESSION_REVOKED`), or cloned passkey (`PASSKEY_COUNTER_INVALID`).',
         403: `${IMPERSONATION} ${CROSS_ORIGIN_RESPONSE}`,
-        429: `${TOO_MANY} Wrong passwords and codes count in \`rateLimits.stepUp\`, wrong codes also in \`rateLimits.mfa.verify\`.`,
+        429: `${TOO_MANY} Wrong passwords and codes, and attempts, count in \`rateLimits.stepUp\`; codes also in \`rateLimits.mfa.verify\`.`,
       },
     },
     middlewares: [requireAuth, forbidImpersonation],

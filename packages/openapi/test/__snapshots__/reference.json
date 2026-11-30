@@ -603,7 +603,7 @@
             "description": "`scope: \"all\"` without a valid refresh token or access token."
           },
           "403": {
-            "description": "Cross-origin request in cookie mode (`CROSS_ORIGIN_REQUEST`, see cookies.trustedOrigins)."
+            "description": "`scope: \"all\"` from an impersonation session (`IMPERSONATION_FORBIDDEN`). Cross-origin request in cookie mode (`CROSS_ORIGIN_REQUEST`, see cookies.trustedOrigins)."
           },
           "500": {
             "$ref": "#/components/responses/InternalError"

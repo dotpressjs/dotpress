@@ -843,3 +843,205 @@ describe('stored secrets', () => {
     expect(forged.body.error).toBe('PASSKEY_VERIFICATION_FAILED')
   })
 })
+
+describe('R5: an attempts ceiling on the codes of a user', () => {
+  it.each(['totp', 'recovery_code'] as const)(
+    'checks at most 30 of 40 parallel wrong %s step-up codes',
+    async (method) => {
+      const { fetch } = await setup({
+        mfa: { totp: { issuer: 'Notes' }, recoveryCodes: true },
+      })
+      const { accessToken } = (await login(fetch)).body
+      await enrollTotp(fetch, accessToken)
+      const guesses = await Promise.all(
+        Array.from({ length: 40 }, (_, i) =>
+          post(
+            fetch,
+            '/auth/step-up',
+            { method, code: String(100000 + i) },
+            accessToken
+          )
+        )
+      )
+      const statuses = guesses.map(({ res }) => res.status)
+      expect(
+        statuses.filter((status) => status === 400).length
+      ).toBeLessThanOrEqual(30)
+      expect(statuses.filter((status) => status !== 400)).toEqual(
+        statuses.filter((status) => status === 429)
+      )
+    }
+  )
+
+  it('checks at most 30 of 40 parallel wrong codes across challenges', async () => {
+    // From many addresses: no limit per IP address.
+    const { fetch } = await setup({
+      mfa: { totp: { issuer: 'Notes' } },
+      rateLimits: {
+        login: { usernameAndIp: false },
+        tokenChecks: { ip: false },
+      },
+    })
+    await enrollTotp(fetch, (await login(fetch)).body.accessToken)
+    const challenges: string[] = []
+    for (let i = 0; i < 8; i++) {
+      challenges.push((await login(fetch)).body.challengeToken)
+    }
+    const guesses = await Promise.all(
+      Array.from({ length: 40 }, (_, i) =>
+        post(fetch, '/auth/mfa/verify', {
+          challengeToken: challenges[i % 8],
+          method: 'totp',
+          code: String(100000 + i),
+        })
+      )
+    )
+    const errors = guesses.map(({ body }) => body.error)
+    expect(
+      errors.filter((error) => error === 'INVALID_CODE').length
+    ).toBeLessThanOrEqual(30)
+    expect(errors.filter((error) => error !== 'INVALID_CODE')).toEqual(
+      errors.filter((error) => error === 'TOO_MANY_REQUESTS')
+    )
+  })
+})
+
+describe('round 2: Low findings of the second factors', () => {
+  it('limits the codes sent to a phone number after its enrollment', async () => {
+    const BOB: MemoryUser = {
+      ...ADA,
+      id: 'u2',
+      username: 'bob@example.com',
+      email: 'bob@example.com',
+    }
+    const PHONE = '+33612345678'
+    const { fetch, outbox } = await setup(
+      { mfa: { sms: true }, rateLimits: { mfa: { sendCode: false } } },
+      [ADA, BOB]
+    )
+    const enrollSms = async (username: string) => {
+      const { accessToken } = (
+        await post(fetch, '/auth/login', {
+          username,
+          password: 'correct horse',
+        })
+      ).body
+      const started = await post(
+        fetch,
+        '/auth/mfa/factors',
+        { type: 'sms', phoneNumber: PHONE },
+        accessToken
+      )
+      const confirmed = await post(
+        fetch,
+        `/auth/mfa/factors/${started.body.factorId}/confirm`,
+        {
+          code: outbox.last('mfa_code', PHONE)!.code,
+          challengeToken: started.body.challengeToken,
+        },
+        accessToken
+      )
+      expect(confirmed.body.status).toBe('enrolled')
+      return accessToken as string
+    }
+    const ada = await enrollSms(ADA.username)
+    await enrollSms(BOB.username)
+    // Two codes sent to the number: the login challenge sends the third.
+    const { challengeToken } = (await login(fetch)).body
+    const sent = await post(fetch, '/auth/mfa/send', { challengeToken })
+    expect(sent.res.status).toBe(200)
+    const count = outbox.messages.filter(({ to }) => to === PHONE).length
+
+    const stepUp = await post(fetch, '/auth/step-up/send', {}, ada)
+    expect(stepUp.res.status).toBe(429)
+    expect(stepUp.body.error).toBe('TOO_MANY_REQUESTS')
+    const again = await post(fetch, '/auth/mfa/send', { challengeToken })
+    expect(again.res.status).toBe(429)
+    expect(outbox.messages.filter(({ to }) => to === PHONE)).toHaveLength(count)
+  })
+
+  it('refuses the rename of a passkey to an impersonation session', async () => {
+    const { auth, fetch, dataProvider } = await setup(
+      { passkeys: passkeys() },
+      [
+        ADA,
+        {
+          ...ADA,
+          id: 'u2',
+          username: 'bob@example.com',
+          email: 'bob@example.com',
+        },
+      ]
+    )
+    await registerPasskey(fetch, (await login(fetch)).body.accessToken)
+    const [passkey] = await dataProvider.passkeys!.list(ADA.id)
+    const { accessToken } = await auth.sessions.impersonate({
+      actorId: 'u2',
+      userId: ADA.id,
+      absoluteTimeout: '15m',
+    })
+    const renamed = await call(
+      fetch,
+      'PATCH',
+      `/auth/passkeys/${passkey!.id}`,
+      { name: 'Renamed' },
+      accessToken
+    )
+    expect(renamed.res.status).toBe(403)
+    expect(renamed.body.error).toBe('IMPERSONATION_FORBIDDEN')
+    expect((await dataProvider.passkeys!.list(ADA.id))[0]!.name).toBe(
+      passkey!.name
+    )
+  })
+
+  it('a passkey still counts when the settings remove the passkeys', async () => {
+    const dataProvider = createMemoryDataProvider({ users: [ADA] })
+    const before = await setup({
+      dataProvider,
+      mfa: { totp: { issuer: 'Notes' } },
+      passkeys: passkeys(),
+    })
+    await registerPasskey(
+      before.fetch,
+      (await login(before.fetch)).body.accessToken
+    )
+    expect((await login(before.fetch)).body.status).toBe('mfa_required')
+
+    const after = await setup({
+      dataProvider,
+      mfa: { totp: { issuer: 'Notes' } },
+    })
+    const { res, body } = await login(after.fetch)
+    expect(res.status).toBe(403)
+    expect(body.error).toBe('MFA_ENROLLMENT_REQUIRED')
+  })
+
+  it('the recovery codes stay the way in when the settings remove the passkeys', async () => {
+    const dataProvider = createMemoryDataProvider({ users: [ADA] })
+    const before = await setup({
+      dataProvider,
+      mfa: { totp: { issuer: 'Notes' }, recoveryCodes: true },
+      passkeys: passkeys(),
+    })
+    const { registered } = await registerPasskey(
+      before.fetch,
+      (await login(before.fetch)).body.accessToken
+    )
+    const after = await setup({
+      dataProvider,
+      mfa: { totp: { issuer: 'Notes' }, recoveryCodes: true },
+    })
+    const challenge = (await login(after.fetch)).body
+    expect(challenge).toMatchObject({
+      status: 'mfa_required',
+      passkey: false,
+      recoveryCode: true,
+    })
+    const verified = await post(after.fetch, '/auth/mfa/verify', {
+      challengeToken: challenge.challengeToken,
+      method: 'recovery_code',
+      code: registered.body.recoveryCodes[0],
+    })
+    expect(verified.body.status).toBe('authenticated')
+  })
+})

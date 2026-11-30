@@ -240,6 +240,21 @@ export const isCodeChallenge = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w-]{43}$/.test(value)
 
 /**
+ * Throws a `TypeError` for a `codeChallenge` that is not a PKCE S256
+ * challenge: `name` is the function called.
+ */
+export const assertCodeChallenge = (
+  name: string,
+  codeChallenge: string | undefined
+) => {
+  if (codeChallenge !== undefined && !isCodeChallenge(codeChallenge)) {
+    throw new TypeError(
+      `${name}: codeChallenge must be a base64url SHA-256 (43 characters).`
+    )
+  }
+}
+
+/**
  * Checks the `codeVerifier` of a token bound to a PKCE `codeChallenge`
  * (S256, RFC 7636): `INVALID_CODE_VERIFIER` when it is missing or does
  * not match. A token without challenge accepts any request.
@@ -377,24 +392,116 @@ export const invalidatePendingTokens = async (
 }
 
 /**
- * Gives an unverified account to the owner of its address, proven by a
- * link or by a provider: the password and the sessions set before the
- * proof are removed, and the pending links invalidated. Does nothing for
- * a verified account. Runs in the step of the caller.
+ * Methods of the data provider that `claimUnverifiedAccount()` calls: the
+ * password and the verification, and the credentials of the stores the
+ * provider defines. For the `stores` of the features that claim accounts.
  */
-export const claimUnverifiedAccount = async (
-  kit: Pick<AccountsKit, 'sessions'>,
+export const claimStores = (provider: DataProvider): string[] => [
+  'users.setPasswordHash',
+  'users.markEmailVerified',
+  ...(provider.passkeys ? ['passkeys.list', 'passkeys.delete'] : []),
+  ...(provider.identities
+    ? ['identities.listByUser', 'identities.delete']
+    : []),
+  ...(provider.mfa
+    ? ['mfa.listFactors', 'mfa.deleteFactor', 'mfa.deleteRecoveryCodes']
+    : []),
+  ...(provider.trustedDevices ? ['trustedDevices.revokeAll'] : []),
+]
+
+/**
+ * Removes the passkeys, the linked identities, the second factors, the
+ * recovery codes and the trusted devices of a user. Returns whether one
+ * was removed.
+ */
+const removeCredentials = async (
   provider: DataProvider,
   record: RecordEvent,
-  account: AuthAccount
+  userId: string
 ) => {
-  if (account.emailVerified) return
+  let removed = false
+  const { passkeys, identities, mfa, trustedDevices } = provider
+  for (const passkey of (await passkeys?.list(userId)) ?? []) {
+    await passkeys!.delete(passkey.id)
+    await record({ type: 'passkey.removed', userId, passkeyId: passkey.id })
+    removed = true
+  }
+  for (const identity of (await identities?.listByUser(userId)) ?? []) {
+    await identities!.delete(identity.id)
+    await record({
+      type: 'identity.unlinked',
+      userId,
+      identityId: identity.id,
+      provider: identity.provider,
+    })
+    removed = true
+  }
+  if (mfa) {
+    for (const factor of await mfa.listFactors(userId)) {
+      await mfa.deleteFactor(factor.id)
+      await record({
+        type: 'mfa.factor_removed',
+        userId,
+        factorId: factor.id,
+        factorType: factor.type,
+      })
+      removed = true
+    }
+    await mfa.deleteRecoveryCodes(userId)
+  }
+  const count = (await trustedDevices?.revokeAll(userId, new Date())) ?? 0
+  if (count > 0) {
+    await record({
+      type: 'trusted_device.revoked',
+      userId,
+      deviceId: undefined,
+      count,
+      reason: 'factors_changed',
+    })
+    removed = true
+  }
+  return removed
+}
+
+/**
+ * Gives an unverified account to the owner of its address, proven by a
+ * link or by a provider: the password, the credentials (passkeys,
+ * identities, second factors, recovery codes, trusted devices) and the
+ * sessions set before the proof are removed, and the pending links
+ * invalidated. With an `outbox` (and `messages`), the owner gets an
+ * `account_claimed` notice when a password or a credential was removed.
+ * Returns `false`, doing nothing, for a verified account. Runs in the
+ * step of the caller.
+ */
+export const claimUnverifiedAccount = async (
+  kit: Pick<AccountsKit, 'sessions' | 'settings'>,
+  provider: DataProvider,
+  record: RecordEvent,
+  account: AuthAccount,
+  outbox?: Outbox
+): Promise<boolean> => {
+  if (account.emailVerified) return false
   const { userId } = account
   if (account.hasPassword) await provider.users!.setPasswordHash!(userId, null)
+  const removed = await removeCredentials(provider, record, userId)
   await kit.sessions.revokeAll(provider, record, userId, 'account_claimed')
   await invalidatePendingTokens(provider, userId)
   await provider.users!.markEmailVerified!(userId, new Date())
   await record({ type: 'user.email_verified', userId })
+  if (
+    (account.hasPassword || removed) &&
+    outbox &&
+    kit.settings.messages &&
+    account.email !== undefined
+  ) {
+    await outbox.add({
+      type: 'account_claimed',
+      to: account.email,
+      userId,
+      passwordRemoved: account.hasPassword,
+    })
+  }
+  return true
 }
 
 /** What the account services share. */

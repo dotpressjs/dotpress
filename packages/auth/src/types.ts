@@ -435,16 +435,18 @@ export interface RateLimitsOptions {
    */
   tokenChecks?: { ip?: RateLimits }
   /**
-   * Wrong current passwords (password and email change) per user.
-   * Defaults to 10 failures per 15 minutes.
+   * Wrong current passwords and codes (password and email change, factor
+   * confirmation, step-up) per user. Defaults to 10 failures and 30
+   * attempts per 15 minutes: the attempts ceiling is atomic, parallel
+   * failures are not.
    */
   stepUp?: { user?: RateLimits }
   /**
    * Codes of MFA. `sendCode`: codes sent by email or SMS per user, 5 per
-   * 15 minutes. `verify`: wrong codes per user, across challenges, 10
-   * failures per 15 minutes. `enrollIp`: factor enrollments that send a
-   * code, per IP address, 10 per hour. `phoneNumber`: codes sent to one
-   * phone number, 3 per hour.
+   * 15 minutes. `verify`: codes per user, across challenges, 10 failures
+   * and 30 attempts per 15 minutes. `enrollIp`: factor enrollments that
+   * send a code, per IP address, 10 per hour. `phoneNumber`: codes sent to
+   * one phone number (enrollment, login, step-up), 3 per hour.
    */
   mfa?: {
     sendCode?: RateLimits

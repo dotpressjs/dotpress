@@ -217,6 +217,21 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
 
       api.addGlobalMiddleware(authenticate)
 
+      // Requests of the auth routes without client address, with rate
+      // limits: their IP limits count every such client together.
+      const withoutClientIp = new WeakSet<object>()
+
+      api.hooks.onResponse(({ response, ctx }) => {
+        // Each limit reached without client address may block every
+        // client: an error, so that the missing `getIp` is noticed.
+        if (response.status === 429 && ctx && withoutClientIp.has(ctx)) {
+          ctx.logger.error(
+            { ip: ctx.req.ip, path: ctx.req.path },
+            'auth: rate limit reached by a request without client address: every such client shares the IP limits. Behind a proxy, give the adapter a getIp().'
+          )
+        }
+      })
+
       // Challenge of the 401 responses (RFC 7235, RFC 6750), unless one was
       // set by the app or another plugin.
       api.hooks.onResponse(({ response, ctx }) => {
@@ -252,12 +267,12 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
       if (routes.length > 0) {
         // The IP rate limits of a request without client address (local,
         // or an adapter without `getIp` behind a proxy) share one counter
-        // for every client: logged once.
+        // for every client: warned once, and each 429 logged.
         let warned = false
         const warnWithoutClientIp: Middleware = (ctx) => {
-          if (warned || !settings.rateLimits || clientIp(ctx.req) !== '') {
-            return
-          }
+          if (!settings.rateLimits || clientIp(ctx.req) !== '') return
+          withoutClientIp.add(ctx)
+          if (warned) return
           warned = true
           ctx.logger.warn(
             { ip: ctx.req.ip },

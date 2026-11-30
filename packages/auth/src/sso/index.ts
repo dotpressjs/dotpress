@@ -109,6 +109,7 @@ const OIDC_FIELDS = [
   'clientId',
   'clientSecret',
   'scopes',
+  'trustEmail',
   'enabled',
 ] satisfies (keyof OidcSsoConnection)[]
 
@@ -226,6 +227,7 @@ const connectionOf = (value: unknown, where: string): SsoConnection => {
         `${label}: scopes must be a list of scopes with "openid", like ["openid", "email"].`
       )
     }
+    const trustEmail = flag('trustEmail')
     return Object.freeze({
       id: value.id,
       protocol,
@@ -235,6 +237,7 @@ const connectionOf = (value: unknown, where: string): SsoConnection => {
       ...(scopes !== undefined && {
         scopes: Object.freeze([...(scopes as string[])]),
       }),
+      ...(trustEmail !== undefined && { trustEmail }),
       enabled,
     })
   }
@@ -360,7 +363,15 @@ const resolveOptions = (input: SsoOptions): ResolvedSsoOptions => {
  *     },
  *     resolveUser: async ({ connection, profile, existingUserId }) => {
  *       if (existingUserId) return { userId: existingUserId }
- *       if (!profile.email) throw ssoRejected('EMAIL_MISSING')
+ *       // Trust an address only when the IdP verified it, in the domain
+ *       // the tenant of the connection proved it owns.
+ *       if (!profile.email || !profile.emailVerified) {
+ *         throw ssoRejected('EMAIL_NOT_VERIFIED')
+ *       }
+ *       const tenant = await db.tenants.findByConnection(connection.id)
+ *       if (profile.email.split('@')[1] !== tenant.verifiedDomain) {
+ *         throw ssoRejected('FOREIGN_DOMAIN')
+ *       }
  *       const user = await db.users.upsertMember(connection.id, profile.email)
  *       return { userId: user.id, created: user.created }
  *     },

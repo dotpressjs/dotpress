@@ -26,6 +26,8 @@ const TOO_MANY = 'Too many requests (`TOO_MANY_REQUESTS`), with `Retry-After`.'
 const NOT_CONFIGURED = 'Unknown or disabled connection (`SSO_NOT_CONFIGURED`).'
 const CALLBACK_DESCRIPTION =
   'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), or `?error=<code>` (`OAUTH_STATE_INVALID` for an expired or already used state).'
+const CALLBACK_TOO_MANY =
+  'Too many callbacks without a valid state from the IP, IdP-initiated SAML responses included (`TOO_MANY_REQUESTS`), with `Retry-After`. The callbacks of valid flows are not counted.'
 
 /**
  * Name of the cookie of a flow: `__Host-` when the cookies are secure, so
@@ -171,10 +173,14 @@ export const registerSsoRoutes = (
     res: DotpressResponse,
     requestId: string
   ) => {
-    const limited = await limitRequest(rateLimits, res, [
-      ['sso-callback:ip', rateLimits?.sso.callbackIp ?? [], rateLimitIp(req)],
-    ])
-    if (limited) return limited
+    // Only the callbacks without a valid state count: a counter shared by
+    // the clients of one address never blocks a valid flow.
+    const onInvalidState = async () => {
+      const limited = await limitRequest(rateLimits, res, [
+        ['sso-callback:ip', rateLimits?.sso.callbackIp ?? [], rateLimitIp(req)],
+      ])
+      if (limited) throw limited
+    }
     const { cookies } = settings
     const name = ssoStateCookieName(cookies)
     const state = req.cookies[name]
@@ -188,6 +194,7 @@ export const registerSsoRoutes = (
         state,
         meta: requestMeta(req, requestId),
         trustedDeviceToken: trustedDeviceTokenOf(req, cookies, undefined),
+        onInvalidState,
       })
     } catch (error) {
       if (error instanceof SsoCallbackError) {
@@ -223,7 +230,7 @@ export const registerSsoRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Callback of an OpenID Connect connection',
-      responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
+      responses: { 302: CALLBACK_DESCRIPTION, 429: CALLBACK_TOO_MANY },
     },
     schema: (zod) => ({
       params: zod.object({ connectionId: zod.string() }),
@@ -242,7 +249,7 @@ export const registerSsoRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Assertion Consumer Service of a SAML connection (HTTP-POST)',
-      responses: { 303: CALLBACK_DESCRIPTION, 429: TOO_MANY },
+      responses: { 303: CALLBACK_DESCRIPTION, 429: CALLBACK_TOO_MANY },
     },
     schema: (zod) => ({
       params: zod.object({ connectionId: zod.string() }),

@@ -1,5 +1,6 @@
 import { unauthorizedError, type RouteGroup } from '@dotpress/core'
-import { authRouteError } from '../core/errors.js'
+import { authRouteError, routeErrorOf } from '../core/errors.js'
+import type { RevokedSession } from '../types.js'
 import {
   CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
@@ -22,7 +23,7 @@ export const registerLogoutRoute = (
       summary: 'Revoke the current session, or every session of the user',
       responses: {
         401: '`scope: "all"` without a valid refresh token or access token.',
-        403: CROSS_ORIGIN_RESPONSE,
+        403: `\`scope: "all"\` from an impersonation session (\`IMPERSONATION_FORBIDDEN\`). ${CROSS_ORIGIN_RESPONSE}`,
       },
     },
     schema: (z) => ({
@@ -47,12 +48,26 @@ export const registerLogoutRoute = (
       ) {
         return authRouteError('CROSS_ORIGIN_REQUEST')
       }
+      // A support agent ends the impersonation, not the sessions of the
+      // user.
+      if (scope === 'all' && session?.actor) {
+        return authRouteError('IMPERSONATION_FORBIDDEN')
+      }
 
       const context = { meta: requestMeta(req, requestId), logger }
       const refreshToken = cookieRefreshToken || req.body?.refreshToken
-      const revoked = refreshToken
-        ? await internal.refresh.revokeSession(refreshToken, { scope }, context)
-        : undefined
+      let revoked: RevokedSession | undefined
+      try {
+        revoked = refreshToken
+          ? await internal.refresh.revokeSession(
+              refreshToken,
+              { scope },
+              context
+            )
+          : undefined
+      } catch (error) {
+        return routeErrorOf(error)
+      }
 
       if (!revoked && session) {
         await internal.run(context, (provider, record) =>

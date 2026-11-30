@@ -13,7 +13,7 @@ import {
   type VirtualCreationOptions,
   type VirtualRequestOptions,
 } from '@dotpress/auth/testing'
-import { createMemoryLogger } from '@dotpress/testing'
+import { createMemoryLogger, type MemoryLogger } from '@dotpress/testing'
 import { createSaasApp } from '../src/app.ts'
 import { generateKeys } from '../src/config.ts'
 import { openDatabase, type Database } from '../src/db/database.ts'
@@ -84,6 +84,8 @@ export interface TestApi {
   db: Database
   tenants: TenantStore
   outbox: MessageOutbox
+  /** The log of the app. */
+  logger: MemoryLogger
   /** The invitations sent, oldest first. */
   invitations: InvitationMessage[]
   request(path: string, init?: RequestInit): Promise<Response>
@@ -162,6 +164,7 @@ export const startApp = async (
   const tenants = createTenantStore(db, createSecretCipher([SECRET_KEY]))
   const invitations: InvitationMessage[] = []
   const outbox = createMessageOutbox()
+  const logger = createMemoryLogger()
   const adapter = honoAdapter()
   const app = await createSaasApp({
     adapter,
@@ -187,7 +190,7 @@ export const startApp = async (
     oauthProviders: options.oauthProviders ?? [],
     ...(options.ssoFetch && { ssoFetch: options.ssoFetch }),
     passwordHasher,
-    logger: createMemoryLogger(),
+    logger,
   })
 
   const request = (path: string, init?: RequestInit) =>
@@ -259,6 +262,7 @@ export const startApp = async (
     db,
     tenants,
     outbox,
+    logger,
     invitations,
     request,
     call,

@@ -24,15 +24,17 @@ npm install
 ADMIN_PASSWORD='choose a long passphrase' npm run dev
 ```
 
-`npm run dev` sets `NODE_ENV=development`: the missing `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `AUTH_SECRET_KEY`, `API_URL` and `APP_URL` get development defaults, with a warning. Without it (`npm start`), they are required, and the URLs must be https. Behind a reverse proxy, `TRUSTED_PROXIES` lists its addresses: `X-Forwarded-For` then gives the client address. Google and GitHub sign-in turn on with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. The database is created in `data/saas-auth.db`. The README of the example lists every variable, and walks through the flows with `curl`.
+`npm run dev` sets `NODE_ENV=development`: the missing `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `AUTH_SECRET_KEY`, `API_URL` and `APP_URL` get development defaults, with a warning. Without it (`npm start`), they are required, and the URLs must be https. Behind a reverse proxy, `TRUSTED_PROXIES` lists its addresses or CIDR ranges: `X-Forwarded-For` then gives the client address. A malformed entry (`10.0.0.0/`, a prefix beyond 32 or 128) stops the startup. The IP rate limits count an IPv6 client per /64 network. Google and GitHub sign-in turn on with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. The database is created in `data/saas-auth.db`. The README of the example lists every variable, and walks through the flows with `curl`.
 
-The emails, with their links and codes, are printed in the console:
+The emails, with their links and codes, are printed in the console. The sign-up binds its verification link to the client with a PKCE pair: without the `codeVerifier`, the link verifies the address but removes the password, which someone else may have chosen:
 
 ```sh
+VERIFIER=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+CHALLENGE=$(printf %s "$VERIFIER" | openssl dgst -sha256 -binary | openssl base64 | tr '+/' '-_' | tr -d '=')
 curl -X POST localhost:3000/auth/sign-up -H 'content-type: application/json' \
-  -d '{"email":"ada@acme.com","password":"correct horse battery staple"}'
+  -d '{"email":"ada@acme.com","password":"correct horse battery staple","codeChallenge":"'$CHALLENGE'"}'
 curl -X POST localhost:3000/auth/email/verify -H 'content-type: application/json' \
-  -d '{"token":"<token of the link>"}'
+  -d '{"token":"<token of the link>","codeVerifier":"'$VERIFIER'"}'
 curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
   -d '{"username":"ada@acme.com","password":"correct horse battery staple"}'
 curl -X POST localhost:3000/orgs -H 'authorization: Bearer <accessToken>' -H 'content-type: application/json' \
@@ -78,11 +80,11 @@ Each organization may have one connection, whose id is the id of the organizatio
 ```ts file="<root>/../examples/saas-auth/src/sso.ts"
 ```
 
-An organization speaks for the domain it proved only. `POST /orgs` stores the domain unverified, and answers the TXT record to publish (`_dotpress-challenge.<domain>`); `POST /orgs/:orgId/domain/verify` reads it with `resolveTxt()` of `node:dns/promises`. Until then, `discover` does not route the domain, `PUT /orgs/:orgId/sso` answers `403 DOMAIN_NOT_VERIFIED`, and `resolveUser` refuses every login. The domains of public mailbox providers are refused. `resolveUser` also refuses an address the IdP did not verify (`email_verified` of OpenID Connect, `trustEmail` of a SAML connection), and adds an existing account to the organization only once that account verified its address.
+An organization speaks for the domain it proved only. `POST /orgs` stores the domain unverified, and answers the TXT record to publish (`_dotpress-challenge.<domain>`); `POST /orgs/:orgId/domain/verify` reads it with `resolveTxt()` of `node:dns/promises`. Until then, `discover` does not route the domain, `PUT /orgs/:orgId/sso` answers `403 DOMAIN_NOT_VERIFIED`, and `resolveUser` refuses every login. The domains of public mailbox providers are refused. `resolveUser` also refuses an address the IdP did not verify: `email_verified` of OpenID Connect, or `trustEmail` of the connection, for a SAML IdP and for an OpenID Connect IdP that sends no `email_verified` claim. An existing account of the domain that never verified its address joins the organization at the SSO login, and `@dotpress/auth` claims it: the password, sessions, passkeys, linked accounts and second factors set before are removed.
 
-`PUT /orgs/:orgId/sso` checks the connection as `createSso()` does, and the SAML certificates, before storing it; the client secret is encrypted with `AUTH_SECRET_KEY` (`src/secret-cipher.ts`, AES-256-GCM bound to the organization). `enforced: true` is refused (`409 SSO_NOT_TESTED`) until an owner logged in with the current connection: a broken connection would lock the whole domain out.
+`PUT /orgs/:orgId/sso` checks the connection as `createSso()` does, and the SAML certificates, before storing it; the client secret is encrypted with `AUTH_SECRET_KEY` (`src/secret-cipher.ts`, AES-256-GCM bound to the organization). A client secret that no longer opens (its key left `AUTH_SECRET_KEY`) makes the connection unavailable, with an error in the log: no SSO login, no enforcement, until an owner sets it again; the other logins of the domain go on. `enforced: true` is refused (`409 SSO_NOT_TESTED`) until an owner logged in with the current connection: a broken connection would lock the whole domain out. Enforcing a connection ends the sessions the addresses of the domain opened another way (password, magic link, passkey, social login), refresh tokens included. When an enforced connection breaks anyway, `npm run cli -- sso:unenforce <orgId>`, run on the server, lifts the enforcement (`unenforceSso()` of `src/db/maintenance.ts`, recorded in the audit log).
 
-The issuer of an OpenID Connect connection comes from the owners: the requests to the IdPs go through `createSafeFetch()`, which allows https only, to hosts whose every address is public, without redirects, within a timeout and a size limit:
+The issuer of an OpenID Connect connection comes from the owners: the requests to the IdPs go through `createSafeFetch()`, which allows https only, to hosts whose every address is public, without redirects, within a timeout and a size limit. It resolves the host once, and connects to the address it checked (a `lookup` of `node:https` answering it): a DNS answer that changes in between (DNS rebinding) cannot reach the private networks, and TLS still checks the certificate of the host name:
 
 ```ts file="<root>/../examples/saas-auth/src/safe-fetch.ts"
 ```
@@ -101,7 +103,6 @@ The organizations are reachable by their members only: the others get `404`, so 
 - Give the keys from the secrets of your platform, and replace the console provider of the mailer with the one of your email service.
 - The rate limit counters and the SAML replay store live in the database: every instance shares them. With another store, keep it [shared](/auth/passwords#a-shared-store). `src/db/maintenance.ts` deletes the expired rows every hour.
 - The queries of `src/db/provider.ts` are SQLite SQL: on PostgreSQL, port `json_each()`, `IS ?` and `rowid`, and give each transaction its own connection of the pool; MySQL also lacks `RETURNING`. Run the conformance suite on the port.
-- `createSafeFetch()` resolves the host of an IdP before connecting, and `fetch` resolves it again: an egress proxy that refuses the private networks closes that gap (DNS rebinding).
 - Go through the [security checklist](/auth/security).
 
 ## Learn more

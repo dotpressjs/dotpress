@@ -1,4 +1,4 @@
-import { iso, type Database } from './database.ts'
+import { iso, json, type Database } from './database.ts'
 
 /**
  * How long the revoked or expired records stay: longer than an access
@@ -48,5 +48,32 @@ export const pruneExpired = (db: Database, now = new Date()) =>
           cutoff
         ),
       ].reduce((total, count) => total + count, 0)
+    })
+  )
+
+/**
+ * The way out of a broken enforced SSO connection (its IdP is gone, its
+ * certificate expired): the addresses of the domain log in with their
+ * password again, and an owner fixes the connection. The connection stays.
+ * `npm run cli -- sso:unenforce <orgId>` runs it on the server; the audit
+ * log keeps it. False for an unknown organization, or one not enforced.
+ */
+export const unenforceSso = (db: Database, orgId: string, now = new Date()) =>
+  db.run(() =>
+    db.atomic(() => {
+      const changed =
+        db.write(
+          'UPDATE organizations SET sso_enforced = 0 WHERE id = ? AND sso_enforced = 1',
+          orgId
+        ) === 1
+      if (changed) {
+        db.write(
+          `INSERT INTO audit_events (type, user_id, session_id, occurred_at, data)
+           VALUES ('organization.sso_unenforced', NULL, NULL, ?, ?)`,
+          iso(now),
+          json({ orgId, by: 'maintenance' })
+        )
+      }
+      return changed
     })
   )

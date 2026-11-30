@@ -6,6 +6,7 @@ import {
   requireRecentAuth,
   requireRole,
   type Auth,
+  type SessionsService,
   type SsoConnection,
 } from '@dotpress/auth'
 import { createSso, ssoRejected } from '@dotpress/auth/sso'
@@ -85,6 +86,8 @@ export interface InvitationMessage {
 
 export interface OrgsRouterOptions {
   tenants: TenantStore
+  /** Ends the sessions an enforcement no longer allows. */
+  sessions: SessionsService
   /** Counters of the invitations and of the DNS checks. */
   rateLimits: RateLimitStore
   /** Reads the DNS records proving the domains. */
@@ -119,6 +122,8 @@ const toPublicOrganization = (org: Organization) => ({
         tested: org.ssoTestedAt !== null,
       }
     : null,
+  // The stored connection does not open: an owner sets it again.
+  ssoUnavailable: org.ssoUnavailable,
 })
 
 /** For the owners: the TXT record to publish, until the domain is proven. */
@@ -203,6 +208,7 @@ const requireOwner = (tenants: TenantStore) =>
 /** Organizations, their members, invitations, projects and SSO connection. */
 export const orgsRouter = ({
   tenants,
+  sessions,
   rateLimits,
   resolveTxt,
   sendInvitation,
@@ -438,6 +444,8 @@ export const orgsRouter = ({
 
   // The SSO connection decides who logs in for the domain: changing it
   // asks a proven domain, and a second factor verified within 10 minutes.
+  // Enforcing it ends the sessions the addresses of the domain opened
+  // another way, their refresh tokens included.
   org.defineRoute({
     method: 'put',
     path: '/sso',
@@ -455,6 +463,9 @@ export const orgsRouter = ({
             clientId: z.string().min(1),
             clientSecret: z.string().min(1),
             scopes: z.array(z.string()).optional(),
+            // The IdP verifies every address it sends, but sends no
+            // `email_verified` claim (an explicit `false` still refuses).
+            trustEmail: z.boolean().optional(),
             enabled: z.boolean().default(true),
           }),
           z.object({
@@ -508,6 +519,16 @@ export const orgsRouter = ({
         )
       }
       await tenants.configureSso(orgId, { connection, enforced, jit })
+      if (enforced) {
+        for (const userId of await tenants.listUserIdsByDomain(found.domain)) {
+          for (const session of await sessions.list(userId)) {
+            // An impersonation session belongs to the support staff.
+            if (session.method !== 'sso' && !session.actor) {
+              await sessions.revoke(session.id, 'sso_enforced')
+            }
+          }
+        }
+      }
       const updated = await tenants.findOrganization(orgId)
       return updated
         ? toPublicOrganization(updated)

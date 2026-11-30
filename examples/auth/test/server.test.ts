@@ -13,6 +13,7 @@ import {
   linkToken,
   PASSWORD,
   passwordHasher,
+  pkcePair,
   type Tokens,
 } from './support.ts'
 
@@ -53,10 +54,19 @@ const post = (
 
 /** Signs up, and verifies the email with the link received. */
 const signUp = async (email: string) => {
-  const res = await post('/auth/sign-up', { email, password: PASSWORD })
+  const { verifier, challenge } = pkcePair()
+  const res = await post('/auth/sign-up', {
+    email,
+    password: PASSWORD,
+    codeChallenge: challenge,
+  })
   expect(res.status).toBe(202)
   const token = await linkToken(outbox, email, 'verify-email')
-  expect((await post('/auth/email/verify', { token })).status).toBe(200)
+  const verified = await post('/auth/email/verify', {
+    token,
+    codeVerifier: verifier,
+  })
+  expect(verified.status).toBe(200)
 }
 
 it('signs up, and logs in with the tokens in the body', async () => {

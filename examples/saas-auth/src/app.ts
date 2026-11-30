@@ -53,7 +53,11 @@ export const createSaasApp = <TAdapter extends HttpAdapter>({
   resolveTxt = resolveTxtWithDns,
   ...options
 }: SaasAppOptions<TAdapter>) => {
-  const tenants = createTenantStore(db, createSecretCipher([options.secretKey]))
+  const tenants = createTenantStore(
+    db,
+    createSecretCipher([options.secretKey]),
+    logger
+  )
   const rateLimitStore = createSqlRateLimitStore(db)
   const auth = createAuthService({
     ...options,
@@ -71,6 +75,7 @@ export const createSaasApp = <TAdapter extends HttpAdapter>({
     routers: [
       orgsRouter({
         tenants,
+        sessions: auth.sessions,
         rateLimits: rateLimitStore,
         resolveTxt,
         sendInvitation,

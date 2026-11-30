@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { SsoConnection } from '@dotpress/auth'
+import type { Logger } from '@dotpress/core'
 import type { SecretCipher } from '../secret-cipher.ts'
 import { iso, isUniqueViolation, json, type Database } from './database.ts'
 import { normalizeEmail, type UserRow } from './provider.ts'
@@ -24,7 +25,13 @@ export interface Organization {
   domainChallenge: string | null
   /** When the domain was proven; null: a claim, trusted for nothing. */
   domainVerifiedAt: string | null
+  /** Undefined without a connection, or while it is unavailable. */
   sso: OrgSso | undefined
+  /**
+   * A connection is stored, but its client secret does not open (its key
+   * is gone): no SSO login, no enforcement, until an owner sets it again.
+   */
+  ssoUnavailable: boolean
   /** When an owner logged in with the current SSO connection. */
   ssoTestedAt: string | null
   createdAt: string
@@ -117,6 +124,8 @@ export interface TenantStore {
   createUser(input: NewUser): Promise<{ id: string }>
   findUserById(id: string): Promise<UserRow | undefined>
   findUserByEmail(email: string): Promise<UserRow | undefined>
+  /** The ids of the accounts whose address is in a domain. */
+  listUserIdsByDomain(domain: string): Promise<string[]>
   /**
    * Just-in-time provisioning of an SSO login: the account and its
    * membership, together.
@@ -176,40 +185,58 @@ export interface TenantStore {
  * The tables of the app: users (beside the auth flows), organizations,
  * memberships, invitations and projects. Every read and write goes through
  * `db.run()`, like the data provider. The client secrets of the SSO
- * connections are encrypted with `cipher`, bound to their organization.
+ * connections are encrypted with `cipher`, bound to their organization;
+ * `logger` reports the ones that no longer open.
  */
 export const createTenantStore = (
   db: Database,
-  cipher: SecretCipher
+  cipher: SecretCipher,
+  logger?: Logger
 ): TenantStore => {
   const secretContext = (orgId: string) => `sso-client-secret:${orgId}`
 
-  const toOrganization = (row: OrganizationRow): Organization => {
-    let sso: OrgSso | undefined
-    if (row.sso_connection) {
-      const stored = JSON.parse(row.sso_connection) as SsoConnection
-      sso = {
-        connection:
-          stored.protocol === 'oidc'
-            ? {
-                ...stored,
-                clientSecret: cipher.open(
-                  stored.clientSecret,
-                  secretContext(row.id)
-                ),
-              }
-            : stored,
-        enforced: row.sso_enforced === 1,
-        jit: row.sso_jit === 1,
+  /**
+   * The stored connection, its client secret decrypted; undefined when the
+   * secret does not open (its key left `AUTH_SECRET_KEY`, the row was
+   * altered): the connection is then unavailable, and the other logins of
+   * the domain go on.
+   */
+  const connectionOf = (
+    row: OrganizationRow,
+    stored: SsoConnection
+  ): SsoConnection | undefined => {
+    if (stored.protocol !== 'oidc') return stored
+    try {
+      return {
+        ...stored,
+        clientSecret: cipher.open(stored.clientSecret, secretContext(row.id)),
       }
+    } catch (error) {
+      logger?.error(
+        { err: error, orgId: row.id },
+        'The SSO client secret of an organization does not open: its connection is unavailable until an owner sets it again.'
+      )
+      return undefined
     }
+  }
+
+  const toOrganization = (row: OrganizationRow): Organization => {
+    const connection =
+      row.sso_connection === null
+        ? undefined
+        : connectionOf(row, JSON.parse(row.sso_connection) as SsoConnection)
     return {
       id: row.id,
       name: row.name,
       domain: row.domain,
       domainChallenge: row.domain_challenge,
       domainVerifiedAt: row.domain_verified_at,
-      sso,
+      sso: connection && {
+        connection,
+        enforced: row.sso_enforced === 1,
+        jit: row.sso_jit === 1,
+      },
+      ssoUnavailable: row.sso_connection !== null && connection === undefined,
       ssoTestedAt: row.sso_tested_at,
       createdAt: row.created_at,
     }
@@ -258,6 +285,20 @@ export const createTenantStore = (
           normalizeEmail(email)
         )
       ),
+
+    // The stored addresses are normalized (lowercase): the domain is their
+    // end, after the `@`.
+    listUserIdsByDomain: (domain) =>
+      db.run(() => {
+        const suffix = `@${domain.toLowerCase()}`
+        return db
+          .all<{ id: string }>(
+            'SELECT id FROM users WHERE substr(email, -length(?)) = ?',
+            suffix,
+            suffix
+          )
+          .map((row) => row.id)
+      }),
 
     createMember: (orgId, input) =>
       db.run(() =>

@@ -37,6 +37,7 @@ describe('organizations', () => {
         value: expect.stringMatching(/^dotpress-domain-verification=.{32}$/),
       },
       sso: null,
+      ssoUnavailable: false,
       role: 'owner',
     })
 

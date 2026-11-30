@@ -311,6 +311,52 @@ export const consumeLinkToken = async (
   return consumed
 }
 
+/** What a mailbox or a session may still hold for an account. */
+const PENDING_PURPOSES = [
+  'email_verification',
+  'password_reset',
+  'email_change',
+  'magic_link',
+  'login_handoff',
+  'mfa_challenge',
+] as const satisfies readonly VerificationPurpose[]
+
+/**
+ * Invalidates the links and challenges pending for a user: a credential
+ * change ends what was started before it.
+ */
+export const invalidatePendingTokens = async (
+  provider: DataProvider,
+  userId: string
+) => {
+  await provider.tokens?.invalidate({
+    userId,
+    purposes: PENDING_PURPOSES,
+    at: new Date(),
+  })
+}
+
+/**
+ * Gives an unverified account to the owner of its address, proven by a
+ * link or by a provider: the password and the sessions set before the
+ * proof are removed, and the pending links invalidated. Does nothing for
+ * a verified account. Runs in the step of the caller.
+ */
+export const claimUnverifiedAccount = async (
+  kit: Pick<AccountsKit, 'sessions'>,
+  provider: DataProvider,
+  record: RecordEvent,
+  account: AuthAccount
+) => {
+  if (account.emailVerified) return
+  const { userId } = account
+  if (account.hasPassword) await provider.users!.setPasswordHash!(userId, null)
+  await kit.sessions.revokeAll(provider, record, userId, 'account_claimed')
+  await invalidatePendingTokens(provider, userId)
+  await provider.users!.markEmailVerified!(userId, new Date())
+  await record({ type: 'user.email_verified', userId })
+}
+
 /** What the account services share. */
 export interface AccountsKit {
   readonly settings: ResolvedAuthOptions

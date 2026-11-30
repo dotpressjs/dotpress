@@ -37,7 +37,7 @@ admin.defineRoute({
 | `requireAuth` | `401` | — |
 | `requireRole(...roles)` | `401` | `403` without one of the roles |
 | `requireClient(...clientIds)` | `401` | `403` when the token was issued for another client, see [Clients](./clients) |
-| `requireRecentAuth({ maxAge })` | `401` | `403 REAUTHENTICATION_REQUIRED` when the session authenticated more than `maxAge` ago, with `data: { maxAgeSeconds, methods }` |
+| `requireRecentAuth({ maxAge })` | `401` | `403 REAUTHENTICATION_REQUIRED` when the session authenticated more than `maxAge` ago, with `data: { maxAgeSeconds, methods }`; `403 IMPERSONATION_FORBIDDEN` for an [impersonation](./sessions#impersonation) session, which cannot authenticate again |
 | `requireMfa({ maxAge? })` | `401` | `403 MFA_REQUIRED` when the session did not satisfy MFA (`mfa` in `amr`, or `mfaVerifiedAt` of its record), within `maxAge` when given |
 | `requireAuthMethod(...methods)` | `401` | `403` when the session started with another method (`password`, `token`, `impersonation`…) |
 | `forbidImpersonation` | `401` | `403 IMPERSONATION_FORBIDDEN` for an [impersonation](./sessions#impersonation) session |

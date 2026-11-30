@@ -74,7 +74,7 @@ if (!result.valid) return badRequestError('WEAK_PASSWORD', { rule: result.rule }
 
 ### Upgrading the hashes
 
-Implement the optional `updatePasswordHash(userId, passwordHash)` method of the data provider: at each successful login, a hash of a legacy hasher, or of the active one with other parameters, is replaced by a new one, computed from the password just verified. An error of the method is logged, and does not fail the login. Each upgrade emits a `password.rehashed` [event](./events).
+Implement the optional `updatePasswordHash(userId, passwordHash, previousHash)` method of the data provider: at each successful login, a hash of a legacy hasher, or of the active one with other parameters, is replaced by a new one, computed from the password just verified. It is a compare-and-set: store the new hash only while the stored one is still `previousHash`, the hash the login checked, so that a password reset or change made meanwhile is kept (`UPDATE … SET password_hash = $2 WHERE id = $1 AND password_hash = $3`). Without it, `users.setPasswordHash()` upgrades the hash, after the account is read again in the step. An error of the method is logged, and does not fail the login. Each upgrade emits a `password.rehashed` [event](./events).
 
 Raising the bcrypt cost then upgrades the users as they log in. To move from bcrypt to argon2id, keep bcrypt as a legacy hasher: it only verifies.
 
@@ -91,7 +91,7 @@ While old hashes remain, their accounts answer in another time than unknown user
 
 ## Account enumeration
 
-A failed login gets the same `401 INVALID_LOGIN` response, in the same time, whether the username is unknown, the account has no password, or the password is wrong: unknown users are checked against a dummy hash of the active hasher, computed at startup. An attacker cannot learn which usernames exist. Two things keep it effective:
+A failed login gets the same `401 INVALID_LOGIN` response, in the same time, whether the username is unknown, the account has no password, or the password is wrong: a login runs the same number of hash checks for every user (the Unicode normalization included), and unknown users are checked against a dummy hash of the active hasher, computed at startup. An attacker cannot learn which usernames exist. Two things keep it effective:
 
 - the active hasher must match the hashes in your database (its cost, its parameters);
 - `onLoginFailed` must do the same work whatever the `errorType`: do not update the user row only on `invalid_password`.
@@ -136,10 +136,10 @@ createAuth({
 })
 ```
 
-A counter that crosses its limit emits a `login.locked` [event](./events).
+A counter that crosses its limit emits a `login.locked` [event](./events). A request already refused by one limit adds nothing to the other counters.
 
 :::warning Behind a proxy
-The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, Hono `getIp`): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
+The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, the `getIp` option of the adapter): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. The IP limits always count: the requests without client address share one `unknown` counter, and the loopback addresses one counter each. The first request without client address, or from a loopback address, logs a warning. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
 :::
 
 ### Other routes
@@ -148,14 +148,16 @@ The same store counts the other routes, with their own groups. They answer `429 
 
 | Group | Default | Counts |
 | --- | --- | --- |
-| `signUp.ip` | 5 per hour | sign-ups |
+| `signUp.ip`, `signUp.email` | 5 per hour, 3 per hour per address | sign-ups |
 | `emailRequests.email`, `emailRequests.ip` | 3 and 10 per hour | the requests that send a link: verification resend, forgotten password, email change, magic link |
 | `tokenChecks.ip` | 10 per 15 minutes | the checks of a link or a code: email verification, password reset, email change confirmation, magic link, handoff code, MFA challenge, passkey login |
 | `stepUp.user` | 10 failures per 15 minutes | wrong current passwords and codes: password change, email change, [step-up](./step-up) |
 | `mfa.sendCode` | 5 per 15 minutes per user | codes sent by email or SMS: [MFA](./mfa), step-up, enrollment |
+| `mfa.verify` | 10 failures per 15 minutes per user | wrong second factors: `/auth/mfa/verify`, `/auth/step-up` |
+| `mfa.enrollIp`, `mfa.phoneNumber` | 10 per hour per IP address, 3 per hour per number | enrollments of a factor (`POST /auth/mfa/factors`), and of a phone number |
 | `passkeys.ip` | 30 per 15 minutes | [passkey](./passkeys) login challenges |
-| `oauth.ip` | 30 per 15 minutes | [social login](./oauth) flows started |
-| `sso.ip` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries |
+| `oauth.ip`, `oauth.callbackIp` | 30 per 15 minutes | [social login](./oauth) flows started, callbacks per IP address |
+| `sso.ip`, `sso.callbackIp` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries, callbacks per IP address |
 
 ### A shared store
 

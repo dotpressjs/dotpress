@@ -45,7 +45,7 @@ Every event has a `type`, an `occurredAt` date, and when they apply, `userId`, `
 | `password.rehashed` | `fromHasher`, `toHasher`: a hash upgraded at login |
 | `session.created` | `method` (`password`, `magic_link`, `passkey`, `oauth`, `sso`, `impersonation`, or `token` for `generateTokensForUser()` without method), `amr`, `actorId` for an impersonation, `expiresAt` with an absolute timeout |
 | `session.revoked` | `reason` (`logout`, `user_revoked`, `token_reuse`, `account_disabled`, `admin`, `impersonation_ended`…) |
-| `session.revoked_all` | `reason` (`logout_all`, `revoked_others`, `admin` by `revokeUserSessions()`, `account_disabled`…), with the sessions store `count` and `exceptSessionId` |
+| `session.revoked_all` | `reason` (`logout_all`, `revoked_others`, `admin` by `revokeUserSessions()`, `account_disabled`, `password_changed`, `password_reset`, `email_changed`, `email_verified`, `account_claimed`, `mfa_enabled`…), with the sessions store `count` and `exceptSessionId` |
 | `session.token_reuse_detected` | `accessTokenId`: a used refresh token came back, its session is revoked |
 | `user.signed_up` | `method`: an account created by [sign-up](./sign-up), with `provider` for a [social login](./oauth) or an [SSO](./sso) login (`sso:<connectionId>`) |
 | `user.email_verified` | — |

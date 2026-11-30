@@ -16,7 +16,7 @@ import type { ResolvedCookieOptions } from '../types.js'
 import { limitRequest } from './accounts.js'
 import {
   ROUTE_META,
-  clientIp,
+  rateLimitIp,
   requestMeta,
   trustedDeviceTokenOf,
   type RouteContext,
@@ -25,11 +25,14 @@ import {
 const TOO_MANY = 'Too many requests (`TOO_MANY_REQUESTS`), with `Retry-After`.'
 const NOT_CONFIGURED = 'Unknown or disabled connection (`SSO_NOT_CONFIGURED`).'
 const CALLBACK_DESCRIPTION =
-  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), or `?error=<code>`.'
+  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), or `?error=<code>` (`OAUTH_STATE_INVALID` for an expired or already used state).'
 
-/** Name of the cookie of a flow; `__Secure-` when the cookies are secure. */
+/**
+ * Name of the cookie of a flow: `__Host-` when the cookies are secure, so
+ * that a sibling subdomain cannot plant its own state.
+ */
 export const ssoStateCookieName = (cookies: ResolvedCookieOptions) =>
-  cookies.secure ? '__Secure-dotpress_sso_state' : 'dotpress_sso_state'
+  cookies.secure ? '__Host-dotpress_sso_state' : 'dotpress_sso_state'
 
 /** String values of a query or a form. */
 const parametersOf = (values: Record<string, unknown>) => {
@@ -74,7 +77,7 @@ export const registerSsoDiscoverRoute = (
     }),
     handler: async ({ req, res }) => {
       const limited = await limitRequest(rateLimits, res, [
-        ['sso:ip', rateLimits?.sso.ip ?? [], clientIp(req)],
+        ['sso:ip', rateLimits?.sso.ip ?? [], rateLimitIp(req)],
       ])
       if (limited) return limited
       const discovery = await sso.discover(req.body.email)
@@ -100,15 +103,16 @@ export const registerSsoRoutes = (
     ...(settings.handoff ? (['body'] as const) : []),
   ]
 
-  /** SAML posts the response cross-site: its cookie must be `SameSite=None`. */
+  /**
+   * SAML posts the response cross-site: its cookie must be `SameSite=None`.
+   * Host-only on path `/`, as `__Host-` asks.
+   */
   const stateCookie = (protocol: SsoConnection['protocol']) => {
-    const { cookies } = settings
     const crossSite = protocol === 'saml'
     return {
       httpOnly: true,
-      secure: cookies.secure || crossSite,
-      domain: cookies.domain,
-      path: cookies.refreshTokenPath,
+      secure: settings.cookies.secure || crossSite,
+      path: '/',
       sameSite: crossSite ? ('none' as const) : ('lax' as const),
     }
   }
@@ -122,6 +126,7 @@ export const registerSsoRoutes = (
         summary: 'Start a login with a single sign-on connection',
         responses: {
           302: 'Redirects to the identity provider.',
+          400: 'Missing or invalid `codeChallenge` in `mode: body` (`CODE_CHALLENGE_REQUIRED`, see `handoff.pkce`).',
           404: NOT_CONFIGURED,
           429: TOO_MANY,
         },
@@ -136,7 +141,7 @@ export const registerSsoRoutes = (
       }),
       handler: async ({ req, res }) => {
         const limited = await limitRequest(rateLimits, res, [
-          ['sso:ip', rateLimits?.sso.ip ?? [], clientIp(req)],
+          ['sso:ip', rateLimits?.sso.ip ?? [], rateLimitIp(req)],
         ])
         if (limited) return limited
         try {
@@ -166,6 +171,10 @@ export const registerSsoRoutes = (
     res: DotpressResponse,
     requestId: string
   ) => {
+    const limited = await limitRequest(rateLimits, res, [
+      ['sso-callback:ip', rateLimits?.sso.callbackIp ?? [], rateLimitIp(req)],
+    ])
+    if (limited) return limited
     const { cookies } = settings
     const name = ssoStateCookieName(cookies)
     const state = req.cookies[name]
@@ -214,7 +223,7 @@ export const registerSsoRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Callback of an OpenID Connect connection',
-      responses: { 302: CALLBACK_DESCRIPTION },
+      responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
     },
     schema: (zod) => ({
       params: zod.object({ connectionId: zod.string() }),
@@ -233,7 +242,7 @@ export const registerSsoRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Assertion Consumer Service of a SAML connection (HTTP-POST)',
-      responses: { 303: CALLBACK_DESCRIPTION },
+      responses: { 303: CALLBACK_DESCRIPTION, 429: TOO_MANY },
     },
     schema: (zod) => ({
       params: zod.object({ connectionId: zod.string() }),

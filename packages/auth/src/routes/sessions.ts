@@ -1,7 +1,15 @@
 import type { Middleware, RouteGroup } from '@dotpress/core'
 import { authRouteError } from '../core/errors.js'
-import { requireAuth, requireRecentAuth } from '../middlewares.js'
+import {
+  forbidImpersonation,
+  requireAuth,
+  requireRecentAuth,
+} from '../middlewares.js'
 import { ROUTE_META, requestMeta, type RouteContext } from './shared.js'
+
+/** An impersonation session neither sees nor ends the user's sessions. */
+const IMPERSONATION_FORBIDDEN =
+  'Impersonation session (`IMPERSONATION_FORBIDDEN`).'
 
 /** Authentication age required by `POST /sessions/revoke-others`. */
 const REVOKE_OTHERS_MAX_AGE = '10m'
@@ -16,8 +24,9 @@ export const registerListSessionsRoute = (
     meta: {
       ...ROUTE_META,
       summary: 'Active sessions of the user, the current one flagged',
+      responses: { 403: IMPERSONATION_FORBIDDEN },
     },
-    middlewares: [requireAuth],
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (z) => ({
       response: z.array(
         z.object({
@@ -70,10 +79,11 @@ export const registerRevokeSessionRoute = (
       ...ROUTE_META,
       summary: 'Revoke a session of the user',
       responses: {
+        403: IMPERSONATION_FORBIDDEN,
         404: 'Unknown session, or session of another user (`SESSION_NOT_FOUND`).',
       },
     },
-    middlewares: [requireAuth],
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (z) => ({ response: z.object({ success: z.boolean() }) }),
     handler: async ({ req, auth, logger, requestId }) => {
       const { sessionId } = req.params
@@ -113,10 +123,10 @@ export const registerRevokeOtherSessionsRoute = (
       ...ROUTE_META,
       summary: 'Revoke every session of the user but the current one',
       responses: {
-        403: 'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), unless `session.revokeOthersRequiresRecentAuth` is `false`.',
+        403: `Authentication older than 10 minutes (\`REAUTHENTICATION_REQUIRED\`), unless \`session.revokeOthersRequiresRecentAuth\` is \`false\`. ${IMPERSONATION_FORBIDDEN}`,
       },
     },
-    middlewares: [requireAuth, ...recentAuth],
+    middlewares: [requireAuth, forbidImpersonation, ...recentAuth],
     schema: (z) => ({ response: z.object({ success: z.boolean() }) }),
     handler: async ({ req, auth, logger, requestId }) => {
       await internal.run(

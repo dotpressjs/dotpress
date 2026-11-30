@@ -352,6 +352,7 @@ export const createAuth = <const O extends AuthOptions>(
       flow,
       tokens,
       passwords,
+      sessions,
     })
   const kit: AccountsKit = {
     settings,

@@ -11,12 +11,15 @@ import { sha256 } from '../core/secrets.js'
 import type { LoginFailedEvent, ResolvedRateLimits } from '../types.js'
 import type * as zod from 'zod'
 import {
+  CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
   bodyTokens,
   clientIp,
   issuedExpiration,
   loginResponse,
   mfaRequired,
+  rateLimitIp,
+  refuseCrossOriginCookieMode,
   requestMeta,
   trustedDeviceTokenOf,
   type RouteContext,
@@ -39,10 +42,10 @@ const loginCounters = async (
       `${normalized}\n${ipAddress}`
     ),
     countersOf('login:username', limits.username, normalized),
-    // Without address (local requests), there is no client to count.
-    countersOf('login:ip', ipAddress ? limits.ip : [], ipAddress),
+    countersOf('login:ip', limits.ip, ipAddress),
   ])
-  return { usernameAndIp, all: [...usernameAndIp, ...perUsername, ...perIp] }
+  // The IP first: a client over its limit creates no counter of a username.
+  return { usernameAndIp, all: [...perIp, ...usernameAndIp, ...perUsername] }
 }
 
 /** `POST /login`: password login. */
@@ -64,7 +67,7 @@ export const registerLoginRoute = (
       summary: 'Log in with a username and a password',
       responses: {
         401: 'Invalid credentials (`INVALID_LOGIN`).',
-        403: 'Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`), or no second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`).',
+        403: `Valid credentials, suspended or disabled account (\`ACCOUNT_SUSPENDED\`, \`ACCOUNT_DISABLED\`), rejected by \`beforeSession\` (\`SESSION_REJECTED\`, \`data.reason\`), or no second factor while \`mfa.required\` asks one (\`MFA_ENROLLMENT_REQUIRED\`). ${CROSS_ORIGIN_RESPONSE}`,
         429: 'Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header.',
       },
     },
@@ -87,6 +90,8 @@ export const registerLoginRoute = (
     }),
     handler: async ({ req, res, logger, requestId }) => {
       const { username, password, clientId, mode } = req.body
+      const crossOrigin = await refuseCrossOriginCookieMode(auth, req, mode)
+      if (crossOrigin) return crossOrigin
       const event = {
         username,
         clientId: clientId ?? '',
@@ -111,7 +116,7 @@ export const registerLoginRoute = (
       // are counted first (atomic increment), so that parallel attempts
       // cannot pass before the counters are updated.
       const counters = rateLimits
-        ? await loginCounters(rateLimits.login, username, event.ipAddress)
+        ? await loginCounters(rateLimits.login, username, rateLimitIp(req))
         : noCounters
       const { retryAfter, crossed } = rateLimits
         ? await countAttempt(rateLimits.store, counters.all)
@@ -248,16 +253,36 @@ export const registerLoginRoute = (
 
       await settings.onLoginSuccess?.({ ...event, userId: user.userId })
 
-      // Upgrades a hash of a legacy hasher, or with other parameters.
-      const storeHash = (provider: typeof dataProvider) =>
-        provider.updatePasswordHash?.bind(provider) ??
-        provider.users?.setPasswordHash?.bind(provider.users)
-      if (storeHash(dataProvider) && user.passwordHash) {
+      // Upgrades a hash of a legacy hasher, or with other parameters, only
+      // while the stored hash is the one checked (compare-and-set): a reset
+      // or a change made meanwhile is kept.
+      const previousHash = user.passwordHash
+      const users = dataProvider.users
+      if (
+        previousHash &&
+        (dataProvider.updatePasswordHash ||
+          (users?.setPasswordHash && users.findAccount))
+      ) {
         try {
-          const upgrade = await passwords.rehash(password, user.passwordHash)
+          const upgrade = await passwords.rehash(password, previousHash)
           if (upgrade) {
             await run(context, async (provider, record) => {
-              await storeHash(provider)!(user.userId, upgrade.hash)
+              if (provider.updatePasswordHash) {
+                await provider.updatePasswordHash(
+                  user.userId,
+                  upgrade.hash,
+                  previousHash
+                )
+              } else {
+                // Read again in the step: the provider has no
+                // compare-and-set.
+                const account = await provider.users!.findAccount!(user.userId)
+                if (account?.passwordHash !== previousHash) return
+                await provider.users!.setPasswordHash!(
+                  user.userId,
+                  upgrade.hash
+                )
+              }
               await record({
                 type: 'password.rehashed',
                 userId: user.userId,

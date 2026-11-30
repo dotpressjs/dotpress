@@ -28,6 +28,11 @@ export interface SamlSsoConnection {
   wantAssertionsSigned?: boolean
   /** Accepts responses without AuthnRequest (IdP-initiated). Defaults to `false`. */
   allowIdpInitiated?: boolean
+  /**
+   * The IdP verifies the addresses it sends: the profile has
+   * `emailVerified: true` with an email. Defaults to `false`.
+   */
+  trustEmail?: boolean
   enabled: boolean
 }
 
@@ -35,11 +40,14 @@ export type SsoConnection = OidcSsoConnection | SamlSsoConnection
 
 /** The user of an assertion or an ID token. */
 export interface SsoProfile {
-  /** `sub` (OIDC) or `NameID` (SAML). */
+  /** `sub` (OIDC) or a persistent `NameID` (SAML; transient ones are refused). */
   subject: string
   /** Normalized by Dotpress: trimmed, lowercase. */
   email: string | undefined
-  /** OIDC: `email_verified`. SAML: `true` with an email (the IdP is trusted). */
+  /**
+   * OIDC: `email_verified`. SAML: `true` with an email when the
+   * connection has `trustEmail`.
+   */
   emailVerified: boolean
   name: string | undefined
   /** ID token claims, or SAML attributes. */
@@ -116,7 +124,7 @@ export interface SsoResolvedUser {
 export interface ResolvedSsoOptions {
   /** IdP MFA counts as MFA (`amr` gets `mfa`). */
   trustIdpMfa: boolean
-  /** SAML assertion IDs; `undefined`: the store of `rateLimits`. */
+  /** SAML assertion IDs: required with a SAML protocol. */
   replayStore: RateLimitStore | undefined
   /**
    * Public URL of the auth routes (`https://api.example.com/auth`): the

@@ -50,6 +50,22 @@ const OPTIONS = [
 const SUCCESS = 'urn:oasis:names:tc:SAML:2.0:status:Success'
 const BEARER = 'urn:oasis:names:tc:SAML:2.0:cm:bearer'
 const EMAIL_FORMAT = 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress'
+const TRANSIENT_FORMAT = 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient'
+
+/** Signature algorithms accepted on a response: SHA-256 and stronger. */
+const SIGNATURE_ALGORITHMS: readonly string[] = [
+  'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+  'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384',
+  'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512',
+  'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1',
+]
+
+/** Digest algorithms accepted on a response: SHA-256 and stronger. */
+const DIGEST_ALGORITHMS: readonly string[] = [
+  'http://www.w3.org/2001/04/xmlenc#sha256',
+  'http://www.w3.org/2001/04/xmldsig-more#sha384',
+  'http://www.w3.org/2001/04/xmlenc#sha512',
+]
 
 const EMAIL_ATTRIBUTES = [
   'email',
@@ -210,6 +226,36 @@ const parseElements = (xml: string): XmlElement => {
   return root
 }
 
+const childNamed = (element: XmlElement, name: string) =>
+  element.children.filter((child) => child.name === name)
+
+/**
+ * Refuses a response with a signature in SHA-1 (or another algorithm
+ * outside the lists), which node-saml would verify: every signature of
+ * the document signs and digests with SHA-256 or stronger.
+ */
+const checkAlgorithms = (element: XmlElement): void => {
+  if (element.name === 'Signature') {
+    const signedInfo = childNamed(element, 'SignedInfo')[0]
+    const method = signedInfo && childNamed(signedInfo, 'SignatureMethod')[0]
+    const references = signedInfo ? childNamed(signedInfo, 'Reference') : []
+    if (
+      !SIGNATURE_ALGORITHMS.includes(method?.attributes.get('Algorithm') ?? '')
+    ) {
+      throw invalid('Signature algorithm weaker than SHA-256')
+    }
+    for (const reference of references) {
+      const digest = childNamed(reference, 'DigestMethod')[0]
+      if (
+        !DIGEST_ALGORITHMS.includes(digest?.attributes.get('Algorithm') ?? '')
+      ) {
+        throw invalid('Digest algorithm weaker than SHA-256')
+      }
+    }
+  }
+  for (const child of element.children) checkAlgorithms(child)
+}
+
 /** A node of the xml2js tree of node-saml: `$` attributes, `_` text. */
 type XmlJsNode = Record<string, unknown>
 
@@ -280,9 +326,13 @@ const samlConnectionOf = (connection: SsoConnection): SamlSsoConnection => {
 const checkAssertion = (
   profile: Profile | null,
   urls: SsoUrls,
-  requestId: string | undefined,
-  clockSkewMs: number
+  input: {
+    requestId: string | undefined
+    clockSkewMs: number
+    trustEmail: boolean
+  }
 ): { profile: SsoProfile; assertionId: string; expiresAt: Date } => {
+  const { requestId, clockSkewMs } = input
   const parsed = profile?.getAssertion?.()
   const assertion = isXmlJsNode(parsed?.Assertion)
     ? parsed.Assertion
@@ -320,6 +370,10 @@ const checkAssertion = (
   if (typeof profile.nameID !== 'string' || profile.nameID === '') {
     throw invalid('No NameID')
   }
+  // A transient NameID changes at each login: it cannot name an identity.
+  if (profile.nameIDFormat === TRANSIENT_FORMAT) {
+    throw invalid('Transient NameID: the IdP must send a persistent subject')
+  }
   const attributes: Record<string, unknown> = isXmlJsNode(profile.attributes)
     ? { ...profile.attributes }
     : {}
@@ -342,7 +396,8 @@ const checkAssertion = (
     profile: {
       subject: profile.nameID,
       email,
-      emailVerified: email !== undefined,
+      // Only an IdP that verifies the addresses vouches for them.
+      emailVerified: email !== undefined && input.trustEmail,
       name: nameOf(attributes),
       attributes,
       mfa,
@@ -512,6 +567,7 @@ export const createSamlProtocol = (
           Buffer.from(encoded, 'base64').toString('utf8')
         )
         if (envelope.name !== 'Response') throw invalid('Not a Response')
+        checkAlgorithms(envelope)
         const status = envelope.children
           .find((child) => child.name === 'Status')
           ?.children.find((child) => child.name === 'StatusCode')
@@ -532,7 +588,11 @@ export const createSamlProtocol = (
         const { profile } = await new SAML(
           configOf(saml, urls)
         ).validatePostResponseAsync({ SAMLResponse: encoded })
-        return checkAssertion(profile, urls, requestId, clockSkewMs)
+        return checkAssertion(profile, urls, {
+          requestId,
+          clockSkewMs,
+          trustEmail: saml.trustEmail === true,
+        })
       })
       if (!(await remember(`saml:${saml.id}:${assertionId}`, expiresAt))) {
         throw invalid('Replayed assertion')

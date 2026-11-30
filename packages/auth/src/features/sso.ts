@@ -18,11 +18,6 @@ export const ssoFeature: AuthFeature<SsoFeature> = {
         'createAuth(): sso requires redirects.allowed (the pages the flows end on).'
       )
     }
-    if (!sso.options.replayStore && !settings.rateLimits) {
-      throw new TypeError(
-        'createAuth(): sso requires a replay store for the SAML assertions: createSso({ replayStore }), or rateLimits.'
-      )
-    }
     return sso
   },
   stores: () => [
@@ -32,6 +27,9 @@ export const ssoFeature: AuthFeature<SsoFeature> = {
     'identities.update',
     'identities.delete',
     'users.findAccount',
+    // A login linked to an existing account claims it when unverified.
+    'users.setPasswordHash',
+    'users.markEmailVerified',
   ],
   routes: {
     ssoDiscover: registerSsoDiscoverRoute,

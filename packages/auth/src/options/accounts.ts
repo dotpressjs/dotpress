@@ -165,10 +165,12 @@ export const resolveSignUp = (
     )
   }
   const required = emailVerification?.required ?? false
+  // With a verification, the session starts once the address is proven:
+  // a session opened before belongs to whoever typed the address.
   const autoLogin = optionalBoolean(
     'signUp.autoLogin',
     options.autoLogin,
-    !required
+    emailVerification === undefined
   )
   if (autoLogin && required) {
     throw new TypeError(

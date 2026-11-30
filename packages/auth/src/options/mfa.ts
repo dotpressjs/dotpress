@@ -80,6 +80,18 @@ const codeOptions = (
   )
 }
 
+const resolveSms = (value: MfaOptions['sms']) => {
+  const options = subOptions('mfa.sms', value, ['ttl', 'allow'])
+  if (!options) return undefined
+  if (options.allow !== undefined && typeof options.allow !== 'function') {
+    throw new TypeError('createAuth(): mfa.sms.allow must be a function.')
+  }
+  return {
+    ttl: wholeSeconds('mfa.sms.ttl', options.ttl ?? '10m', 60),
+    allow: options.allow,
+  }
+}
+
 export const resolveMfa = (
   input: MfaOptions | undefined
 ): ResolvedMfaOptions | undefined => {
@@ -117,7 +129,7 @@ export const resolveMfa = (
     required,
     totp: resolveTotp(input.totp),
     email: codeOptions('mfa.email', input.email),
-    sms: codeOptions('mfa.sms', input.sms),
+    sms: resolveSms(input.sms),
     recoveryCodes: recoveryCodes && {
       count: positiveInteger(
         'mfa.recoveryCodes.count',

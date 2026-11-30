@@ -130,6 +130,17 @@ export type AuthMessage =
       expiresAt: Date
     }
   | {
+      /**
+       * Sent to the current address when a change is requested
+       * (`emailChange.notifyOldAddress`): the owner of the mailbox learns
+       * it before the change is confirmed.
+       */
+      type: 'email_change_requested'
+      to: string
+      userId: string
+      newEmail: string
+    }
+  | {
       /** Sent to the old address once the change is confirmed. */
       type: 'email_changed'
       to: string
@@ -234,8 +245,11 @@ export interface SignUpOptions {
   /** Fields of the sign-up besides `email` and `password`, given to `users.create()`. */
   schema?: (zod: typeof z) => Record<string, z.ZodType>
   /**
-   * Starts a session at sign-up. Defaults to `true`, and is not allowed
-   * with `emailVerification.required`.
+   * Starts a session at sign-up. Defaults to `true` without
+   * `emailVerification`, `false` with it, and is not allowed with
+   * `emailVerification.required`. The answer of a new address
+   * (`authenticated`) then differs from the one of an existing account
+   * (`accepted`): it reveals which addresses have an account.
    */
   autoLogin?: boolean
 }
@@ -264,7 +278,11 @@ export interface PasswordResetOptions {
 export interface EmailChangeOptions {
   /** Lifetime of the links. Defaults to 1 hour. */
   ttl?: Duration
-  /** Notifies the old address once the change is confirmed. Defaults to `true`. */
+  /**
+   * Notifies the current address when a change is requested
+   * (`email_change_requested`), and once it is confirmed
+   * (`email_changed`). Defaults to `true`.
+   */
   notifyOldAddress?: boolean
   /** Revokes every session of the user. Defaults to `true`. */
   revokeSessions?: boolean
@@ -301,7 +319,7 @@ export interface MagicLinkOptions {
   /**
    * Sends a link to unknown addresses too: the account is created
    * (`users.create()`, verified) when the link is used. Defaults to
-   * `false`.
+   * `false`. No account is created while `signUp.mode` is `'closed'`.
    */
   signUp?: boolean
 }

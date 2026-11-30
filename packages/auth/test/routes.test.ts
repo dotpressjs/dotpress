@@ -553,10 +553,16 @@ describe('auth routes', () => {
         settings: { password: { hasher: createBcryptHasher({ rounds: 5 }) } },
       })
       const updatePasswordHash = vi.spyOn(store.provider, 'updatePasswordHash')
+      const previousHash = store.users.get('u1')!.passwordHash!
 
       expect((await login(fetch)).res.status).toBe(200)
       const upgraded = store.users.get('u1')!.passwordHash!
-      expect(updatePasswordHash).toHaveBeenCalledWith('u1', upgraded)
+      // Compare-and-set on the hash the login checked.
+      expect(updatePasswordHash).toHaveBeenCalledWith(
+        'u1',
+        upgraded,
+        previousHash
+      )
       expect(upgraded).toMatch(/^\$2[aby]\$05\$/)
       await expect(auth.passwords.verify('secret', upgraded)).resolves.toBe(
         true

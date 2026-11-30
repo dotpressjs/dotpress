@@ -15,11 +15,7 @@ import type { RecordEvent, RunStep, StepContext } from './events.js'
 import { ALGORITHM, verifyWithKeys, type ImportedKeys } from './keys.js'
 import { sha256 } from './secrets.js'
 import type { SessionService } from './session-service.js'
-import {
-  nowInSeconds,
-  sessionClaimsOf,
-  type SessionPolicy,
-} from './sessions.js'
+import { sessionClaimsOf, type SessionPolicy } from './sessions.js'
 import { ACCESS_TOKEN_TYPE, type TokenService } from './tokens.js'
 
 export interface RefreshService {
@@ -177,7 +173,9 @@ export const createRefreshService = (
       }
       const session = sessionClaimsOf(claims, {
         sub: userId,
-        auth_time: claimedAuthTime ?? nowInSeconds(),
+        // A session of a token without it (V1) started at an unknown time:
+        // never a recent authentication.
+        auth_time: claimedAuthTime ?? 0,
         client_id: clientId,
       })
       const end = sessions.end(session)

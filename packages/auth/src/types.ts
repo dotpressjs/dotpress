@@ -170,6 +170,7 @@ export interface SessionStore {
   find(sessionId: string): Promise<StoredSession | undefined>
   /** Active sessions of a user (not revoked, not ended), newest first. */
   listByUser(userId: string): Promise<StoredSession[]>
+  /** Changes the fields of `patch`: the other fields keep their value. */
   update(
     sessionId: string,
     patch: {
@@ -187,7 +188,8 @@ export interface SessionStore {
   ): Promise<boolean>
   /**
    * Revokes the active sessions of a user, but `exceptSessionId`. Returns
-   * the identifiers of the sessions revoked.
+   * the identifiers of the sessions revoked. Atomic: parallel calls report
+   * each session once.
    */
   revokeByUser(
     userId: string,
@@ -226,16 +228,22 @@ export interface UserStore {
   /**
    * Creates an account at sign-up, inside the transaction of the step:
    * consume an invitation, record consents there. Throw
-   * `signUpRejected(reason)` to reject the sign-up.
+   * `signUpRejected(reason)` to reject the sign-up. Throws when another
+   * account uses the address, whatever its case (unique constraint): of
+   * parallel sign-ups with one address, one creates the account.
    */
   create?(user: NewUser, meta: RequestMeta): Promise<{ userId: string }>
-  /** Marks the email verified, and activates an `unverified` account. */
+  /**
+   * Marks the email verified, and activates an `unverified` account. A
+   * `suspended` or `disabled` account keeps its status.
+   */
   markEmailVerified?(userId: string, at: Date): Promise<void>
   /** Stores the password hash of a user (reset, change); `null` removes it. */
   setPasswordHash?(userId: string, passwordHash: string | null): Promise<void>
   /**
-   * Changes the email of a user, verified. Atomic: `'taken'` when another
-   * account uses it (unique constraint).
+   * Changes the email of a user, verified. A `suspended` or `disabled`
+   * account keeps its status. Atomic: `'taken'` when another account uses
+   * it (unique constraint).
    */
   setEmail?(userId: string, email: string): Promise<'updated' | 'taken'>
 }
@@ -581,7 +589,9 @@ export interface DataProvider {
   findUserById(userId: string): Promise<AuthUser | undefined>
   findUserIdentifiers(username: string): Promise<UserIdentifiers | undefined>
   /**
-   * Optional. Whether a session (the `sid` claim) was revoked.
+   * Optional. Whether a session (the `sid` claim) was revoked:
+   * `revokeSessionTokens()`, and `sessions.revoke()` or
+   * `sessions.revokeByUser()` with the sessions store, make it `true`.
    * When defined, it is checked on every authenticated request, so that
    * the access tokens of a revoked session (logout, refresh token reuse,
    * password change) stop working at once, instead of at their expiry.
@@ -606,10 +616,11 @@ export interface DataProvider {
   ): Promise<void>
   /**
    * Optional. Runs `fn` in a transaction of the database, with a data
-   * provider bound to it. Dotpress runs each step that writes several
-   * records (refresh token rotation, logout, events) through it, and makes
-   * every call of the step on the provider it receives. Without it, each
-   * method must be atomic on its own.
+   * provider bound to it: every store of that provider writes in the
+   * transaction, and a failed `fn` leaves none of its writes. Dotpress runs
+   * each step that writes several records (refresh token rotation, logout,
+   * events) through it, and makes every call of the step on the provider
+   * it receives. Without it, each method must be atomic on its own.
    */
   transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
   /**

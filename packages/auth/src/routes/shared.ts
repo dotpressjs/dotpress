@@ -204,21 +204,3 @@ export const trustedDeviceTokenOf = (
 ): string | undefined =>
   fromBody ??
   (cookies.enabled ? req.cookies[cookies.trustedDeviceName] : undefined)
-
-/** Sets the cookie of a trusted device, sent to the auth routes only. */
-export const setTrustedDeviceCookie = (
-  res: DotpressResponse,
-  cookies: ResolvedCookieOptions,
-  token: string,
-  maxAge: number
-) => {
-  const { httpOnly, secure, domain, refreshTokenPath } = cookies
-  res.setCookie(cookies.trustedDeviceName, token, {
-    httpOnly,
-    secure,
-    domain,
-    path: refreshTokenPath,
-    sameSite: cookies.refreshTokenSameSite,
-    maxAge,
-  })
-}

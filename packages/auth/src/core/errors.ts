@@ -65,6 +65,8 @@ const MFA_CODES = [
   'MFA_FACTOR_NOT_VERIFIED',
   /** Recovery codes without verified factor (409). */
   'MFA_NOT_ENABLED',
+  /** A phone number refused by `mfa.sms.allow` (403). */
+  'PHONE_NUMBER_NOT_ALLOWED',
 ] as const
 
 /** Errors of the second factors. */
@@ -346,6 +348,10 @@ const CATALOG: Readonly<
   MFA_NOT_ENABLED: {
     status: 409,
     message: 'Set up a second factor first.',
+  },
+  PHONE_NUMBER_NOT_ALLOWED: {
+    status: 403,
+    message: 'This phone number cannot receive codes.',
   },
   PASSKEY_VERIFICATION_FAILED: {
     status: 401,

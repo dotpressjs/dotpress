@@ -1,7 +1,11 @@
+import type { RateLimitStore } from '@dotpress/core'
 import type { HandoffService } from '../accounts/handoff.js'
 import { completeLogin, type LoginResult } from '../accounts/login.js'
 import {
   allowedRedirect,
+  assertNoSsoEnforcement,
+  claimUnverifiedAccount,
+  isCodeChallenge,
   normalizeEmail,
   NO_REQUEST,
   type AccountsKit,
@@ -10,7 +14,11 @@ import { AuthError } from '../core/errors.js'
 import type { RecordEvent } from '../core/events.js'
 import { keepsLoginMethod } from '../core/login-methods.js'
 import type { SecretBox } from '../core/secrets.js'
-import type { DataProvider, RequestMeta } from '../types.js'
+import type {
+  DataProvider,
+  RequestMeta,
+  ResolvedAuthOptions,
+} from '../types.js'
 import type {
   OAuthFeature,
   OAuthFlowSecrets,
@@ -43,7 +51,9 @@ export interface OAuthService {
   /**
    * Starts a flow: the authorization URL of the provider, and the sealed
    * `state` to keep in a cookie until the callback. `redirectTo` must be
-   * accepted by `redirects.allowed` (else the first allowed URL).
+   * accepted by `redirects.allowed` (else the first allowed URL). Throws
+   * `CODE_CHALLENGE_REQUIRED` in `mode: 'body'` without the `codeChallenge`
+   * that `handoff.pkce` asks, or with an invalid one.
    */
   start(input: {
     provider: string
@@ -55,9 +65,9 @@ export interface OAuthService {
     linkUserId?: string
   }): Promise<{ url: URL; state: string }>
   /**
-   * Ends a flow with the callback parameters and the sealed `state`.
-   * Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or an
-   * `OAuthCallbackError` carrying the `redirectTo` of the flow.
+   * Ends a flow with the callback parameters and the sealed `state`, once
+   * per flow. Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or
+   * an `OAuthCallbackError` carrying the `redirectTo` of the flow.
    */
   callback(input: {
     provider: string
@@ -100,8 +110,42 @@ export interface OAuthKit {
   readonly handoff: HandoffService | undefined
 }
 
+/**
+ * Throws `CODE_CHALLENGE_REQUIRED` when a flow that ends with a handoff
+ * code lacks the PKCE `codeChallenge` that `handoff.pkce` asks, or has an
+ * invalid one: checked before the redirect to the provider.
+ */
+export const assertHandoffChallenge = (
+  settings: Pick<ResolvedAuthOptions, 'handoff'>,
+  codeChallenge: string | undefined
+) => {
+  if (
+    codeChallenge === undefined
+      ? settings.handoff?.pkce === 'required'
+      : !isCodeChallenge(codeChallenge)
+  ) {
+    throw new AuthError('CODE_CHALLENGE_REQUIRED')
+  }
+}
+
+/**
+ * Marks the state of a flow as used until it expires: `false` when it
+ * was already used (a replayed callback). Without store, `true`.
+ */
+export const consumeFlowState = async (
+  store: RateLimitStore | undefined,
+  key: string,
+  expiresAt: number
+) => {
+  if (!store) return true
+  const ttl = Math.max(1, Math.ceil(expiresAt - Date.now() / 1000))
+  return (await store.increment(key, ttl)).count === 1
+}
+
 /** What the state cookie keeps. */
 interface FlowState {
+  /** Random ID of the flow: its callback is accepted once. */
+  id: string
   provider: string
   mode: OAuthMode
   redirectTo: string
@@ -125,6 +169,7 @@ const isFlowState = (value: unknown): value is FlowState => {
   const state = value as Record<string, unknown>
   const secrets = state.secrets as Record<string, unknown> | undefined
   return (
+    typeof state.id === 'string' &&
     typeof state.provider === 'string' &&
     (state.mode === 'cookie' || state.mode === 'body') &&
     typeof state.redirectTo === 'string' &&
@@ -163,7 +208,12 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     if (
       !isFlowState(state) ||
       state.provider !== provider ||
-      state.expiresAt <= Date.now() / 1000
+      state.expiresAt <= Date.now() / 1000 ||
+      !(await consumeFlowState(
+        settings.rateLimits?.store,
+        `oauth-state:${state.id}`,
+        state.expiresAt
+      ))
     ) {
       throw new AuthError('OAUTH_STATE_INVALID')
     }
@@ -221,11 +271,16 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       if (!profile.email || !profile.emailVerified) {
         throw new AuthError('OAUTH_EMAIL_NOT_VERIFIED')
       }
+      // Neither a link nor a sign-up for an address that logs in with SSO.
+      await assertNoSsoEnforcement(settings, profile.email)
       const account = await provider.users!.findByEmail!(profile.email)
       if (account) {
         if (options.linking !== 'verified_email') {
           throw new AuthError('ACCOUNT_LINK_REQUIRED')
         }
+        // The provider proved the address: an unverified account loses
+        // what was set before (a password, sessions of a pre-hijacker).
+        await claimUnverifiedAccount(accounts, provider, record, account)
         await link(provider, record, {
           userId: account.userId,
           provider: providerId,
@@ -272,12 +327,16 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       const redirectTo =
         allowedRedirect(settings.redirects, input.redirectTo) ??
         settings.redirects[0]!.href
+      if (input.mode === 'body') {
+        assertHandoffChallenge(settings, input.codeChallenge)
+      }
       const flow = feature.createSecrets()
       const state: FlowState = {
+        id: crypto.randomUUID(),
         provider: input.provider,
         mode: input.mode,
         redirectTo,
-        codeChallenge: input.codeChallenge,
+        codeChallenge: input.mode === 'body' ? input.codeChallenge : undefined,
         linkUserId: input.linkUserId,
         secrets: flow,
         expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL,

@@ -29,6 +29,10 @@ export const oauthFeature: AuthFeature<OAuthFeature> = {
     'users.findByEmail',
     'users.findAccount',
     ...(oauth.options.signUp ? ['users.create'] : []),
+    // A link by email claims an unverified account.
+    ...(oauth.options.linking === 'verified_email'
+      ? ['users.setPasswordHash', 'users.markEmailVerified']
+      : []),
   ],
   routes: {
     oauth: registerOAuthRoutes,

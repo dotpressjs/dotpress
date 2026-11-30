@@ -4,19 +4,22 @@
 
 Account features, each off unless set:
 
-- `signUp`: `POST /auth/sign-up`. Same answer for new and existing addresses. Accepts extra fields (`schema`) and `signUpRejected()` from `users.create()`.
-- `emailVerification`: `POST /auth/email/verify` and `/auth/email/resend`. `required: true` rejects password logins of unverified accounts with `403 EMAIL_NOT_VERIFIED`.
-- `passwordReset`: `POST /auth/password/forgot` and `/auth/password/reset`.
-- `emailChange`: `POST /auth/email/change` and `/auth/email/change/confirm`.
+- `signUp`: `POST /auth/sign-up`. Without `autoLogin`, same answer for new and existing addresses. `autoLogin` defaults to `true` without `emailVerification` and to `false` with it; with it, the answer tells whether an address has an account. Accepts extra fields (`schema`) and `signUpRejected()` from `users.create()`.
+- `emailVerification`: `POST /auth/email/verify` and `/auth/email/resend`. `required: true` rejects password logins of unverified accounts with `403 EMAIL_NOT_VERIFIED`. The verification revokes the sessions opened before it (reason `email_verified`), and invalidates the pending email changes, handoff codes and MFA challenges.
+- `passwordReset`: `POST /auth/password/forgot` and `/auth/password/reset`. A reset link is bound to the address it was sent to.
+- `emailChange`: `POST /auth/email/change` and `/auth/email/change/confirm`. With `notifyOldAddress`, the current address receives `email_change_requested` at the request and `email_changed` at the confirmation. An address of an enforced SSO domain, current or new, answers `403 SSO_REQUIRED`.
 - `POST /auth/password/change` and `auth.passwords.change()`, with `users.setPasswordHash()`.
+- A password change or reset, and a confirmed email change, invalidate every pending link and challenge of the user. Revoking every session of a user invalidates its pending email changes, handoff codes and MFA challenges.
+- The requests that answer the same for every address (forgotten password, verification resend, magic link) take, for an unknown address, the running average time of the known ones.
+- With `mode: 'cookie'`, the routes that open a session refuse an untrusted origin with `403 CROSS_ORIGIN_REQUEST` (login CSRF).
 
 Supporting settings and stores:
 
 - `messages`, `links` and `redirects` settings. Messages are delivered after the step, or inside its transaction (`timing: 'in_transaction'`).
 - `users` store methods: `findByEmail`, `create`, `markEmailVerified`, `setPasswordHash`, `setEmail`.
-- `tokens` store for single-use link tokens.
-- `rateLimits` groups `signUp`, `emailRequests`, `tokenChecks` and `stepUp`.
-- New route errors and events.
+- `tokens` store for single-use link tokens; `tokens.invalidate()` is needed by `emailVerification`, `emailChange` and `magicLink`.
+- `rateLimits` groups `signUp` (`ip`, and `email`: 3 per hour per address), `emailRequests`, `tokenChecks` and `stepUp`.
+- New route errors and events; session revocation reasons `email_verified` and `account_claimed`.
 
 Services are typed by the options of `createAuth()`: `auth.signUp`, `auth.emailVerification`, `auth.passwordReset` and `auth.emailChange`.
 

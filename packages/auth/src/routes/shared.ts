@@ -42,6 +42,25 @@ const LOCAL_IPS = new Set([
 export const clientIp = (req: DotpressRequest) =>
   req.ip && !LOCAL_IPS.has(req.ip) ? req.ip : ''
 
+/**
+ * Key of the IP rate limits: never empty, so that a limit always counts.
+ * Without a client address (no `getIp` behind a proxy, local requests),
+ * every client shares the `unknown` counter.
+ */
+export const rateLimitIp = (req: DotpressRequest) => req.ip?.trim() || 'unknown'
+
+/**
+ * The cookie mode sets the auth cookies: a request of another origin is
+ * refused (login CSRF). `undefined` when the request may go on.
+ */
+export const refuseCrossOriginCookieMode = async (
+  auth: Pick<Auth, 'isCookieAuthenticationAllowed'>,
+  req: DotpressRequest,
+  mode: 'body' | 'cookie' | undefined
+) =>
+  mode === 'cookie' && !(await auth.isCookieAuthenticationAllowed(req))
+    ? authRouteError('CROSS_ORIGIN_REQUEST')
+    : undefined
 /** The request of an event. */
 export const requestMeta = (
   req: DotpressRequest,

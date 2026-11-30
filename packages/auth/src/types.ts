@@ -116,6 +116,12 @@ export type SessionRevocationReason =
   | 'password_changed'
   | 'password_reset'
   | 'email_changed'
+  /** Sessions opened before the address of an unverified account was proven. */
+  | 'email_verified'
+  /** The owner of the address claimed an unverified account. */
+  | 'account_claimed'
+  /** The first second factor was enrolled. */
+  | 'mfa_enabled'
   | 'token_reuse'
   | 'account_disabled'
   | 'admin'
@@ -404,8 +410,11 @@ export interface RateLimitsOptions {
   store?: RateLimitStore
   /** Limits of `POST /auth/login`. */
   login?: LoginRateLimits
-  /** Sign-ups per IP address. Defaults to 5 per hour. */
-  signUp?: { ip?: RateLimits }
+  /**
+   * Sign-ups per IP address (5 per hour) and per address (3 per hour: the
+   * sign-up of an existing address sends an email).
+   */
+  signUp?: { ip?: RateLimits; email?: RateLimits }
   /**
    * Requests that send an email: verification resend, forgotten password,
    * email change. Defaults to 3 per hour per address, 10 per hour per IP
@@ -422,14 +431,32 @@ export interface RateLimitsOptions {
    * Defaults to 10 failures per 15 minutes.
    */
   stepUp?: { user?: RateLimits }
-  /** Codes sent by email or SMS per user. Defaults to 5 per 15 minutes. */
-  mfa?: { sendCode?: RateLimits }
+  /**
+   * Codes of MFA. `sendCode`: codes sent by email or SMS per user, 5 per
+   * 15 minutes. `verify`: wrong codes per user, across challenges, 10
+   * failures per 15 minutes. `enrollIp`: factor enrollments that send a
+   * code, per IP address, 10 per hour. `phoneNumber`: codes sent to one
+   * phone number, 3 per hour.
+   */
+  mfa?: {
+    sendCode?: RateLimits
+    verify?: RateLimits
+    enrollIp?: RateLimits
+    phoneNumber?: RateLimits
+  }
   /** Passkey login challenges per IP address. Defaults to 30 per 15 minutes. */
   passkeys?: { ip?: RateLimits }
-  /** OAuth flows started per IP address. Defaults to 30 per 15 minutes. */
-  oauth?: { ip?: RateLimits }
-  /** SSO flows started and discoveries per IP address. Defaults to 30 per 15 minutes. */
-  sso?: { ip?: RateLimits }
+  /**
+   * OAuth flows per IP address: `ip` counts the flows started, `callbackIp`
+   * the callbacks. Defaults to 30 per 15 minutes each.
+   */
+  oauth?: { ip?: RateLimits; callbackIp?: RateLimits }
+  /**
+   * SSO per IP address: `ip` counts the flows started and the discoveries,
+   * `callbackIp` the OIDC callbacks and SAML responses. Defaults to 30 per
+   * 15 minutes each.
+   */
+  sso?: { ip?: RateLimits; callbackIp?: RateLimits }
 }
 
 /** A rate limit, with its window in seconds. */
@@ -446,14 +473,14 @@ type ResolvedGroup<Keys extends string> = Readonly<
 export interface ResolvedRateLimits {
   store: RateLimitStore
   login: ResolvedGroup<keyof LoginRateLimits>
-  signUp: ResolvedGroup<'ip'>
+  signUp: ResolvedGroup<'ip' | 'email'>
   emailRequests: ResolvedGroup<'email' | 'ip'>
   tokenChecks: ResolvedGroup<'ip'>
   stepUp: ResolvedGroup<'user'>
-  mfa: ResolvedGroup<'sendCode'>
+  mfa: ResolvedGroup<'sendCode' | 'verify' | 'enrollIp' | 'phoneNumber'>
   passkeys: ResolvedGroup<'ip'>
-  oauth: ResolvedGroup<'ip'>
-  sso: ResolvedGroup<'ip'>
+  oauth: ResolvedGroup<'ip' | 'callbackIp'>
+  sso: ResolvedGroup<'ip' | 'callbackIp'>
 }
 
 export interface RefreshTokenReuseEvent {
@@ -567,7 +594,16 @@ export interface DataProvider {
    * active one with other parameters (for example a raised bcrypt cost).
    * Errors are logged, and do not fail the login.
    */
-  updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  updatePasswordHash?(
+    userId: string,
+    passwordHash: string,
+    /**
+     * The hash the login checked: store the new one only while the stored
+     * hash is still this one (compare-and-set), so that a password reset
+     * or change made meanwhile is kept.
+     */
+    previousHash: string
+  ): Promise<void>
   /**
    * Optional. Runs `fn` in a transaction of the database, with a data
    * provider bound to it. Dotpress runs each step that writes several

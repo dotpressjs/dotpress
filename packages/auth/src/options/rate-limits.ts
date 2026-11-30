@@ -15,17 +15,31 @@ const DEFAULT_LIMITS = {
     username: { max: 100, window: 60 * 60 },
     ip: false,
   },
-  signUp: { ip: { max: 5, window: 60 * 60 } },
+  signUp: {
+    ip: { max: 5, window: 60 * 60 },
+    email: { max: 3, window: 60 * 60 },
+  },
   emailRequests: {
     email: { max: 3, window: 60 * 60 },
     ip: { max: 10, window: 60 * 60 },
   },
   tokenChecks: { ip: { max: 10, window: 15 * 60 } },
   stepUp: { user: { max: 10, window: 15 * 60, count: 'failures' } },
-  mfa: { sendCode: { max: 5, window: 15 * 60 } },
+  mfa: {
+    sendCode: { max: 5, window: 15 * 60 },
+    verify: { max: 10, window: 15 * 60, count: 'failures' },
+    enrollIp: { max: 10, window: 60 * 60 },
+    phoneNumber: { max: 3, window: 60 * 60 },
+  },
   passkeys: { ip: { max: 30, window: 15 * 60 } },
-  oauth: { ip: { max: 30, window: 15 * 60 } },
-  sso: { ip: { max: 30, window: 15 * 60 } },
+  oauth: {
+    ip: { max: 30, window: 15 * 60 },
+    callbackIp: { max: 30, window: 15 * 60 },
+  },
+  sso: {
+    ip: { max: 30, window: 15 * 60 },
+    callbackIp: { max: 30, window: 15 * 60 },
+  },
 } as const satisfies Record<
   Exclude<keyof RateLimitsOptions, 'store'>,
   Record<string, RateLimits>

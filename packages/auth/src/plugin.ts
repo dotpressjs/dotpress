@@ -5,6 +5,7 @@ import {
 } from '@dotpress/core'
 import { internalsOf, type Auth } from './auth.js'
 import { ROUTE_NAMES } from './features/registry.js'
+import { clientIp } from './routes/shared.js'
 import type { ResolvedCookieOptions } from './types.js'
 import './context.js'
 
@@ -249,7 +250,21 @@ export const authPlugin = (auth: Auth, options: AuthPluginOptions = {}) => {
       }
 
       if (routes.length > 0) {
-        const group = api.createGroup(prefix)
+        // The IP rate limits of a request without client address (local,
+        // or an adapter without `getIp` behind a proxy) share one counter
+        // for every client: logged once.
+        let warned = false
+        const warnWithoutClientIp: Middleware = (ctx) => {
+          if (warned || !settings.rateLimits || clientIp(ctx.req) !== '') {
+            return
+          }
+          warned = true
+          ctx.logger.warn(
+            { ip: ctx.req.ip },
+            'auth: request without client IP address: the IP rate limits count every such client together. Behind a proxy, give the adapter a getIp().'
+          )
+        }
+        const group = api.createGroup(prefix, [warnWithoutClientIp])
         const context = { auth, settings, internal }
         for (const [, register] of routes) register(group, context)
       }

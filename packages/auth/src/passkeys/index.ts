@@ -226,6 +226,17 @@ export const createPasskeys = (options: PasskeysOptions): PasskeysFeature => {
 
     async verifyAuthentication({ response, challenge, passkey }) {
       try {
+        // A user handle, when sent, is the `user.id` of the registration
+        // of the owner of the credential.
+        const { userHandle } =
+          (response as Partial<AuthenticationResponseJSON> | null)?.response ??
+          {}
+        if (
+          typeof userHandle === 'string' &&
+          userHandle !== toBase64Url(new TextEncoder().encode(passkey.userId))
+        ) {
+          return undefined
+        }
         const result = await verifyAuthenticationResponse({
           response: response as AuthenticationResponseJSON,
           expectedChallenge: challenge,

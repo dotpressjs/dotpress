@@ -190,9 +190,12 @@ describe('login rate limits', () => {
       results.push((await attempt(fetch, username)).status)
     }
     expect(results).toEqual([401, 401, 401, 429])
-    // Another client is not blocked; local requests are never counted.
+    // Another client is not blocked; local requests, without client
+    // address, share one counter.
     expect((await attempt(await from('203.0.113.2'))).status).toBe(401)
-    expect(await statuses(await from('127.0.0.1'), 6)).not.toContain(429)
+    expect(await statuses(await from('127.0.0.1'), 6)).toEqual([
+      401, 401, 401, 429, 429, 429,
+    ])
   })
 
   it('counts the failures only, with count: "failures"', async () => {

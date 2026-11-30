@@ -388,6 +388,80 @@ describe('createSso() with an OpenID Connect connection', () => {
     expect(discoveries).toHaveLength(1)
   })
 
+  it('discovers and fetches the JWKS again after an hour', async () => {
+    const requests: Request[] = []
+    const { idp, sso } = tamperedSetup({}, requests)
+    await login(sso, idp)
+    vi.setSystemTime(new Date(NOW.getTime() + 61 * 60_000))
+    await login(sso, idp)
+
+    const discoveries = requests.filter((request) =>
+      request.url.endsWith('/.well-known/openid-configuration')
+    )
+    expect(discoveries).toHaveLength(2)
+    expect(jwksRequests(requests)).toBe(2)
+  })
+
+  it('follows no redirect and gives every request a time limit', async () => {
+    const inits: (RequestInit | undefined)[] = []
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const sso = createSso({
+      connections: [oidcConnection(idp)],
+      resolveUser,
+      baseUrl: BASE_URL,
+      fetch: async (input, init) => {
+        inits.push(init)
+        return idp.fetch(new Request(input, init))
+      },
+    })
+    await login(sso, idp)
+    expect(inits.length).toBeGreaterThan(2)
+    for (const init of inits) {
+      expect(init?.redirect).toBe('error')
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+    }
+  })
+
+  it('refuses a JWKS without https or larger than 256 KiB', async () => {
+    const jwksAt = (jwksUri: string, body?: string) => {
+      const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+      const fetched: string[] = []
+      const sso = createSso({
+        connections: [oidcConnection(idp)],
+        resolveUser,
+        baseUrl: BASE_URL,
+        fetch: async (input, init) => {
+          const request = new Request(input, init)
+          fetched.push(request.url)
+          if (request.url === jwksUri && body !== undefined) {
+            return new Response(body)
+          }
+          const response = await idp.fetch(request)
+          if (!request.url.endsWith('/.well-known/openid-configuration')) {
+            return response
+          }
+          const metadata = (await response.json()) as Record<string, unknown>
+          return Response.json({ ...metadata, jwks_uri: jwksUri })
+        },
+      })
+      return { idp, sso, fetched }
+    }
+
+    const plain = jwksAt('http://169.254.169.254/jwks')
+    expect((await failure(login(plain.sso, plain.idp))).code).toBe(
+      'SSO_ASSERTION_INVALID'
+    )
+    expect(plain.fetched).not.toContain('http://169.254.169.254/jwks')
+
+    const large = jwksAt(
+      'https://idp.example.com/big-jwks',
+      JSON.stringify({ keys: [], padding: 'x'.repeat(300 * 1024) })
+    )
+    expect((await failure(login(large.sso, large.idp))).code).toBe(
+      'PROVIDER_UNAVAILABLE'
+    )
+  })
+
   it('authenticates with client_secret_basic by default', async () => {
     const requests: Request[] = []
     const { idp, sso } = tamperedSetup({}, requests)
@@ -509,7 +583,14 @@ describe('createSso() connections', () => {
       start: vi.fn(),
       finish: vi.fn(),
     }
-    const withSaml = createSso({ ...options, protocols: [saml] })
+    expect(() => createSso({ ...options, protocols: [saml] })).toThrow(
+      'createSso(): replayStore is required with createSamlProtocol()'
+    )
+    const withSaml = createSso({
+      ...options,
+      protocols: [saml],
+      replayStore: createMemoryRateLimitStore(),
+    })
     expect(await withSaml.findConnection('globex')).toEqual(samlConnection)
     expect(withSaml.protocolOf(samlConnection)).toBe(saml)
     expect(withSaml.protocolOf(oidcConnection(idp)).protocol).toBe('oidc')
@@ -636,6 +717,12 @@ describe('createSso() options', () => {
     ).toThrow(
       'createSso(): connection "globex": allowIdpInitiated must be a boolean.'
     )
+    expect(
+      create({
+        ...valid,
+        connections: [{ ...samlConnection, trustEmail: 'yes' }],
+      })
+    ).toThrow('createSso(): connection "globex": trustEmail must be a boolean.')
   })
 
   it('rejects unknown options and invalid values', () => {

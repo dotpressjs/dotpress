@@ -273,6 +273,46 @@ export const dummyLinkToken = async () => {
   await sha256(randomToken())
 }
 
+/**
+ * Time of the requests that answer the same for every address (forgotten
+ * password, verification resend, magic link): the branch without account
+ * takes as long as the running average of the branch with one, so that
+ * the time of an answer does not tell whether an address has an account.
+ */
+export interface AnswerTiming {
+  /** Runs the work of an address with an account, and times it. */
+  measure<T>(work: () => Promise<T>): Promise<T>
+  /** The branch without account: the work of a token, then a wait. */
+  imitate(): Promise<void>
+}
+
+export const createAnswerTiming = (): AnswerTiming => {
+  // Milliseconds; `performance.now()` is monotonic and not changed by the
+  // clock of the tests.
+  let average = 0
+  let measured = false
+  return {
+    async measure(work) {
+      const started = performance.now()
+      try {
+        return await work()
+      } finally {
+        const elapsed = performance.now() - started
+        average = measured ? average + (elapsed - average) / 8 : elapsed
+        measured = true
+      }
+    },
+    async imitate() {
+      const started = performance.now()
+      await dummyLinkToken()
+      const wait = average - (performance.now() - started)
+      if (wait >= 1) {
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+    },
+  }
+}
+
 /** The query of a token received in a request. */
 export const tokenQuery = async (
   token: string,

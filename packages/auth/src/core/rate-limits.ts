@@ -1,4 +1,4 @@
-import type { RateLimitStore } from '@dotpress/core'
+import type { RateLimitState, RateLimitStore } from '@dotpress/core'
 import type { ResolvedRateLimit } from '../types.js'
 import { sha256 } from './secrets.js'
 
@@ -25,11 +25,20 @@ export const countersOf = async (
   }))
 }
 
+/** Seconds until the window of a counter ends, at least 1. */
+const waitOf = (state: RateLimitState) =>
+  Math.max(Math.ceil((state.resetAt.getTime() - Date.now()) / 1000), 1)
+
 /**
  * Counts an attempt: increments the `attempts` counters (atomic, so that
  * parallel attempts cannot pass), reads the `failures` ones. Returns the
  * seconds to wait when a limit is reached (else 0), and whether this
  * attempt crossed a limit.
+ *
+ * An attempt already refused (a counter at its limit, read with `peek()`
+ * when the store has it) increments nothing more: it creates no counter,
+ * so that cheap refused requests cannot push the live counters out of a
+ * bounded store (memory store).
  */
 export const countAttempt = async (
   store: RateLimitStore,
@@ -37,6 +46,21 @@ export const countAttempt = async (
 ): Promise<{ retryAfter: number; crossed: boolean }> => {
   let retryAfter = 0
   let crossed = false
+  if (store.peek) {
+    for (const { key, limit } of counters) {
+      let state = await store.peek(key)
+      if (state === undefined || state.count < limit.max) continue
+      if (limit.count === 'attempts' && state.count === limit.max) {
+        // The attempt over the limit is counted once, atomically: it is
+        // the one that crosses it.
+        state = await store.increment(key, limit.window)
+        if (state.count <= limit.max) continue
+        if (state.count === limit.max + 1) crossed = true
+      }
+      retryAfter = Math.max(retryAfter, waitOf(state))
+    }
+    if (retryAfter > 0) return { retryAfter, crossed }
+  }
   for (const { key, limit } of counters) {
     const failures = limit.count === 'failures'
     const state = failures
@@ -44,13 +68,10 @@ export const countAttempt = async (
       : await store.increment(key, limit.window)
     if (state === undefined) continue
     if (failures ? state.count >= limit.max : state.count > limit.max) {
-      retryAfter = Math.max(
-        retryAfter,
-        Math.ceil((state.resetAt.getTime() - Date.now()) / 1000),
-        1
-      )
+      if (!failures && state.count === limit.max + 1) crossed = true
+      // Refused: the next counters are not created.
+      return { retryAfter: waitOf(state), crossed }
     }
-    if (!failures && state.count === limit.max + 1) crossed = true
   }
   return { retryAfter, crossed }
 }

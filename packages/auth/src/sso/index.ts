@@ -49,7 +49,13 @@ interface SsoBaseOptions {
   baseUrl: string
   /** IdP MFA counts as MFA (`amr` gets `mfa`). Defaults to `false`. */
   trustIdpMfa?: boolean
-  /** SAML assertion IDs. Defaults to the store of `rateLimits`. */
+  /**
+   * SAML assertion IDs, each kept until its end so that it is accepted
+   * once. Required with `createSamlProtocol()` (the store of `rateLimits`
+   * is not used by default: a memory store evicts its oldest keys, so its
+   * counters could push the IDs out). With several instances, a shared
+   * store; `createMemoryRateLimitStore()` for a single instance.
+   */
   replayStore?: RateLimitStore
   /**
    * Protocols besides OpenID Connect (built in), one per protocol:
@@ -115,6 +121,7 @@ const SAML_FIELDS = [
   'signRequests',
   'wantAssertionsSigned',
   'allowIdpInitiated',
+  'trustEmail',
   'enabled',
 ] satisfies (keyof SamlSsoConnection)[]
 
@@ -247,6 +254,7 @@ const connectionOf = (value: unknown, where: string): SsoConnection => {
   const signRequests = flag('signRequests')
   const wantAssertionsSigned = flag('wantAssertionsSigned')
   const allowIdpInitiated = flag('allowIdpInitiated')
+  const trustEmail = flag('trustEmail')
   return Object.freeze({
     id: value.id,
     protocol,
@@ -256,6 +264,7 @@ const connectionOf = (value: unknown, where: string): SsoConnection => {
     ...(signRequests !== undefined && { signRequests }),
     ...(wantAssertionsSigned !== undefined && { wantAssertionsSigned }),
     ...(allowIdpInitiated !== undefined && { allowIdpInitiated }),
+    ...(trustEmail !== undefined && { trustEmail }),
     enabled,
   })
 }
@@ -391,6 +400,11 @@ export const createSso = (options: SsoOptions): SsoFeature => {
     throw new TypeError(`${FN}: fetch must be a function.`)
   }
   const protocols = protocolsOf(options.protocols)
+  if (protocols.has('saml') && !resolved.replayStore) {
+    throw new TypeError(
+      `${FN}: replayStore is required with createSamlProtocol(): a store that keeps the SAML assertion IDs, shared by the instances (createMemoryRateLimitStore() for a single instance).`
+    )
+  }
   protocols.set('oidc', createOidcProtocol({ fetch: options.fetch }))
 
   let load: (connectionId: string) => Promise<SsoConnection | undefined>

@@ -85,12 +85,15 @@ export const lastMfaVerification = (auth: AuthSession) =>
  * Requires a session authenticated within `maxAge`: at login, or by a
  * recent authentication (`auth.sessions.markReauthenticated()`). Otherwise
  * `403 REAUTHENTICATION_REQUIRED`, with `data: { maxAgeSeconds, methods }`.
- * For sensitive actions: deleting the account, changing the email.
+ * For sensitive actions: deleting the account, changing the email. An
+ * impersonation session gets `403 IMPERSONATION_FORBIDDEN`: its
+ * authentication is the one of the support agent, not of the user.
  */
 export const requireRecentAuth = ({ maxAge }: { maxAge: Duration }) => {
   const maxAgeSeconds = seconds('requireRecentAuth()', maxAge)
   return defineMiddleware<AuthenticatedContext>((ctx) => {
     if (!ctx.user || !ctx.auth) return unauthorizedError()
+    if (ctx.auth.actor) return authRouteError('IMPERSONATION_FORBIDDEN')
     return Date.now() - lastAuthentication(ctx.auth) <= maxAgeSeconds * 1000
       ? undefined
       : authRouteError('REAUTHENTICATION_REQUIRED', {

@@ -756,7 +756,7 @@ describe('createAuth() checks', () => {
         emailChange: true,
       })
     ).toThrow(
-      'createAuth(): emailChange requires dataProvider.tokens.create(), dataProvider.tokens.find(), dataProvider.tokens.consume().'
+      'createAuth(): emailChange requires dataProvider.tokens.create(), dataProvider.tokens.find(), dataProvider.tokens.consume(), dataProvider.tokens.invalidate().'
     )
   })
 

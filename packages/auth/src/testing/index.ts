@@ -165,12 +165,132 @@ const copyPasskey = (passkey: MemoryPasskey): StoredPasskey => ({
   transports: [...passkey.transports],
 })
 
+const STORES = [
+  'users',
+  'sessions',
+  'tokens',
+  'mfa',
+  'trustedDevices',
+  'passkeys',
+  'identities',
+] as const satisfies readonly (keyof DataProvider)[]
+
+/** A row a transaction changed, with its value before (`undefined`: absent). */
+interface RowChange {
+  table: (typeof TABLES)[number]
+  key: string
+  previous: object | undefined
+}
+
+/** Writes of a running transaction, undone when it fails. */
+interface TransactionLog {
+  changes: RowChange[]
+  events: AuthEvent[]
+}
+
+const sameRow = (a: object | undefined, b: object | undefined) => {
+  if (!a || !b) return a === b
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every(
+    (key) => left[key] === right[key]
+  )
+}
+
+/** The rows of `tables` that differ from `before`, with their value there. */
+const changesSince = (before: MemoryTables, tables: MemoryTables) =>
+  TABLES.flatMap((table) => {
+    const was = before[table] as Map<string, object>
+    const now = tables[table] as Map<string, object>
+    return [...new Set([...was.keys(), ...now.keys()])]
+      .filter((key) => !sameRow(was.get(key), now.get(key)))
+      .map((key): RowChange => ({ table, key, previous: was.get(key) }))
+  })
+
+/**
+ * Undoes the writes of a transaction made after `mark`: the rows it
+ * changed get their previous value back, its events are removed. The
+ * writes made beside it, outside a transaction, are kept.
+ */
+const rollBack = (
+  tables: MemoryTables,
+  events: AuthEvent[],
+  log: TransactionLog,
+  mark: { changes: number; events: number }
+) => {
+  for (const change of log.changes.splice(mark.changes).reverse()) {
+    const table = tables[change.table] as Map<string, object>
+    if (change.previous) table.set(change.key, change.previous)
+    else table.delete(change.key)
+  }
+  const discarded = new Set(log.events.splice(mark.events))
+  const kept = events.filter((event) => !discarded.has(event))
+  events.splice(0, events.length, ...kept)
+}
+
+/**
+ * The provider a transaction gives to its steps: the members of `base`,
+ * on the same tables, with their writes logged to be undone. Its own
+ * `transaction()` runs a nested step at once, inside this one, and undoes
+ * the writes of that step alone when it fails (a savepoint): nested steps
+ * get this provider, so they never wait for the running transaction.
+ */
+const scopeToTransaction = (
+  base: DataProvider,
+  tables: MemoryTables,
+  events: AuthEvent[],
+  log: TransactionLog
+): DataProvider => {
+  const logged = (owner: object) =>
+    Object.fromEntries(
+      Object.entries(owner).map(([key, member]) => {
+        if (typeof member !== 'function') return [key, member]
+        const method = member as (...args: unknown[]) => unknown
+        return [
+          key,
+          async (...args: unknown[]) => {
+            const before = copyTables(tables)
+            try {
+              return await method.apply(owner, args)
+            } finally {
+              log.changes.push(...changesSince(before, tables))
+            }
+          },
+        ]
+      })
+    )
+  const scoped: Record<string, unknown> = logged(base)
+  for (const store of STORES) {
+    const members = base[store]
+    if (members) scoped[store] = logged(members)
+  }
+  const tx = scoped as unknown as DataProvider
+  const { recordEvent } = base
+  if (recordEvent) {
+    tx.recordEvent = async (event) => {
+      await recordEvent.call(base, event)
+      log.events.push(event)
+    }
+  }
+  tx.transaction = async (fn) => {
+    const mark = { changes: log.changes.length, events: log.events.length }
+    try {
+      return await fn(tx)
+    } catch (error) {
+      rollBack(tables, events, log, mark)
+      throw error
+    }
+  }
+  return tx
+}
+
 /**
  * A complete data provider in memory, for tests and prototypes: every
  * method, `isSessionRevoked()`, the `users`, `sessions`, `tokens`, `mfa`,
- * `trustedDevices`, `passkeys` and `identities` stores, `transaction()` (rolled back on
- * error, not isolated from concurrent steps) and `recordEvent()`. Data is
- * lost when the process stops.
+ * `trustedDevices`, `passkeys` and `identities` stores, `transaction()`
+ * and `recordEvent()`. Transactions run one at a time, so that parallel
+ * requests keep the single-use contracts; a failed one undoes its writes
+ * only. Data is lost when the process stops.
  *
  * @example
  * const dataProvider = createMemoryDataProvider({
@@ -205,6 +325,8 @@ export const createMemoryDataProvider = (
     identities: new Map(),
   }
   const events: AuthEvent[] = []
+  /** The running transaction, settled or not: the next one waits for it. */
+  let running: Promise<unknown> = Promise.resolve()
 
   const findByEmail = (email: string) =>
     [...tables.users.values()].find(
@@ -271,8 +393,11 @@ export const createMemoryDataProvider = (
     },
 
     async isSessionRevoked(sessionId) {
-      return [...tables.refreshTokens.values()].some(
-        (token) => token.sessionId === sessionId && token.revokedAt
+      return (
+        Boolean(tables.sessions.get(sessionId)?.revokedAt) ||
+        [...tables.refreshTokens.values()].some(
+          (token) => token.sessionId === sessionId && token.revokedAt
+        )
       )
     },
 
@@ -301,9 +426,12 @@ export const createMemoryDataProvider = (
       )
     },
 
-    async updatePasswordHash(userId, passwordHash) {
+    async updatePasswordHash(userId, passwordHash, previousHash) {
       const user = tables.users.get(userId)
-      if (user) user.passwordHash = passwordHash
+      // Compare-and-set: a reset made since the login is kept.
+      if (user && (user.passwordHash ?? null) === previousHash) {
+        user.passwordHash = passwordHash
+      }
     },
 
     users: {
@@ -722,25 +850,18 @@ export const createMemoryDataProvider = (
       events.push(event)
     },
 
-    // The tables are restored when `fn` fails: the writes of the step,
-    // its events included, are discarded together.
-    // `fn` gets the provider the method is called on: a copy without some
-    // stores keeps them out of the step.
-    async transaction(this: DataProvider, fn) {
-      const saved = copyTables(tables)
-      const savedEvents = events.length
-      try {
-        return await fn(this)
-      } catch (error) {
-        const restored = saved
-        for (const name of TABLES) {
-          const table = tables[name] as Map<string, unknown>
-          table.clear()
-          for (const [key, value] of restored[name]) table.set(key, value)
-        }
-        events.length = savedEvents
-        throw error
-      }
+    // One transaction at a time: the next one waits for the running one.
+    // `fn` gets a provider scoped to the transaction, made from the
+    // provider the method is called on: a copy without some stores keeps
+    // them out of the step.
+    transaction(this: DataProvider, fn) {
+      const tx = scopeToTransaction(this, tables, events, {
+        changes: [],
+        events: [],
+      })
+      const result = running.then(() => tx.transaction!(fn))
+      running = result.catch(() => undefined)
+      return result
     },
   }
   return provider

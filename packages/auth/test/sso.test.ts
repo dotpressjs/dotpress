@@ -1,3 +1,4 @@
+import { createMemoryRateLimitStore } from '@dotpress/core'
 import { createTestApp } from '@dotpress/testing'
 import { decodeJwt } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -302,6 +303,7 @@ describe('SSO login with SAML', () => {
       sso: createSso({
         baseUrl: 'http://localhost/auth',
         protocols: [createSamlProtocol()],
+        replayStore: createMemoryRateLimitStore(),
         connections: [
           {
             id: 'acme',

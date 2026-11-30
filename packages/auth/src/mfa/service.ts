@@ -1,6 +1,7 @@
 import { AuthError } from '../core/errors.js'
 import type { RecordEvent } from '../core/events.js'
 import type { AuthenticationFlow } from '../core/flow.js'
+import type { SessionService } from '../core/session-service.js'
 import {
   randomRecoveryCode,
   randomToken,
@@ -20,9 +21,14 @@ import type {
   RequestMeta,
 } from '../types.js'
 import {
+  assertRecentSecondFactor,
   createCodeToken,
+  hasSecondFactor,
   normalizeRecoveryCode,
+  revokeOneFactorSessions,
+  takeAttempt,
   verifiedFactors,
+  type CodeInput,
   type MfaEngine,
   type MfaKit,
 } from './engine.js'
@@ -101,19 +107,28 @@ export interface MfaService {
       meta?: RequestMeta
     }): Promise<MfaLoginResult>
   }
+  /**
+   * Management of the factors. `mfaVerifiedAt`: the last second factor of
+   * the session (`lastMfaVerification()`); a user with a second factor (a
+   * verified factor or a passkey) needs one within 10 minutes, else
+   * `MFA_REQUIRED`.
+   */
   readonly factors: {
     /** Verified factors, and pending ones of less than 24 hours. */
     list(userId: string): Promise<MfaFactorInfo[]>
     /**
      * Starts the enrollment of a factor: a TOTP secret to scan, or a code
      * sent to the phone number or the verified address, with the
-     * `challengeToken` of its confirmation.
+     * `challengeToken` of its confirmation. An SMS factor needs a verified
+     * address (`EMAIL_NOT_VERIFIED`) and a number that `mfa.sms.allow`
+     * accepts (`PHONE_NUMBER_NOT_ALLOWED`).
      */
     startEnrollment(input: {
       userId: string
       type: MfaFactorType
       label?: string
       phoneNumber?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
       locale?: string
     }): Promise<{
@@ -124,27 +139,45 @@ export interface MfaService {
     }>
     /**
      * Confirms an enrollment with a code (and the `challengeToken` of an
-     * email or SMS factor). The first factor of a user gets the recovery
-     * codes, returned once.
+     * email or SMS factor). The first second factor of a user gets the
+     * recovery codes, returned once, and revokes the other sessions
+     * (`mfa_enabled`): `sessionId`, the enrolling session, is kept and
+     * records the second factor.
      */
     confirm(input: {
       userId: string
       factorId: string
       code: string
       challengeToken?: string
+      sessionId?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<{ recoveryCodes: string[] | undefined }>
-    setPrimary(input: { userId: string; factorId: string }): Promise<void>
-    /** Removes a factor; the last one takes the recovery codes with it. */
+    setPrimary(input: {
+      userId: string
+      factorId: string
+      mfaVerifiedAt?: Date
+    }): Promise<void>
+    /**
+     * Removes a factor; the last second factor (passkeys included) takes
+     * the recovery codes with it.
+     */
     remove(input: {
       userId: string
       factorId: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<void>
   }
   readonly recoveryCodes: {
-    /** New codes, returned once: the previous ones stop working. */
-    regenerate(userId: string): Promise<string[]>
+    /**
+     * New codes, returned once: the previous ones stop working. Needs a
+     * second factor (`MFA_NOT_ENABLED`), recent like `factors`.
+     */
+    regenerate(input: {
+      userId: string
+      mfaVerifiedAt?: Date
+    }): Promise<string[]>
   }
 }
 
@@ -176,10 +209,14 @@ export interface StepUpService {
   }): Promise<PasskeyChallenge>
   /**
    * Authenticates a session again: password, or a second factor (with the
-   * `challengeToken` of `send()` for a code by email or SMS). Records it
-   * in the session (`reauthenticatedAt`, `mfaVerifiedAt`), and issues a
-   * new token pair of the session whose `amr` reflects it. Throws
-   * `INVALID_PASSWORD` or `INVALID_CODE`.
+   * `challengeToken` of `send()` for a code by email or SMS, of
+   * `passkeyOptions()` for a passkey). Records it in the session
+   * (`reauthenticatedAt`, `mfaVerifiedAt`), and issues a new token pair of
+   * the session whose `amr` reflects it. A passkey without user
+   * verification, in a session opened by a passkey, is not a second
+   * factor: it records `reauthenticatedAt` only. Each code token allows
+   * `mfa.challenge.maxAttempts` tries. Throws `INVALID_PASSWORD` or
+   * `INVALID_CODE`.
    */
   verify(
     input: { session: AuthSession; meta?: RequestMeta } & (
@@ -206,6 +243,7 @@ export interface MfaServicesKit extends MfaKit {
   readonly flow: AuthenticationFlow
   readonly tokens: TokenService
   readonly passwords: InternalPasswordService
+  readonly sessions: SessionService
 }
 
 /** The request of a service call without `meta`. */
@@ -319,28 +357,41 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
     return factor
   }
 
-  /** Counts a wrong code, and throws `INVALID_CODE`. */
+  /** Records a wrong code, and throws `INVALID_CODE`. */
   const wrongCode = async (
     input: {
       userId: string
       method: MfaMethod
       factorId: string | undefined
-      tokenId: string | undefined
     },
     meta: RequestMeta | undefined
   ): Promise<never> => {
-    await run({ meta }, async (provider, record) => {
-      if (input.tokenId) {
-        await provider.tokens!.recordFailedAttempt!(input.tokenId)
-      }
-      await record({
+    await run({ meta }, (_provider, record) =>
+      record({
         type: 'mfa.failed',
         userId: input.userId,
         method: input.method,
         factorId: input.factorId,
       })
-    })
+    )
     throw new AuthError('INVALID_CODE')
+  }
+
+  /** Takes an attempt of a code token (`takeAttempt()`). */
+  const attempt = (tokenId: string) =>
+    takeAttempt(settings.dataProvider, tokenId, mfa.challenge.maxAttempts)
+
+  /**
+   * Checks a code in a step of its own, or a passkey, whose verification
+   * runs its own steps.
+   */
+  const check = (input: CodeInput, meta: RequestMeta | undefined) => {
+    const { method } = input
+    return method === 'passkey'
+      ? engine.checkPasskey(input)
+      : run({ meta }, (provider, record) =>
+          engine.checkCode({ ...input, method }, provider, record)
+        )
   }
 
   const service: MfaService = {
@@ -349,6 +400,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         const stored = await engine.findChallenge(input.challengeToken)
         return engine.sendCode({
           token: stored,
+          challengeToken: input.challengeToken,
           userId: stored.userId,
           factorId: input.factorId,
           accountEmail: stored.payload.accountEmail === true,
@@ -369,39 +421,38 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         const stored = await engine.findChallenge(input.challengeToken)
         const { userId } = stored
         const meta = input.meta
-        const checked = await run({ meta }, async (provider, record) => {
-          const result = await engine.checkCode(
-            {
-              userId,
-              method: input.method,
-              factorId: input.factorId,
-              code: input.code ?? '',
-              response: input.response,
-              token: stored,
-            },
-            record
+        // Each try takes its attempt before its code is checked: of
+        // parallel guesses, `maxAttempts` at most are checked.
+        if (!(await attempt(stored.id))) {
+          throw new AuthError('INVALID_MFA_CHALLENGE')
+        }
+        const checked = await check(
+          {
+            userId,
+            method: input.method,
+            factorId: input.factorId,
+            code: input.code ?? '',
+            response: input.response,
+            token: stored,
+            challengeToken: input.challengeToken,
+          },
+          meta
+        )
+        if (!checked) {
+          return wrongCode(
+            { userId, method: input.method, factorId: input.factorId },
+            meta
           )
-          if (!result) return undefined
-          // Single use: of two parallel verifications, one wins.
-          const consumed = await provider.tokens!.consume({
+        }
+        // Single use: of two parallel verifications, one wins.
+        const consumed = await run({ meta }, (provider) =>
+          provider.tokens!.consume({
             tokenHash: stored.tokenHash,
             purpose: 'mfa_challenge',
             at: new Date(),
           })
-          if (!consumed) throw new AuthError('INVALID_MFA_CHALLENGE')
-          return result
-        })
-        if (!checked) {
-          return wrongCode(
-            {
-              userId,
-              method: input.method,
-              factorId: input.factorId,
-              tokenId: stored.id,
-            },
-            meta
-          )
-        }
+        )
+        if (!consumed) throw new AuthError('INVALID_MFA_CHALLENGE')
 
         let trustedDeviceToken: string | undefined
         const factor = engine.factorOf(stored.payload, userId, checked.amr)
@@ -478,6 +529,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
       async startEnrollment(input) {
         const { userId, type } = input
         if (!mfa[type]) throw new AuthError('MFA_FACTOR_NOT_FOUND')
+        await assertRecentSecondFactor(settings, userId, input.mfaVerifiedAt)
         const now = Date.now()
         const factors = (await store().listFactors(userId)).filter((factor) =>
           isLive(factor, now)
@@ -521,10 +573,18 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
           }
         }
 
-        if (type === 'email' && (!account?.email || !account.emailVerified)) {
+        // A code by SMS costs: an account that proved its address only.
+        if (!account?.email || !account.emailVerified) {
           throw new AuthError('EMAIL_NOT_VERIFIED')
         }
-        const to = type === 'sms' ? phoneNumber! : account!.email!
+        if (
+          type === 'sms' &&
+          mfa.sms!.allow &&
+          !(await mfa.sms!.allow(phoneNumber!))
+        ) {
+          throw new AuthError('PHONE_NUMBER_NOT_ALLOWED')
+        }
+        const to = type === 'sms' ? phoneNumber! : account.email
         const { factorId } = await store().createFactor({
           userId,
           type,
@@ -544,6 +604,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         )
         await engine.sendCode({
           token: { id: token.id, payload: {}, expiresAt: token.expiresAt },
+          challengeToken: token.token,
           userId,
           factorId,
           accountEmail: false,
@@ -557,6 +618,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
 
       async confirm(input) {
         const { userId, factorId, code } = input
+        await assertRecentSecondFactor(settings, userId, input.mfaVerifiedAt)
         const factor = await ownFactor(userId, factorId)
         if (factor.verifiedAt !== null) {
           throw new AuthError('MFA_FACTOR_ALREADY_ENROLLED')
@@ -571,10 +633,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
               ? await verifyTotp(secret, code, mfa.totp!)
               : undefined
           if (step === undefined) {
-            return wrongCode(
-              { userId, method: 'totp', factorId, tokenId: undefined },
-              input.meta
-            )
+            return wrongCode({ userId, method: 'totp', factorId }, input.meta)
           }
         } else {
           const token = await findCodeToken(
@@ -585,15 +644,21 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
           )
           const result =
             token &&
-            (await run({ meta: input.meta }, (_provider, record) =>
-              engine.checkCode(
-                { userId, method: factor.type, factorId, code, token },
-                record
-              )
+            (await attempt(token.id)) &&
+            (await check(
+              {
+                userId,
+                method: factor.type,
+                factorId,
+                code,
+                token,
+                challengeToken: input.challengeToken,
+              },
+              input.meta
             ))
           if (!result) {
             return wrongCode(
-              { userId, method: factor.type, factorId, tokenId: token?.id },
+              { userId, method: factor.type, factorId },
               input.meta
             )
           }
@@ -601,6 +666,8 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         }
 
         return run({ meta: input.meta }, async (provider, record) => {
+          // Single use, of the code and the factor: of two parallel
+          // confirmations, one wins.
           if (enrollment) {
             const consumed = await provider.tokens!.consume({
               tokenHash: enrollment.tokenHash,
@@ -609,17 +676,34 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
             })
             if (!consumed) throw new AuthError('INVALID_CODE')
           }
-          if (step !== undefined) {
-            await provider.mfa!.touchFactor(factorId, {
+          if (
+            step !== undefined &&
+            !(await provider.mfa!.touchFactor(factorId, {
               lastUsedAt: new Date(),
               lastUsedStep: step,
-            })
+            }))
+          ) {
+            throw new AuthError('INVALID_CODE')
+          }
+          const verified = verifiedFactors(
+            await provider.mfa!.listFactors(userId)
+          )
+          // Of two pending factors of the same type, one is confirmed.
+          if (
+            verified.some(
+              (item) =>
+                item.type === factor.type &&
+                (factor.type !== 'sms' ||
+                  item.phoneNumber === factor.phoneNumber)
+            )
+          ) {
+            throw new AuthError('MFA_FACTOR_ALREADY_ENROLLED')
           }
           const first =
-            verifiedFactors(await provider.mfa!.listFactors(userId)).length ===
-            0
+            verified.length === 0 &&
+            !(await hasSecondFactor(settings, userId, provider))
           await provider.mfa!.verifyFactor(factorId, new Date(), {
-            makePrimary: first,
+            makePrimary: verified.length === 0,
           })
           await record({
             type: 'mfa.factor_added',
@@ -633,15 +717,24 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
             userId,
             'factors_changed'
           )
-          const recoveryCodes =
-            first && mfa.recoveryCodes
+          if (!first) return { recoveryCodes: undefined }
+          await revokeOneFactorSessions(
+            kit.sessions,
+            provider,
+            record,
+            userId,
+            input.sessionId
+          )
+          return {
+            recoveryCodes: mfa.recoveryCodes
               ? await newRecoveryCodes(provider, userId)
-              : undefined
-          return { recoveryCodes }
+              : undefined,
+          }
         })
       },
 
-      async setPrimary({ userId, factorId }) {
+      async setPrimary({ userId, factorId, mfaVerifiedAt }) {
+        await assertRecentSecondFactor(settings, userId, mfaVerifiedAt)
         const factor = await ownFactor(userId, factorId)
         if (factor.verifiedAt === null) {
           throw new AuthError('MFA_FACTOR_NOT_VERIFIED')
@@ -652,16 +745,23 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         })
       },
 
-      async remove({ userId, factorId, meta }) {
+      async remove({ userId, factorId, mfaVerifiedAt, meta }) {
+        await assertRecentSecondFactor(settings, userId, mfaVerifiedAt)
         const factor = await ownFactor(userId, factorId)
         await run({ meta }, async (provider, record) => {
           await provider.mfa!.deleteFactor(factorId)
           if (factor.verifiedAt === null) return
           const left = verifiedFactors(await provider.mfa!.listFactors(userId))
-          if (left.length === 0) {
-            await provider.mfa!.deleteRecoveryCodes(userId)
-          } else if (factor.primary) {
+          if (factor.primary && left.length > 0) {
             await provider.mfa!.setPrimary(userId, left[0]!.id)
+          }
+          // The recovery codes go with the last second factor: they stay
+          // while passkeys remain.
+          if (
+            left.length === 0 &&
+            !(await hasSecondFactor(settings, userId, provider))
+          ) {
+            await provider.mfa!.deleteRecoveryCodes(userId)
           }
           await record({
             type: 'mfa.factor_removed',
@@ -680,11 +780,9 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
     },
 
     recoveryCodes: {
-      async regenerate(userId) {
-        if (
-          !mfa.recoveryCodes ||
-          verifiedFactors(await store().listFactors(userId)).length === 0
-        ) {
+      async regenerate({ userId, mfaVerifiedAt }) {
+        await assertRecentSecondFactor(settings, userId, mfaVerifiedAt)
+        if (!mfa.recoveryCodes || !(await hasSecondFactor(settings, userId))) {
           throw new AuthError('MFA_NOT_ENABLED')
         }
         return run({}, async (provider, record) => {
@@ -750,7 +848,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
           purpose: 'mfa_challenge',
           userId: session.userId,
           // One step-up code per session: a new one replaces it.
-          scope: `step_up:${session.sessionId}`,
+          scope: `step_up:code:${session.sessionId}`,
           payload: {},
           ttl: mfa.challenge.ttl,
           maxAttempts: mfa.challenge.maxAttempts,
@@ -764,6 +862,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
       })
       const sent = await engine.sendCode({
         token: { id: token.id, payload: {}, expiresAt: token.expiresAt },
+        challengeToken: token.token,
         userId: session.userId,
         factorId,
         accountEmail: false,
@@ -779,7 +878,8 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         const created = await createCodeToken(provider, {
           purpose: 'mfa_challenge',
           userId: session.userId,
-          scope: `step_up:${session.sessionId}`,
+          // Its own scope: a code sent does not replace it.
+          scope: `step_up:passkey:${session.sessionId}`,
           payload: {},
           ttl: mfa.challenge.ttl,
           maxAttempts: mfa.challenge.maxAttempts,
@@ -825,11 +925,13 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
                 input.challengeToken,
                 'mfa_challenge',
                 userId,
-                `step_up:${sessionId}`
+                `step_up:${method === 'passkey' ? 'passkey' : 'code'}:${sessionId}`
               )
             : undefined
-        const result = await run({ meta }, (_provider, record) =>
-          engine.checkCode(
+        // Each try takes its attempt before its code is checked.
+        const result =
+          (!token || (await attempt(token.id))) &&
+          (await check(
             {
               userId,
               method,
@@ -837,18 +939,19 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
               code: input.code ?? '',
               response: input.response,
               token,
+              challengeToken: input.challengeToken,
             },
-            record
-          )
-        )
-        if (!result) {
-          return wrongCode(
-            { userId, method, factorId, tokenId: token?.id },
             meta
-          )
-        }
+          ))
+        if (!result) return wrongCode({ userId, method, factorId }, meta)
         codeToken = token
-        added = [...result.amr, 'mfa']
+        // A passkey without user verification is one factor: the second
+        // one of a session that a passkey did not open only.
+        const second =
+          method !== 'passkey' ||
+          result.amr.includes('mfa') ||
+          session.method !== 'passkey'
+        added = second ? [...result.amr, 'mfa'] : result.amr
       }
 
       return run({ meta }, async (provider, record) => {
@@ -890,7 +993,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
           sessionId,
           method: input.method,
         })
-        if (input.method !== 'password') {
+        if (input.method !== 'password' && mfaVerifiedAt) {
           await record({
             type: 'mfa.succeeded',
             userId,

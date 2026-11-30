@@ -207,7 +207,8 @@ describe('finish()', () => {
     expect(await finish(prepared)).toEqual({
       subject: 'alice-123',
       email: 'alice@example.com',
-      emailVerified: true,
+      // The connection does not trust the addresses of its IdP.
+      emailVerified: false,
       name: 'Alice Martin',
       attributes: {
         email: ' Alice@Example.COM ',
@@ -216,6 +217,30 @@ describe('finish()', () => {
       },
       mfa: false,
     })
+  })
+
+  it('refuses a signature or a digest in SHA-1', async () => {
+    await expectInvalid(login({ nameId: 'alice', sha1: true }))
+    await expectInvalid(
+      login(
+        {
+          nameId: 'alice',
+          signAssertion: false,
+          signResponse: true,
+          sha1: true,
+        },
+        { connection: connectionOf({ wantAssertionsSigned: false }) }
+      )
+    )
+  })
+
+  it('refuses a transient NameID', async () => {
+    await expectInvalid(
+      login({
+        nameId: '_a1b2c3',
+        nameIdFormat: 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient',
+      })
+    )
   })
 
   it('rejects a missing or malformed SAMLResponse', async () => {
@@ -463,13 +488,20 @@ describe('finish()', () => {
 })
 
 describe('profile mapping', () => {
-  it('reads the email of an emailAddress NameID', async () => {
-    const profile = await login({
+  it('reads the email of an emailAddress NameID, verified with trustEmail', async () => {
+    const response = {
       nameId: 'Bob@Example.com',
       nameIdFormat: 'urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress',
-    })
-    expect(profile).toMatchObject({
+    }
+    expect(await login(response)).toMatchObject({
       subject: 'Bob@Example.com',
+      email: 'bob@example.com',
+      emailVerified: false,
+    })
+    const trusted = await login(response, {
+      connection: connectionOf({ trustEmail: true }),
+    })
+    expect(trusted).toMatchObject({
       email: 'bob@example.com',
       emailVerified: true,
     })

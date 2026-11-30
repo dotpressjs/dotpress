@@ -58,6 +58,12 @@ const MESSAGES: AuthMessage[] = [
     expiresAt,
   },
   {
+    type: 'email_change_requested',
+    to: 'ada@example.com',
+    userId: 'u1',
+    newEmail: 'ada@lovelace.dev',
+  },
+  {
     type: 'email_changed',
     to: 'ada@example.com',
     userId: 'u1',

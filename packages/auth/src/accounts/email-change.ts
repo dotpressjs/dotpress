@@ -2,8 +2,10 @@ import { AuthError } from '../core/errors.js'
 import { sha256 } from '../core/secrets.js'
 import type { RequestMeta } from '../types.js'
 import {
+  assertNoSsoEnforcement,
   consumeLinkToken,
   findLinkToken,
+  invalidatePendingTokens,
   issueLinkToken,
   normalizeEmail,
   type AccountsKit,
@@ -12,11 +14,14 @@ import {
 
 export interface EmailChangeService {
   /**
-   * Sends a confirmation link to the new address. Checking the identity
+   * Sends a confirmation link to the new address, and a notice to the
+   * current one (`emailChange.notifyOldAddress`). Checking the identity
    * of the user (current password, recent authentication) is the
    * caller's: the route does it. Nothing is sent when another account
-   * uses the address. Throws `ACCOUNT_NOT_FOUND`, or `PROVIDER_UNAVAILABLE`
-   * when the link cannot be delivered.
+   * uses the address. Throws `ACCOUNT_NOT_FOUND`, `SSO_REQUIRED` when the
+   * current or the new address belongs to a domain that logs in with SSO
+   * (`enforced`), or `PROVIDER_UNAVAILABLE` when the messages cannot be
+   * delivered.
    */
   request(
     input: {
@@ -30,10 +35,10 @@ export interface EmailChangeService {
   ): Promise<void>
   /**
    * Sets the new address with the token of its link
-   * (`users.setEmail()`), revokes every session
-   * (`emailChange.revokeSessions`), and notifies the old address. Throws
-   * `INVALID_TOKEN`, or `EMAIL_TAKEN` when another account took the
-   * address meanwhile.
+   * (`users.setEmail()`), invalidates the pending links and challenges,
+   * revokes every session (`emailChange.revokeSessions`), and notifies the
+   * old address. Throws `INVALID_TOKEN`, `SSO_REQUIRED` (see `request()`),
+   * or `EMAIL_TAKEN` when another account took the address meanwhile.
    */
   confirm(
     input: { token: string; meta?: RequestMeta; locale?: string },
@@ -50,6 +55,12 @@ export const createEmailChangeService = (
     const account = await users.findAccount!(input.userId)
     if (!account) throw new AuthError('ACCOUNT_NOT_FOUND')
     const newEmail = normalizeEmail(input.newEmail)
+    // An account of an enforced domain keeps its address: another one
+    // would take it out of its IdP.
+    if (account.email !== undefined) {
+      await assertNoSsoEnforcement(settings, normalizeEmail(account.email))
+    }
+    await assertNoSsoEnforcement(settings, newEmail)
     const taken = await users.findByEmail!(newEmail)
     if (taken) return
 
@@ -75,6 +86,15 @@ export const createEmailChangeService = (
           token,
           expiresAt,
         })
+        // The owner of the current mailbox learns it before the change.
+        if (settings.emailChange!.notifyOldAddress && account.email) {
+          await outbox.add({
+            type: 'email_change_requested',
+            to: account.email,
+            userId: account.userId,
+            newEmail,
+          })
+        }
       }
     )
   },
@@ -91,12 +111,18 @@ export const createEmailChangeService = (
           'email_change'
         )
         const newEmail = stored.identifier!
+        if (account.email !== undefined) {
+          await assertNoSsoEnforcement(settings, normalizeEmail(account.email))
+        }
+        await assertNoSsoEnforcement(settings, newEmail)
         await consumeLinkToken(provider, input.token, 'email_change')
         const changed = await provider.users!.setEmail!(
           account.userId,
           newEmail
         )
         if (changed === 'taken') throw new AuthError('EMAIL_TAKEN')
+        // The links sent to the old address, and the challenges, end.
+        await invalidatePendingTokens(provider, account.userId)
         if (options.revokeSessions) {
           await sessions.revokeAll(
             provider,

@@ -39,7 +39,7 @@
 - [ ] The cost of the hasher (`password.hasher`) is measured on your servers, and matches your stored hashes. [Hashers](./passwords#hashers)
 - [ ] `updatePasswordHash()` stores the new hash only while the stored one is `previousHash` (compare-and-set). [Upgrading the hashes](./passwords#upgrading-the-hashes)
 - [ ] With several instances, the rate limits use a shared store. [Shared store](./passwords#a-shared-store)
-- [ ] Behind a proxy, the adapter reads the client IP address from the proxy headers (`trust proxy`, `trustProxy`, `getIp`): otherwise every client shares one IP counter, and the auth logs a warning. [Proxy](./passwords#brute-force-protection)
+- [ ] Behind a proxy, the adapter reads the client IP address from the proxy headers (`trust proxy`, `trustProxy`, `getIp`): otherwise every client shares one IP counter, one client can make the link, code and callback routes answer `429` for everyone, and the auth logs a warning at the first such request and an error at each `429`. [Proxy](./passwords#brute-force-protection)
 - [ ] `rateLimits.login.ip` is set when one client trying many accounts is a threat: it is off by default. [Brute force protection](./passwords#brute-force-protection)
 - [ ] Your own sign-up and password reset routes answer the same way whether the account exists or not, as the routes of the auth do. [Enumeration](./passwords#account-enumeration)
 - [ ] `signUp.autoLogin` stays off when the list of your users must stay private: its answer tells whether an address has an account. [Sign-up](./sign-up#starting-a-session)
@@ -48,6 +48,8 @@
 
 - [ ] `redirects.allowed` lists the pages of your apps only. [Redirects](./messages#redirects)
 - [ ] Password logins of unverified accounts are refused when the app relies on the address (`emailVerification.required`). [Verification](./email-verification#verification)
+- [ ] The sign-up page sends a PKCE `codeChallenge`, and the verification page its `codeVerifier`: a link opened without it removes the password, which may be the one of someone who signed up with the address of another, and the page offers a password reset (`passwordRemoved`). [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)
+- [ ] The `account_claimed` message is sent: it tells the owner of an address that what was set on the account before the proof (password, passkeys, linked accounts, factors) was removed. [Unverified accounts](./magic-link#unverified-accounts)
 - [ ] Magic links requested from a client that can keep a secret are bound to it with PKCE (`codeChallenge`): the server does not require it. [Binding the link to a device](./magic-link#binding-the-link-to-a-device)
 - [ ] `handoff.pkce` stays `'required'`. [Handoff codes](./magic-link#handoff-codes)
 - [ ] With `messages.timing: 'after_commit'`, the failures of `messages.send` are monitored: the routes that answer the same for every address only log them. [Timing](./messages#timing)

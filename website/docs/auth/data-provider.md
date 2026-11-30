@@ -89,7 +89,7 @@ The `identities` store keeps the provider accounts by their `provider` and `subj
 
 ## Conformance
 
-`describeDataProvider()` of `@dotpress/auth/conformance` is a Vitest suite of the contract of each store: single use under parallel calls (8 at once), expiry, purpose and attempts of the tokens, invalidation of previous tokens, partial session updates, revocation (`revokeByUser`, `isSessionRevoked` after `sessions.revoke`, trusted devices), unique constraints (addresses whatever their case, credential IDs, identities), the status kept by `markEmailVerified` and `setEmail`, the compare-and-set of `updatePasswordHash`, the scope of `transaction()` over every store, and ordering. Run it against the real database:
+`describeDataProvider()` of `@dotpress/auth/conformance` is a Vitest suite of the contract of each store: single use under parallel calls (8 at once), expiry, purpose and attempts of the tokens, invalidation of previous tokens, partial session updates, revocation (`revokeByUser`, `isSessionRevoked` after `sessions.revoke`, trusted devices), unique constraints (addresses whatever their case, credential IDs, identities), the status kept by `markEmailVerified` and `setEmail`, the compare-and-set of `updatePasswordHash`, the scope of `transaction()` over every store, parallel transactions that read then write a token (8 at once: every attempt counted, one consumption wins, none fails), and ordering. Run it against the real database:
 
 ```ts
 import { describeDataProvider } from '@dotpress/auth/conformance'

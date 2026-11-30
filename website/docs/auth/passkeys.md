@@ -70,7 +70,7 @@ The `amr` of the session is `hwk` for a passkey bound to its device, `swk` for a
 | `PATCH /auth/passkeys/:id` | `{ name }` | `{ status: 'renamed' }` |
 | `DELETE /auth/passkeys/:id` | — | `{ status: 'removed' }` |
 
-The registration and the removal require an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED`, see [step-up](./step-up)), and refuse [impersonations](./sessions#impersonation) (`403 IMPERSONATION_FORBIDDEN`). With [`mfa`](./mfa), a user with a verified factor or a passkey also needs a second factor within the last 10 minutes: `403 MFA_REQUIRED`, with `data.maxAgeSeconds: 600`. A passkey gets the `name` given, or `Passkey 1`, `Passkey 2`…
+The registration and the removal require an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED`, see [step-up](./step-up)), and refuse [impersonations](./sessions#impersonation) (`403 IMPERSONATION_FORBIDDEN`); the rename refuses impersonations too. With [`mfa`](./mfa), a user with a verified factor or a passkey also needs a second factor within the last 10 minutes: `403 MFA_REQUIRED`, with `data.maxAgeSeconds: 600`. A passkey gets the `name` given, or `Passkey 1`, `Passkey 2`…
 
 - A user has `maxPerUser` passkeys at most: `409 PASSKEY_LIMIT_REACHED`. A passkey already stored answers `409 PASSKEY_ALREADY_REGISTERED`.
 - The first second factor of a user, passkey or [factor](./mfa#factors), gets the recovery codes (with `mfa.recoveryCodes`), shown once. The codes stay while a factor or a passkey remains; removing the last one takes them with it.
@@ -89,6 +89,8 @@ With [`mfa`](./mfa), the passkeys of a user count as enrolled factors: `mfa.requ
 | `POST /auth/mfa/verify` | `{ challengeToken, method: 'passkey', response, rememberDevice?, mode? }` | The answer of a login |
 
 A wrong passkey counts a wrong attempt of the challenge (`400 INVALID_CODE`).
+
+The passkeys stay enrolled factors when `passkeys` is removed from the settings while `mfa` stays, as long as the data provider keeps its `passkeys` store: their user is not let in with one factor. The login asks another factor or a recovery code, and without one answers `403 MFA_ENROLLMENT_REQUIRED`. Before removing `passkeys`, have these users enroll another factor, or delete their passkeys.
 
 ## Step-up
 

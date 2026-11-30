@@ -1,6 +1,6 @@
 # Magic link
 
-`magicLink` lets users log in with a link sent by email, without a password. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `markEmailVerified`, `setPasswordHash`, and `create` with `signUp`) and `tokens` (with `invalidate`) [stores](./data-provider#the-stores).
+`magicLink` lets users log in with a link sent by email, without a password. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `markEmailVerified`, `setPasswordHash`, and `create` with `signUp`) and `tokens` (with `invalidate`) [stores](./data-provider#the-stores). To claim the [unverified accounts](#unverified-accounts), it also needs `list` and `delete` of the `passkeys` store, `listByUser` and `delete` of the `identities` store, `listFactors`, `deleteFactor` and `deleteRecoveryCodes` of the `mfa` store, and `revokeAll` of the `trustedDevices` store, for each of these stores the data provider defines.
 
 ```ts
 createAuth({
@@ -29,7 +29,9 @@ A password change or reset, and a confirmed email change, invalidate the pending
 
 ## Unverified accounts
 
-A link used on an unverified account gives the account to the owner of the address: whoever signed up with it before (a pre-registered account) loses what they set. The password of the account is removed, its sessions are revoked (reason `account_claimed`), and its pending links are invalidated. The owner sets a password with a [password reset](./password-reset).
+A link used on an unverified account gives the account to the owner of the address: whoever signed up with it before (a pre-registered account) loses what they set. The password of the account is removed, and its credentials too: passkeys, linked provider accounts, second factors, recovery codes and trusted devices (each removal records its event: `passkey.removed`, `identity.unlinked`, `mfa.factor_removed`, `trusted_device.revoked`). Its sessions are revoked (reason `account_claimed`), and its pending links are invalidated. When a password or a credential was removed, the address receives an `account_claimed` message (`passwordRemoved` tells whether the password went). The owner sets a password with a [password reset](./password-reset).
+
+The same claim runs when an unverified account is proven by a [password reset](./password-reset#reset), by a [verification link](./email-verification#binding-the-link-to-the-browser) opened without the verifier of the sign-up, or by a provider ([social login](./oauth), [SSO](./sso)).
 
 ## Sign-up by link
 
@@ -60,7 +62,7 @@ With the [`clients` setting](./clients), the `clientId` sent with the request be
 
 ## Service
 
-`auth.magicLink.request({ email, redirectTo?, codeChallenge?, clientId? })` and `auth.magicLink.verify({ token, codeVerifier? })` do the same outside the routes. A rejected login throws an `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `CLIENT_NOT_ALLOWED`, `SIGN_UP_DISABLED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
+`auth.magicLink.request({ email, redirectTo?, codeChallenge?, clientId? })` and `auth.magicLink.verify({ token, codeVerifier?, locale? }, { logger? })` do the same outside the routes. A rejected login throws an `AuthError`: `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`, `CLIENT_NOT_ALLOWED`, `SIGN_UP_DISABLED`, or `SESSION_REJECTED` with the `reason` of `beforeSession` in `data`.
 
 ## Handoff codes
 

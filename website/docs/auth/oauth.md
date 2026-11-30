@@ -1,6 +1,6 @@
 # Social login (OAuth)
 
-`oauth` adds the login with Google, GitHub, Microsoft, Apple, or any OpenID Connect or OAuth 2 provider, and the provider accounts linked to the users (the identities). It talks to the providers with `oauth4webapi`, an optional peer dependency, and needs `secrets.keys` (the state of a flow is encrypted), `redirects.allowed` (the pages the flows end on), and the `identities`, `users.findByEmail()`, `users.findAccount()`, with sign-up `users.create()`, and with `linking: 'verified_email'` `users.setPasswordHash()` and `users.markEmailVerified()` [stores](./data-provider#the-stores).
+`oauth` adds the login with Google, GitHub, Microsoft, Apple, or any OpenID Connect or OAuth 2 provider, and the provider accounts linked to the users (the identities). It talks to the providers with `oauth4webapi`, an optional peer dependency, and needs `secrets.keys` (the state of a flow is encrypted), `redirects.allowed` (the pages the flows end on), `rateLimits` (its store remembers the states already used), and the `identities`, `users.findByEmail()`, `users.findAccount()`, with sign-up `users.create()`, and with `linking: 'verified_email'` `users.setPasswordHash()`, `users.markEmailVerified()` and the delete methods of the optional stores the data provider has (`passkeys.list()` and `delete()`, `identities.listByUser()` and `delete()`, `mfa.listFactors()`, `deleteFactor()` and `deleteRecoveryCodes()`, `trustedDevices.revokeAll()`) [stores](./data-provider#the-stores).
 
 ```bash
 pnpm add oauth4webapi
@@ -31,7 +31,7 @@ createAuth({
 | `linking` | `'explicit'` | What a login does with the verified address of an existing account: `'explicit'` refuses it (`ACCOUNT_LINK_REQUIRED`), the user links the provider from a session; `'verified_email'` links it, and claims an unverified account. See [Linking](#linking). |
 | `storeTokens` | `false` | Keeps the tokens of the providers, encrypted. See [Provider tokens](#provider-tokens). |
 
-`createOAuth()` and the provider factories throw a `TypeError` for an invalid or unknown option, at startup. `createAuth()` throws without `secrets.keys` or `redirects.allowed`.
+`createOAuth()` and the provider factories throw a `TypeError` for an invalid or unknown option, at startup. `createAuth()` throws without `secrets.keys` or `redirects.allowed`, and with `rateLimits: false`: turn the limits off one by one instead (`rateLimits: { oauth: { ip: false, callbackIp: false } }`).
 
 ## Providers
 
@@ -79,7 +79,7 @@ A link to the start route begins the flow:
 | Route | Query or body | Answer |
 | --- | --- | --- |
 | `GET /auth/oauth/:provider/start` | `?redirectTo&mode&codeChallenge` | `302` to the provider. 30 per 15 minutes per IP (`rateLimits.oauth.ip`). With `mode=body` and `handoff.pkce: 'required'`, `400 CODE_CHALLENGE_REQUIRED` without a valid `codeChallenge`. |
-| `GET /auth/oauth/:provider/callback` | The parameters of the provider | `302` to `redirectTo`. 30 per 15 minutes per IP (`rateLimits.oauth.callbackIp`), then `429 TOO_MANY_REQUESTS`. |
+| `GET /auth/oauth/:provider/callback` | The parameters of the provider | `302` to `redirectTo`. The callbacks without a valid state (missing, invalid, expired or already used) count against 30 per 15 minutes per IP (`rateLimits.oauth.callbackIp`), then answer `429 TOO_MANY_REQUESTS`; the callbacks of valid flows are not counted, so that clients sharing an address (no `getIp` behind a proxy) never block each other's logins. |
 | `POST /auth/oauth/:provider/callback` | The form of the provider | The same, for the `form_post` providers (Apple) |
 
 `redirectTo` must match `redirects.allowed`; otherwise the flow ends on the first allowed URL. A flow lasts 10 minutes. The callback redirects to `redirectTo` with:
@@ -88,7 +88,7 @@ A link to the start route begins the flow:
 - `?challenge=<challengeToken>`: the user has a second factor, to verify with `POST /auth/mfa/verify` (see [MFA](./mfa));
 - `?code=<code>`: a [handoff code](./magic-link#handoff-codes) (`mode=body`);
 - `?linked=<provider>`: a [link](#linking) succeeded;
-- `?error=<CODE>`: the flow failed, like `?error=ACCOUNT_LINK_REQUIRED`. An invalid, expired or already used state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
+- `?error=<CODE>`: the flow failed, like `?error=ACCOUNT_LINK_REQUIRED`. An invalid, expired or already used state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`. A link whose session ended meanwhile ends with `?error=SESSION_REVOKED`.
 
 The page that reads `?challenge=` or `?code=` removes it from the address bar (`history.replaceState()`): the history and the `Referer` of the next requests keep no copy.
 
@@ -125,10 +125,11 @@ A logged-in user links a provider account to the account:
 The link and the removal require an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED`, see [step-up](./step-up)), and refuse [impersonations](./sessions#impersonation). The link request sets the state cookie: send it with the credentials of the API.
 
 - A provider account linked to another user answers `?error=IDENTITY_ALREADY_LINKED`.
+- The link belongs to the session that started it: when that session is revoked or ended before the callback (logout, password reset or change, `revokeUserSessions()`), the callback answers `?error=SESSION_REVOKED` and links nothing. A link started before a remediation is never finished after it. The check reads the `sessions` store, or `isSessionRevoked()`; without either, a revocation is not seen, and the link stays possible for the 10 minutes of its state.
 - The last way to log in of an account (no password, no passkey, no other identity) cannot be removed: `409 LAST_LOGIN_METHOD`.
 - An unknown identity, or an identity of another user, answers `404 IDENTITY_NOT_FOUND`.
 
-`linking: 'verified_email'` links at login the provider account to the account of its verified address. It trusts the providers with the accounts: keep `'explicit'` unless every provider verifies the addresses it gives. The link also claims an unverified account, like a [magic link](./magic-link#unverified-accounts): its password is removed, its sessions are revoked (reason `account_claimed`), its pending links are invalidated, and its address becomes verified. Someone who signed up with the address of another person loses the account when that person logs in with the provider.
+`linking: 'verified_email'` links at login the provider account to the account of its verified address. It trusts the providers with the accounts: keep `'explicit'` unless every provider verifies the addresses it gives. The link also claims an unverified account, like a [magic link](./magic-link#unverified-accounts): its password is removed, its sessions are revoked (reason `account_claimed`), its passkeys, linked identities, second factors, recovery codes and trusted devices are removed, its pending links are invalidated, and its address becomes verified. Someone who signed up with the address of another person loses the account, and every way in set up before, when that person logs in with the provider.
 
 ## Provider tokens
 
@@ -159,7 +160,7 @@ interface IdentityStore {
 
 ## Services
 
-`auth.oauth.start({ provider, mode, redirectTo?, codeChallenge?, linkUserId? })` returns the authorization URL and the encrypted state, `auth.oauth.callback({ provider, parameters, state, meta?, trustedDeviceToken? })` ends a flow, and `auth.oauth.identities.list(userId)`, `identities.unlink({ userId, identityId })` and `identities.tokens({ userId, identityId })` manage the identities, outside the routes. They throw an `AuthError`.
+`auth.oauth.start({ provider, mode, redirectTo?, codeChallenge?, linkUserId?, linkSessionId? })` returns the authorization URL and the encrypted state (`linkUserId` and `linkSessionId`, given together, start a link of that user from that session), `auth.oauth.callback({ provider, parameters, state, meta?, trustedDeviceToken?, onInvalidState? })` ends a flow (`onInvalidState` runs before `OAUTH_STATE_INVALID`: the routes count `rateLimits.oauth.callbackIp` there), and `auth.oauth.identities.list(userId)`, `identities.unlink({ userId, identityId })` and `identities.tokens({ userId, identityId })` manage the identities, outside the routes. They throw an `AuthError`.
 
 ## In tests
 
@@ -189,7 +190,7 @@ const res = await fetch(`/auth/oauth/idp/callback?${parameters}`, {
 
 ## Security
 
-- Every flow uses PKCE, a `state` and, with OpenID Connect, a `nonce`. They live in the state cookie, `dotpress_oauth_state` (`__Host-dotpress_oauth_state` with secure cookies, so that a sibling subdomain cannot plant its own), encrypted with `secrets.keys`, `HttpOnly`, on `Path=/`, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax`, and `None` (secure) for the `form_post` providers, whose callback is a cross-site POST. A state is used once: replayed, it answers `OAUTH_STATE_INVALID`.
+- Every flow uses PKCE, a `state` and, with OpenID Connect, a `nonce`. They live in the state cookie, `dotpress_oauth_state` (`__Host-dotpress_oauth_state` with secure cookies, so that a sibling subdomain cannot plant its own), encrypted with `secrets.keys`, `HttpOnly`, on `Path=/`, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax`, and `None` (secure) for the `form_post` providers, whose callback is a cross-site POST. A state is used once, remembered in the store of `rateLimits` until it expires (a shared store with several instances): replayed, it answers `OAUTH_STATE_INVALID`.
 - The ID tokens come from the token endpoint over TLS, and their issuer, audience, expiration and nonce are checked.
 - `redirectTo` must match `redirects.allowed`: the flows never end on another site.
 - An address is trusted only when the provider verified it, and only links an existing account with `linking: 'verified_email'`. An address of an enforced SSO domain never links nor signs up.
@@ -204,7 +205,8 @@ The callback carries the code in `?error=`; the other routes answer it.
 | `400` | `OAUTH_STATE_INVALID` | A missing, expired, already used or foreign state cookie |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `mode=body` without `codeChallenge`, with `handoff.pkce: 'required'` |
 | `403` | `SSO_REQUIRED` | The address of an enforced SSO domain, with `data.connectionId` |
-| `429` | `TOO_MANY_REQUESTS` | Over `rateLimits.oauth.ip` or `rateLimits.oauth.callbackIp` |
+| `429` | `TOO_MANY_REQUESTS` | Over `rateLimits.oauth.ip`, or `rateLimits.oauth.callbackIp` (callbacks without a valid state) |
+| `401` | `SESSION_REVOKED` | A link whose session was revoked or ended before the callback |
 | `401` | `OAUTH_FAILED` | A refused consent, or an invalid answer of the provider |
 | `403` | `OAUTH_EMAIL_NOT_VERIFIED` | A new provider account without verified address |
 | `409` | `ACCOUNT_LINK_REQUIRED` | An account uses the address, with `linking: 'explicit'` |

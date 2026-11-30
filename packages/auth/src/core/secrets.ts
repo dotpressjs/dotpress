@@ -64,11 +64,17 @@ export interface SecretKeyMaterial {
 export interface SecretBox {
   /**
    * Encrypts a value (AES-256-GCM): `v1.<keyId>.<iv>.<ciphertext>`,
-   * base64url.
+   * base64url. `context` is authenticated with it (what the value is, and
+   * the row it belongs to): `open()` needs the same context, so that a
+   * sealed value moved to another row or read as another kind of value
+   * does not open.
    */
-  seal(plaintext: string): Promise<string>
-  /** Decrypts a sealed value; `undefined` when it is invalid or its key is gone. */
-  open(sealed: string): Promise<string | undefined>
+  seal(plaintext: string, context: string): Promise<string>
+  /**
+   * Decrypts a value sealed with `context`; `undefined` when it is
+   * invalid, sealed with another context, or its key is gone.
+   */
+  open(sealed: string, context: string): Promise<string | undefined>
   /**
    * Keyed hashes of a low-entropy secret that must be looked up (recovery
    * codes): `<keyId>.<hmac hex>`, one per key, the active key first. A
@@ -76,6 +82,9 @@ export interface SecretBox {
    */
   lookupHashes(value: string): Promise<string[]>
 }
+
+const additionalDataOf = (context: string) =>
+  new TextEncoder().encode(`dotpress-auth/${context}`)
 
 const HKDF_INFO = new TextEncoder().encode('dotpress-auth:lookup')
 
@@ -119,25 +128,29 @@ export const createSecretBox = (
   }
 
   return {
-    async seal(plaintext) {
+    async seal(plaintext, context) {
       const [active] = await getKeys()
       const iv = crypto.getRandomValues(new Uint8Array(12))
       const ciphertext = await crypto.subtle.encrypt(
-        { name: 'AES-GCM', iv },
+        { name: 'AES-GCM', iv, additionalData: additionalDataOf(context) },
         active!.aes,
         new TextEncoder().encode(plaintext)
       )
       return `v1.${active!.id}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`
     },
 
-    async open(sealed) {
+    async open(sealed, context) {
       const [version, keyId, iv, ciphertext] = sealed.split('.')
       if (version !== 'v1' || !iv || !ciphertext) return undefined
       const key = (await getKeys()).find((item) => item.id === keyId)
       if (!key) return undefined
       try {
         const plaintext = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv: fromBase64Url(iv) },
+          {
+            name: 'AES-GCM',
+            iv: fromBase64Url(iv),
+            additionalData: additionalDataOf(context),
+          },
           key.aes,
           fromBase64Url(ciphertext)
         )

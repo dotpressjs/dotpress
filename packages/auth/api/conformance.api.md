@@ -5,7 +5,7 @@
 ## Exports
 
 ```ts
-import type { DataProvider } from '@dotpress/auth'
+import type { AccountStatus, DataProvider } from '@dotpress/auth'
 
 export interface ConformanceFeatures {
   sessions?: boolean
@@ -18,6 +18,7 @@ export interface ConformanceFeatures {
   transaction?: boolean
   recordEvent?: boolean
   isSessionRevoked?: boolean
+  updatePasswordHash?: boolean
 }
 
 export interface DescribeDataProviderOptions {
@@ -25,7 +26,7 @@ export interface DescribeDataProviderOptions {
   create: () => DataProvider | Promise<DataProvider>
   reset?: () => void | Promise<void>
   features?: ConformanceFeatures
-  seedUser?: (input: { email: string }) => Promise<{
+  seedUser?: (input: { email: string; status?: AccountStatus }) => Promise<{
     userId: string
   }>
 }

@@ -556,7 +556,7 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
             userId,
             type,
             label: input.label ?? null,
-            secret: await secrets!.seal(secret),
+            secret: await secrets!.seal(secret, `mfa.totp:${userId}`),
             phoneNumber: null,
           })
           const totp = mfa.totp!
@@ -627,7 +627,9 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
         let step: number | undefined
         let enrollment: { id: string; tokenHash: string } | undefined
         if (factor.type === 'totp') {
-          const secret = factor.secret && (await secrets!.open(factor.secret))
+          const secret =
+            factor.secret &&
+            (await secrets!.open(factor.secret, `mfa.totp:${factor.userId}`))
           step =
             secret && typeof code === 'string'
               ? await verifyTotp(secret, code, mfa.totp!)

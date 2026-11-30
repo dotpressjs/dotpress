@@ -159,7 +159,8 @@ export const createSsoService = (kit: SsoKit): SsoService => {
     sealed: string | undefined,
     connectionId: string
   ) => {
-    const opened = sealed === undefined ? undefined : await secrets.open(sealed)
+    const opened =
+      sealed === undefined ? undefined : await secrets.open(sealed, 'sso.state')
     let state: unknown
     try {
       state = opened === undefined ? undefined : JSON.parse(opened)
@@ -207,7 +208,7 @@ export const createSsoService = (kit: SsoKit): SsoService => {
       }
       return {
         url: started.url,
-        state: await secrets.seal(JSON.stringify(state)),
+        state: await secrets.seal(JSON.stringify(state), 'sso.state'),
         protocol: connection.protocol,
       }
     },

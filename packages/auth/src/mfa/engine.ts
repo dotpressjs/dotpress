@@ -468,7 +468,9 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
           ? totps
           : totps.filter((factor) => factor.id === input.factorId)
       for (const factor of candidates) {
-        const secret = factor.secret && (await secrets.open(factor.secret))
+        const secret =
+          factor.secret &&
+          (await secrets.open(factor.secret, `mfa.totp:${factor.userId}`))
         if (!secret) continue
         const step = await verifyTotp(secret, code, mfa.totp)
         if (step === undefined) continue

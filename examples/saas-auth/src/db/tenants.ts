@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { SsoConnection } from '@dotpress/auth'
+import type { SecretCipher } from '../secret-cipher.ts'
 import { iso, isUniqueViolation, json, type Database } from './database.ts'
 import { normalizeEmail, type UserRow } from './provider.ts'
 
@@ -19,7 +20,13 @@ export interface Organization {
   id: string
   name: string
   domain: string | null
+  /** Value of the TXT record proving the domain. */
+  domainChallenge: string | null
+  /** When the domain was proven; null: a claim, trusted for nothing. */
+  domainVerifiedAt: string | null
   sso: OrgSso | undefined
+  /** When an owner logged in with the current SSO connection. */
+  ssoTestedAt: string | null
   createdAt: string
 }
 
@@ -35,9 +42,12 @@ interface OrganizationRow {
   id: string
   name: string
   domain: string | null
+  domain_challenge: string | null
+  domain_verified_at: string | null
   sso_connection: string | null
   sso_enforced: number
   sso_jit: number
+  sso_tested_at: string | null
   created_at: string
 }
 
@@ -48,20 +58,6 @@ interface ProjectRow {
   created_by: string | null
   created_at: string
 }
-
-const toOrganization = (row: OrganizationRow): Organization => ({
-  id: row.id,
-  name: row.name,
-  domain: row.domain,
-  sso: row.sso_connection
-    ? {
-        connection: JSON.parse(row.sso_connection) as SsoConnection,
-        enforced: row.sso_enforced === 1,
-        jit: row.sso_jit === 1,
-      }
-    : undefined,
-  createdAt: row.created_at,
-})
 
 const toProject = (row: ProjectRow): Project => ({
   id: row.id,
@@ -79,9 +75,33 @@ export interface NewUser {
   name?: string | null
 }
 
+export interface NewInvitation {
+  orgId: string
+  email: string
+  role: OrgRole
+  /** SHA-256 of the token sent by email. */
+  tokenHash: string
+  invitedBy: string
+  expiresAt: Date
+}
+
 /** The domain of an address, lowercase. */
 export const domainOf = (email: string) =>
   normalizeEmail(email).split('@').at(-1) ?? ''
+
+/** A JSON text of a value, with its keys sorted: equal values, equal texts. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, field: unknown) =>
+    field && typeof field === 'object' && !Array.isArray(field)
+      ? Object.fromEntries(
+          Object.entries(field).sort(([a], [b]) => (a < b ? -1 : 1))
+        )
+      : field
+  )
+
+/** Whether two connections have the same settings. */
+export const sameConnection = (a: SsoConnection, b: SsoConnection) =>
+  canonical(a) === canonical(b)
 
 export interface AuditEvent {
   type: string
@@ -102,24 +122,48 @@ export interface TenantStore {
    * membership, together.
    */
   createMember(orgId: string, input: NewUser): Promise<{ id: string }>
-  /** Creates an organization owned by its creator; 'taken' for an id or domain in use. */
+  /**
+   * Creates an organization owned by its creator, its domain unverified;
+   * 'taken' for an id in use.
+   */
   createOrganization(input: {
     id: string
     name: string
     domain: string | null
+    domainChallenge: string | null
     ownerId: string
   }): Promise<Organization | 'taken'>
+  /** The number of organizations a user owns. */
+  countOwnedOrganizations(userId: string): Promise<number>
   findOrganization(id: string): Promise<Organization | undefined>
+  /** The organization that proved a domain. */
   findOrganizationByDomain(domain: string): Promise<Organization | undefined>
+  /** Records the proof of the domain; 'taken' when another organization proved it. */
+  markDomainVerified(orgId: string): Promise<'verified' | 'taken'>
   /** The organizations of a user, with the role of the user. */
   listOrganizations(
     userId: string
   ): Promise<(Organization & { role: OrgRole })[]>
-  /** Sets the SSO connection of an organization, or removes it with null. */
+  /**
+   * Sets the SSO connection of an organization, or removes it with null.
+   * A changed connection is untested again.
+   */
   configureSso(orgId: string, sso: OrgSso | null): Promise<void>
+  /** Records a login of an owner with the current connection. */
+  markSsoTested(orgId: string): Promise<void>
   /** The role of a user in an organization, or undefined for a non-member. */
   findRole(orgId: string, userId: string): Promise<OrgRole | undefined>
   addMember(orgId: string, userId: string, role: OrgRole): Promise<void>
+  /** Stores an invitation, replacing the pending one of the address. */
+  createInvitation(input: NewInvitation): Promise<void>
+  /**
+   * Accepts a pending invitation of the address, once: the membership is
+   * added. Undefined for an unknown, expired, used or foreign token.
+   */
+  acceptInvitation(
+    tokenHash: string,
+    user: { id: string; email: string }
+  ): Promise<{ orgId: string; role: OrgRole } | undefined>
   listProjects(orgId: string): Promise<Project[]>
   createProject(orgId: string, name: string, userId: string): Promise<Project>
   /** Deletes a project of the organization: false for another one's. */
@@ -130,10 +174,50 @@ export interface TenantStore {
 
 /**
  * The tables of the app: users (beside the auth flows), organizations,
- * memberships and projects. Every read and write goes through `db.run()`,
- * like the data provider.
+ * memberships, invitations and projects. Every read and write goes through
+ * `db.run()`, like the data provider. The client secrets of the SSO
+ * connections are encrypted with `cipher`, bound to their organization.
  */
-export const createTenantStore = (db: Database): TenantStore => {
+export const createTenantStore = (
+  db: Database,
+  cipher: SecretCipher
+): TenantStore => {
+  const secretContext = (orgId: string) => `sso-client-secret:${orgId}`
+
+  const toOrganization = (row: OrganizationRow): Organization => {
+    let sso: OrgSso | undefined
+    if (row.sso_connection) {
+      const stored = JSON.parse(row.sso_connection) as SsoConnection
+      sso = {
+        connection:
+          stored.protocol === 'oidc'
+            ? {
+                ...stored,
+                clientSecret: cipher.open(
+                  stored.clientSecret,
+                  secretContext(row.id)
+                ),
+              }
+            : stored,
+        enforced: row.sso_enforced === 1,
+        jit: row.sso_jit === 1,
+      }
+    }
+    return {
+      id: row.id,
+      name: row.name,
+      domain: row.domain,
+      domainChallenge: row.domain_challenge,
+      domainVerifiedAt: row.domain_verified_at,
+      sso,
+      ssoTestedAt: row.sso_tested_at,
+      createdAt: row.created_at,
+    }
+  }
+
+  const findOrganizationRow = (id: string) =>
+    db.get<OrganizationRow>('SELECT * FROM organizations WHERE id = ?', id)
+
   const insertUser = (input: NewUser) => {
     const id = randomUUID()
     db.write(
@@ -189,21 +273,21 @@ export const createTenantStore = (db: Database): TenantStore => {
         try {
           return db.atomic(() => {
             db.write(
-              'INSERT INTO organizations (id, name, domain, created_at) VALUES (?, ?, ?, ?)',
+              `INSERT INTO organizations (id, name, domain, domain_challenge, created_at)
+               VALUES (?, ?, ?, ?, ?)`,
               input.id,
               input.name,
               input.domain,
+              input.domainChallenge,
               iso(new Date())
             )
             insertMembership(input.id, input.ownerId, 'owner')
-            const row = db.get<OrganizationRow>(
-              'SELECT * FROM organizations WHERE id = ?',
-              input.id
-            )
-            if (!row)
+            const row = findOrganizationRow(input.id)
+            if (!row) {
               throw new Error(
                 'organizations: the row just inserted is missing.'
               )
+            }
             return toOrganization(row)
           })
         } catch (error) {
@@ -212,22 +296,44 @@ export const createTenantStore = (db: Database): TenantStore => {
         }
       }),
 
+    countOwnedOrganizations: (userId) =>
+      db.run(
+        () =>
+          db.get<{ count: number }>(
+            "SELECT count(*) AS count FROM memberships WHERE user_id = ? AND role = 'owner'",
+            userId
+          )?.count ?? 0
+      ),
+
     findOrganization: (id) =>
       db.run(() => {
-        const row = db.get<OrganizationRow>(
-          'SELECT * FROM organizations WHERE id = ?',
-          id
-        )
+        const row = findOrganizationRow(id)
         return row && toOrganization(row)
       }),
 
     findOrganizationByDomain: (domain) =>
       db.run(() => {
         const row = db.get<OrganizationRow>(
-          'SELECT * FROM organizations WHERE domain = ?',
+          'SELECT * FROM organizations WHERE domain = ? AND domain_verified_at IS NOT NULL',
           domain.toLowerCase()
         )
         return row && toOrganization(row)
+      }),
+
+    markDomainVerified: (orgId) =>
+      db.run(() => {
+        try {
+          db.write(
+            `UPDATE organizations SET domain_verified_at = ?
+             WHERE id = ? AND domain_verified_at IS NULL`,
+            iso(new Date()),
+            orgId
+          )
+          return 'verified'
+        } catch (error) {
+          if (isUniqueViolation(error)) return 'taken'
+          throw error
+        }
       }),
 
     listOrganizations: (userId) =>
@@ -242,15 +348,49 @@ export const createTenantStore = (db: Database): TenantStore => {
           .map((row) => ({ ...toOrganization(row), role: row.role }))
       ),
 
-    // The connection of an organization has its id.
+    // The connection of an organization has its id; its client secret is
+    // encrypted.
     configureSso: (orgId, sso) =>
+      db.run(() =>
+        db.atomic(() => {
+          const row = findOrganizationRow(orgId)
+          if (!row) return
+          const current = toOrganization(row).sso?.connection
+          const connection = sso && { ...sso.connection, id: orgId }
+          const unchanged =
+            current !== undefined &&
+            connection !== null &&
+            sameConnection(current, connection)
+          db.write(
+            `UPDATE organizations SET sso_connection = ?, sso_enforced = ?, sso_jit = ?,
+               sso_tested_at = CASE WHEN ? THEN sso_tested_at END
+             WHERE id = ?`,
+            connection
+              ? json(
+                  connection.protocol === 'oidc'
+                    ? {
+                        ...connection,
+                        clientSecret: cipher.seal(
+                          connection.clientSecret,
+                          secretContext(orgId)
+                        ),
+                      }
+                    : connection
+                )
+              : null,
+            sso?.enforced ? 1 : 0,
+            sso?.jit ? 1 : 0,
+            unchanged ? 1 : 0,
+            orgId
+          )
+        })
+      ),
+
+    markSsoTested: (orgId) =>
       db.run(() => {
         db.write(
-          `UPDATE organizations SET sso_connection = ?, sso_enforced = ?, sso_jit = ?
-           WHERE id = ?`,
-          sso ? json({ ...sso.connection, id: orgId }) : null,
-          sso?.enforced ? 1 : 0,
-          sso?.jit ? 1 : 0,
+          'UPDATE organizations SET sso_tested_at = ? WHERE id = ? AND sso_connection IS NOT NULL',
+          iso(new Date()),
           orgId
         )
       }),
@@ -269,6 +409,53 @@ export const createTenantStore = (db: Database): TenantStore => {
       db.run(() => {
         insertMembership(orgId, userId, role)
       }),
+
+    createInvitation: (input) =>
+      db.run(() =>
+        db.atomic(() => {
+          const email = normalizeEmail(input.email)
+          db.write(
+            `DELETE FROM invitations
+             WHERE organization_id = ? AND email = ? AND accepted_at IS NULL`,
+            input.orgId,
+            email
+          )
+          db.write(
+            `INSERT INTO invitations (id, organization_id, email, role, token_hash, invited_by, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            randomUUID(),
+            input.orgId,
+            email,
+            input.role,
+            input.tokenHash,
+            input.invitedBy,
+            iso(new Date()),
+            iso(input.expiresAt)
+          )
+        })
+      ),
+
+    // Of two parallel uses of a token, one updates the row.
+    acceptInvitation: (tokenHash, user) =>
+      db.run(() =>
+        db.atomic(() => {
+          const invitation = db.get<{
+            organization_id: string
+            role: OrgRole
+          }>(
+            `UPDATE invitations SET accepted_at = ?
+             WHERE token_hash = ? AND email = ? AND accepted_at IS NULL AND expires_at > ?
+             RETURNING organization_id, role`,
+            iso(new Date()),
+            tokenHash,
+            normalizeEmail(user.email),
+            iso(new Date())
+          )
+          if (!invitation) return undefined
+          insertMembership(invitation.organization_id, user.id, invitation.role)
+          return { orgId: invitation.organization_id, role: invitation.role }
+        })
+      ),
 
     listProjects: (orgId) =>
       db.run(() =>

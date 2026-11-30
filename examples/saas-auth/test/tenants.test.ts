@@ -1,18 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { INVITATIONS_PER_DAY, MAX_OWNED_ORGANIZATIONS } from '../src/routes.ts'
 import { startApp, type TestApi } from './support.ts'
 
 // The organizations of the app: each user only reaches the organizations
 // they are a member of, and only their owners change them.
 let api: TestApi
+/** The TXT records the DNS answers, by host name. */
+let txtRecords: Record<string, string[][]>
 
 beforeEach(async () => {
-  api = await startApp()
+  txtRecords = {}
+  api = await startApp({ txtRecords })
 })
 
 afterEach(() => api.close())
 
 describe('organizations', () => {
-  it('creates an organization, owned by its creator, for their own domain', async () => {
+  it('creates an organization, owned by its creator, its domain unproven', async () => {
     await api.createUser('ada@acme.com')
     const token = await api.accessTokenOf('ada@acme.com')
 
@@ -26,21 +30,90 @@ describe('organizations', () => {
       id: 'acme',
       name: 'Acme',
       domain: 'acme.com',
+      domainVerified: false,
+      domainVerification: {
+        type: 'TXT',
+        name: '_dotpress-challenge.acme.com',
+        value: expect.stringMatching(/^dotpress-domain-verification=.{32}$/),
+      },
       sso: null,
       role: 'owner',
     })
 
-    // The domain routes its addresses to the SSO: it must be the user's.
-    const foreign = await api.post(
-      '/orgs',
-      { id: 'globex', name: 'Globex', domain: 'globex.com' },
-      token
-    )
-    expect(foreign.res.status).toBe(403)
-    expect(foreign.body.error).toBe('DOMAIN_NOT_OWNED')
-
     const taken = await api.post('/orgs', { id: 'acme', name: 'Acme' }, token)
     expect(taken.res.status).toBe(409)
+  })
+
+  it('proves the domain with a DNS TXT record', async () => {
+    await api.createUser('ada@acme.com')
+    const token = await api.accessTokenOf('ada@acme.com')
+    const created = await api.post(
+      '/orgs',
+      { id: 'acme', name: 'Acme', domain: 'acme.com' },
+      token
+    )
+    const { name, value } = created.body.domainVerification!
+
+    const missing = await api.post('/orgs/acme/domain/verify', {}, token)
+    expect(missing.res.status).toBe(422)
+    expect(missing.body.error).toBe('DOMAIN_NOT_VERIFIED')
+    expect(
+      (await api.post('/auth/sso/discover', { email: 'bob@acme.com' })).body
+    ).toEqual({ connectionId: null })
+
+    // A long record arrives in chunks.
+    txtRecords[name] = [['unrelated'], [value.slice(0, 20), value.slice(20)]]
+    const verified = await api.post('/orgs/acme/domain/verify', {}, token)
+    expect(verified.res.status).toBe(200)
+    expect(verified.body).toMatchObject({
+      domainVerified: true,
+      domainVerification: null,
+    })
+
+    // Another organization claims the domain: it never proves it.
+    await api.createUser('eve@acme.com')
+    const eve = await api.accessTokenOf('eve@acme.com')
+    const rival = await api.post(
+      '/orgs',
+      { id: 'acme-rival', name: 'Rival', domain: 'acme.com' },
+      eve
+    )
+    expect(rival.res.status).toBe(201)
+    txtRecords[name] = [[rival.body.domainVerification!.value]]
+    const conflict = await api.post('/orgs/acme-rival/domain/verify', {}, eve)
+    expect(conflict.res.status).toBe(409)
+  })
+
+  it('refuses the domains of public mailbox providers', async () => {
+    await api.createUser('eve@gmail.com')
+    const token = await api.accessTokenOf('eve@gmail.com')
+    const refused = await api.post(
+      '/orgs',
+      { id: 'evil', name: 'Evil', domain: 'gmail.com' },
+      token
+    )
+    expect(refused.res.status).toBe(403)
+    expect(refused.body.error).toBe('PUBLIC_EMAIL_DOMAIN')
+  })
+
+  it('caps the organizations a user owns', async () => {
+    await api.createUser('ada@acme.com')
+    const token = await api.accessTokenOf('ada@acme.com')
+    for (let i = 0; i < MAX_OWNED_ORGANIZATIONS; i++) {
+      const created = await api.post(
+        '/orgs',
+        { id: `org-${i}`, name: `Org ${i}` },
+        token
+      )
+      expect(created.res.status).toBe(201)
+    }
+    const refused = await api.post(
+      '/orgs',
+      { id: 'one-more', name: 'One more' },
+      token
+    )
+    expect(refused.res.status).toBe(403)
+    expect(refused.body.error).toBe('ORGANIZATION_LIMIT')
   })
 })
 
@@ -102,12 +175,31 @@ describe('tenant isolation', () => {
   it('lets a member read and create, and the owners only delete', async () => {
     const { ada, bob, projectId } = await setup()
 
-    const added = await api.post(
-      '/orgs/acme/members',
+    // Bob joins with the link of his invitation, once.
+    const invited = await api.post(
+      '/orgs/acme/invitations',
       { email: 'bob@globex.com' },
       ada
     )
-    expect(added.res.status).toBe(201)
+    expect(invited.res.status).toBe(202)
+    const [invitation] = api.invitations
+    expect(invitation).toMatchObject({
+      to: 'bob@globex.com',
+      organization: 'acme',
+      role: 'member',
+    })
+    const token = new URL(invitation!.url).searchParams.get('token')
+    // Another account cannot use it.
+    await api.createUser('eve@example.com')
+    const eve = await api.accessTokenOf('eve@example.com')
+    expect(
+      (await api.post('/invitations/accept', { token }, eve)).body.error
+    ).toBe('INVALID_INVITATION')
+    const accepted = await api.post('/invitations/accept', { token }, bob)
+    expect(accepted.body).toEqual({ orgId: 'acme', role: 'member' })
+    expect(
+      (await api.post('/invitations/accept', { token }, bob)).body.error
+    ).toBe('INVALID_INVITATION')
 
     expect((await api.get('/orgs/acme/projects', bob)).body).toHaveLength(1)
     const removed = await api.call(
@@ -118,6 +210,25 @@ describe('tenant isolation', () => {
     )
     expect(removed.res.status).toBe(403)
     expect(removed.body.error).toBe('OWNER_REQUIRED')
+  })
+
+  it('limits the invitations of an owner', async () => {
+    const { ada } = await setup()
+    for (let i = 0; i < INVITATIONS_PER_DAY; i++) {
+      const invited = await api.post(
+        '/orgs/acme/invitations',
+        { email: `user-${i}@example.com` },
+        ada
+      )
+      expect(invited.res.status).toBe(202)
+    }
+    const refused = await api.post(
+      '/orgs/acme/invitations',
+      { email: 'one-more@example.com' },
+      ada
+    )
+    expect(refused.res.status).toBe(429)
+    expect(api.invitations).toHaveLength(INVITATIONS_PER_DAY)
   })
 })
 

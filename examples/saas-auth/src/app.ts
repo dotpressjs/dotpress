@@ -1,3 +1,4 @@
+import { resolveTxt as resolveTxtWithDns } from 'node:dns/promises'
 import type { OAuthProvider } from '@dotpress/auth/oauth'
 import {
   authPlugin,
@@ -12,7 +13,13 @@ import type { Database } from './db/database.ts'
 import { createSqlDataProvider } from './db/provider.ts'
 import { createSqlRateLimitStore } from './db/rate-limits.ts'
 import { createTenantStore } from './db/tenants.ts'
-import { adminRouter, orgsRouter } from './routes.ts'
+import {
+  adminRouter,
+  orgsRouter,
+  type InvitationMessage,
+  type ResolveTxt,
+} from './routes.ts'
+import { createSecretCipher } from './secret-cipher.ts'
 
 export interface SaasAppOptions<TAdapter extends HttpAdapter> {
   adapter: TAdapter
@@ -23,8 +30,13 @@ export interface SaasAppOptions<TAdapter extends HttpAdapter> {
   appUrl: string
   rpId: string
   messages: MessagesOptions
+  /** Sends the invitations to the organizations. */
+  sendInvitation: (message: InvitationMessage) => Promise<void>
   oauthProviders: readonly OAuthProvider[]
+  /** The fetch of the SSO requests. Defaults to `createSafeFetch()`. */
   ssoFetch?: typeof fetch
+  /** Reads the TXT records proving the domains. Defaults to `node:dns/promises`. */
+  resolveTxt?: ResolveTxt
   passwordHasher?: PasswordHasher
   logger?: Logger
 }
@@ -37,21 +49,36 @@ export const createSaasApp = <TAdapter extends HttpAdapter>({
   adapter,
   db,
   logger,
+  sendInvitation,
+  resolveTxt = resolveTxtWithDns,
   ...options
 }: SaasAppOptions<TAdapter>) => {
-  const tenants = createTenantStore(db)
+  const tenants = createTenantStore(db, createSecretCipher([options.secretKey]))
+  const rateLimitStore = createSqlRateLimitStore(db)
   const auth = createAuthService({
     ...options,
     dataProvider: createSqlDataProvider(db),
     tenants,
-    rateLimitStore: createSqlRateLimitStore(db),
+    rateLimitStore,
     ...(logger && { logger }),
   })
 
   return createApp({
     adapter,
     ...(logger && { logger }),
-    routers: [orgsRouter(tenants), adminRouter(auth, tenants)],
+    // The front-end, on its own origin, calls the API with the cookies.
+    cors: { origin: [new URL(options.appUrl).origin], credentials: true },
+    routers: [
+      orgsRouter({
+        tenants,
+        rateLimits: rateLimitStore,
+        resolveTxt,
+        sendInvitation,
+        apiUrl: options.apiUrl,
+        appUrl: options.appUrl,
+      }),
+      adminRouter(auth, tenants),
+    ],
     // Reads the access token of every request (ctx.user, ctx.auth), and
     // serves the /auth routes of every enabled feature.
     plugins: [authPlugin(auth)],

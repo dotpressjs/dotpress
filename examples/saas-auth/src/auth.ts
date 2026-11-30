@@ -18,6 +18,7 @@ import { createPasskeys } from '@dotpress/auth/passkeys'
 import type { Logger, RateLimitStore } from '@dotpress/core'
 import type { Config } from './config.ts'
 import type { TenantStore } from './db/tenants.ts'
+import { createSafeFetch } from './safe-fetch.ts'
 import { createTenantSso } from './sso.ts'
 
 // Type of ctx.user: what dataProvider.findUserById() returns.
@@ -46,7 +47,10 @@ export interface AuthServiceOptions {
   messages: MessagesOptions
   /** Social login: none turns the OAuth routes off. */
   oauthProviders: readonly OAuthProvider[]
-  /** The fetch of the requests to the SSO IdPs (OpenID Connect). */
+  /**
+   * The fetch of the requests to the SSO IdPs (OpenID Connect). Defaults
+   * to `createSafeFetch()`: public https hosts only.
+   */
   ssoFetch?: typeof fetch
   /** Password hasher. Defaults to bcrypt, cost 12. */
   passwordHasher?: PasswordHasher
@@ -91,8 +95,13 @@ export const createAuthService = (options: AuthServiceOptions): Auth =>
     links: { baseUrl: options.appUrl },
     messages: options.messages,
     // Clients choose at login: { mode: 'cookie' } for browsers (httpOnly
-    // cookies), the body otherwise (mobile apps, other services).
-    cookies: { enabled: true, accessTokenInCookie: true },
+    // cookies), the body otherwise (mobile apps, other services). The
+    // cookies authenticate the requests of the front-end only (CSRF).
+    cookies: {
+      enabled: true,
+      accessTokenInCookie: true,
+      trustedOrigins: [new URL(options.appUrl).origin],
+    },
     // The SQL store: the counters are shared by every instance.
     rateLimits: { store: options.rateLimitStore },
     onEvent: logEvent(options.logger),
@@ -107,7 +116,9 @@ export const createAuthService = (options: AuthServiceOptions): Auth =>
     emailVerification: { required: true },
     passwordReset: true,
     emailChange: true,
-    // POST /auth/magic-link: a login link, bound to its device with PKCE.
+    // POST /auth/magic-link: a login link. A client that sends a PKCE
+    // `codeChallenge` binds the link to its device: the `codeVerifier` is
+    // then required to use it.
     magicLink: true,
     // POST /auth/token: the OAuth and SSO flows in body mode end with a
     // one-time code, exchanged with the PKCE verifier of the client.
@@ -136,6 +147,6 @@ export const createAuthService = (options: AuthServiceOptions): Auth =>
       tenants: options.tenants,
       apiUrl: options.apiUrl,
       replayStore: options.rateLimitStore,
-      ...(options.ssoFetch && { fetch: options.ssoFetch }),
+      fetch: options.ssoFetch ?? createSafeFetch(),
     }),
   })

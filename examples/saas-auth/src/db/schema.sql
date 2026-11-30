@@ -13,17 +13,24 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TEXT NOT NULL
 );
 
--- Tenants. An organization owns an email domain; with an SSO connection,
--- its addresses log in with the identity provider of the organization.
+-- Tenants. An organization claims an email domain, proven with a DNS TXT
+-- record; with an SSO connection, the addresses of a verified domain log in
+-- with the identity provider of the organization.
 CREATE TABLE IF NOT EXISTS organizations (
   id TEXT PRIMARY KEY, -- a slug: also the id of its SSO connection
   name TEXT NOT NULL,
-  domain TEXT UNIQUE, -- lowercase email domain, like acme.com
-  sso_connection TEXT, -- JSON: the OIDC or SAML connection, without id
+  domain TEXT, -- lowercase email domain, like acme.com
+  domain_challenge TEXT, -- value of the TXT record proving the domain
+  domain_verified_at TEXT, -- NULL: the domain is a claim, trusted for nothing
+  sso_connection TEXT, -- JSON: the OIDC or SAML connection, without id; client secret encrypted
   sso_enforced INTEGER NOT NULL DEFAULT 0, -- 1: no other way in for the domain
   sso_jit INTEGER NOT NULL DEFAULT 0, -- 1: an SSO login creates the member
+  sso_tested_at TEXT, -- an owner logged in with the current connection
   created_at TEXT NOT NULL
 );
+-- Several organizations may claim a domain; one only proves it.
+CREATE UNIQUE INDEX IF NOT EXISTS organizations_verified_domain ON organizations (domain)
+  WHERE domain_verified_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS memberships (
   organization_id TEXT NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
@@ -33,6 +40,21 @@ CREATE TABLE IF NOT EXISTS memberships (
   PRIMARY KEY (organization_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS memberships_user_id ON memberships (user_id);
+
+-- Invitations sent by the owners: the invited address accepts with the
+-- token of its email. Only the SHA-256 hash of the token is stored.
+CREATE TABLE IF NOT EXISTS invitations (
+  id TEXT PRIMARY KEY,
+  organization_id TEXT NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+  email TEXT NOT NULL, -- trimmed and lowercase
+  role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+  token_hash TEXT NOT NULL UNIQUE,
+  invited_by TEXT REFERENCES users (id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  accepted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS invitations_organization_id ON invitations (organization_id);
 
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,

@@ -5,6 +5,7 @@
 Sessions:
 
 - Optional `sessions` store of the data provider. It adds the `GET /auth/sessions`, `DELETE /auth/sessions/:sessionId` and `POST /auth/sessions/revoke-others` routes, which refuse impersonation sessions, checks the session on every request, and records revocation reasons. `isSessionRevoked()`, when defined, is checked on every request too.
+- `POST /auth/logout` with `scope: 'all'` from an impersonation session answers `403 IMPERSONATION_FORBIDDEN` (`auth.revokeSession()` throws it).
 - `auth.sessions`: `list`, `revoke`, `revokeAll`, `markReauthenticated`, `impersonate` and `endImpersonation`.
 - `ctx.auth` gains `method`, `amr`, `authTime`, `actor` and `session`.
 - New settings: `session.resolve`, `session.touchInterval`, `session.revokeOthersRequiresRecentAuth`, `claims` and `beforeSession`.

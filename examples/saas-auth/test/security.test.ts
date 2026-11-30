@@ -1,7 +1,30 @@
+import {
+  createServer,
+  request as httpRequest,
+  type Server,
+  type ServerResponse,
+} from 'node:http'
+import type { RequestOptions } from 'node:https'
+import type { AddressInfo, LookupFunction } from 'node:net'
 import { createFakeOidcProvider, generateTotp } from '@dotpress/auth/testing'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createClientIpResolver } from '../src/client-ip.ts'
-import { createSafeFetch, type SafeFetchOptions } from '../src/safe-fetch.ts'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import { createClientIpResolver, rateLimitKeyOf } from '../src/client-ip.ts'
+import { unenforceSso } from '../src/db/maintenance.ts'
+import {
+  createSafeFetch,
+  type HttpsRequest,
+  type ResolveAddresses,
+  type SafeFetchOptions,
+} from '../src/safe-fetch.ts'
 import { createSecretCipher } from '../src/secret-cipher.ts'
 import {
   APP_URL,
@@ -241,13 +264,111 @@ describe('SSO configuration', () => {
       null
     )
 
-    const enforced = await configure(token, oidc(), true)
-    expect(enforced.res.status).toBe(200)
-    expect(enforced.body.sso).toMatchObject({ enforced: true, tested: true })
-
     // Another connection is untested again.
     const changed = await configure(token, oidc('other-client'), true)
     expect(changed.body.error).toBe('SSO_NOT_TESTED')
+
+    const enforced = await configure(token, oidc(), true)
+    expect(enforced.res.status).toBe(200)
+    expect(enforced.body.sso).toMatchObject({ enforced: true, tested: true })
+  })
+
+  it('enforcing it ends the sessions the domain opened another way', async () => {
+    const token = await setupAcme()
+    await api.createUser('bob@acme.com')
+    await api.createUser('carol@example.org')
+    const bob = await api.login('bob@acme.com')
+    const carol = await api.accessTokenOf('carol@example.org')
+    expect((await configure(token, oidc())).res.status).toBe(200)
+    await ssoCallback('acme', 'ada@acme.com', 'idp-ada')
+    const grace = await ssoLogin('acme', 'grace@acme.com', 'idp-grace')
+    expect(grace.tokens?.status).toBe('authenticated')
+
+    expect((await configure(token, oidc(), true)).res.status).toBe(200)
+
+    // The password sessions of the domain end, refresh tokens included.
+    expect((await api.get('/auth/me', bob.body.accessToken)).res.status).toBe(
+      401
+    )
+    const refresh = await api.post('/auth/refresh', {
+      refreshToken: bob.body.refreshToken,
+    })
+    expect(refresh.res.status).toBe(401)
+    expect((await api.get('/auth/me', token)).res.status).toBe(401)
+    // The SSO sessions, and the other domains, go on.
+    expect(
+      (await api.get('/auth/me', grace.tokens?.accessToken)).res.status
+    ).toBe(200)
+    expect((await api.get('/auth/me', carol)).res.status).toBe(200)
+  })
+
+  it('an undecryptable client secret disables the connection only', async () => {
+    const token = await setupAcme()
+    await api.createUser('bob@acme.com')
+    // Stored without the routes: Ada's session goes on.
+    await api.tenants.configureSso('acme', {
+      connection: oidcConnection('acme'),
+      enforced: true,
+      jit: true,
+    })
+    expect((await api.login('bob@acme.com')).body.error).toBe('SSO_REQUIRED')
+    // The key of the client secret is gone.
+    api.db.write(
+      `UPDATE organizations
+       SET sso_connection = json_set(sso_connection, '$.clientSecret', 'v1.gone.aaaa.bbbb.cccc')
+       WHERE id = 'acme'`
+    )
+
+    const org = await api.tenants.findOrganization('acme')
+    expect(org?.sso).toBeUndefined()
+    expect(org?.ssoUnavailable).toBe(true)
+    expect(
+      (await api.post('/auth/sso/discover', { email: 'bob@acme.com' })).body
+    ).toEqual({ connectionId: null })
+    const started = await api.request(
+      `/auth/sso/acme/start?redirectTo=${encodeURIComponent(HOME)}`,
+      { redirect: 'manual' }
+    )
+    expect(started.status).toBe(404)
+    expect((await api.login('bob@acme.com')).body.status).toBe('authenticated')
+    expect(
+      api.logger.entries.some(
+        ({ level, args }) =>
+          level === 'error' && String(args[1]).includes('does not open')
+      )
+    ).toBe(true)
+
+    // Ada lists her organizations, and sets the connection again.
+    const listed = await api.get('/orgs', token)
+    expect(listed.res.status).toBe(200)
+    expect(listed.body).toEqual([
+      expect.objectContaining({ id: 'acme', sso: null, ssoUnavailable: true }),
+    ])
+    const fixed = await configure(token, oidc())
+    expect(fixed.body).toMatchObject({ ssoUnavailable: false })
+  })
+
+  it('a maintenance command lifts a broken enforcement', async () => {
+    const token = await setupAcme()
+    expect((await configure(token, oidc())).res.status).toBe(200)
+    await ssoCallback('acme', 'ada@acme.com', 'idp-ada')
+    expect((await configure(token, oidc(), true)).res.status).toBe(200)
+    expect((await api.login('ada@acme.com')).body.error).toBe('SSO_REQUIRED')
+
+    expect(await unenforceSso(api.db, 'acme')).toBe(true)
+    expect(await unenforceSso(api.db, 'acme')).toBe(false)
+    expect(await unenforceSso(api.db, 'unknown')).toBe(false)
+    const login = await api.login('ada@acme.com')
+    expect(login.body.status).toBe('mfa_required')
+    expect((await api.tenants.findOrganization('acme'))?.sso).toMatchObject({
+      enforced: false,
+    })
+    expect(await api.tenants.listAuditEvents(5)).toContainEqual(
+      expect.objectContaining({
+        type: 'organization.sso_unenforced',
+        orgId: 'acme',
+      })
+    )
   })
 
   it('encrypts the client secret, bound to its organization', async () => {
@@ -503,40 +624,103 @@ describe('Controls on the SQLite provider', () => {
 })
 
 describe('M3: the fetch of the IdPs of the tenants', () => {
-  const okFetch = vi.fn<typeof fetch>(async () =>
-    Response.json({ issuer: 'https://idp.example.com' })
-  )
+  // The IdP of the tests: an http server on loopback, that the fake
+  // `request` reaches whatever the address checked; the options it gets
+  // are the ones `node:https` would.
+  let answer: (res: ServerResponse) => void
+  const received: { host?: string; method?: string; body: string }[] = []
+  const sent: RequestOptions[] = []
+  let server: Server
+  let port: number
+
+  beforeAll(async () => {
+    server = createServer(async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += String(chunk)
+      received.push({ host: req.headers.host, method: req.method, body })
+      answer(res)
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    port = (server.address() as AddressInfo).port
+  })
+
+  afterAll(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+  })
+
+  const toTestIdp: HttpsRequest = (url, options, onResponse) => {
+    sent.push(options)
+    return httpRequest(
+      {
+        ...options,
+        host: '127.0.0.1',
+        port,
+        path: `${url.pathname}${url.search}`,
+      },
+      onResponse
+    )
+  }
+
   const safeFetch = (options: SafeFetchOptions = {}) =>
     createSafeFetch({
       resolve: async () => [{ address: '93.184.215.14' }],
-      fetch: okFetch,
+      request: toTestIdp,
       ...options,
     })
 
-  it('reaches a public https host, without following redirects', async () => {
-    const response = await safeFetch()('https://idp.example.com/.well-known')
-    expect(await response.json()).toEqual({ issuer: 'https://idp.example.com' })
-    expect(okFetch).toHaveBeenLastCalledWith(
-      'https://idp.example.com/.well-known',
-      expect.objectContaining({
-        redirect: 'manual',
-        signal: expect.any(AbortSignal),
-      })
+  /** What a `lookup` of `net.connect()` answers, in both of its forms. */
+  const lookedUp = (lookup: LookupFunction) =>
+    Promise.all(
+      [true, false].map(
+        (all) =>
+          new Promise((resolve, reject) =>
+            lookup('idp.example.com', { all }, (error, address) =>
+              error ? reject(error) : resolve(address)
+            )
+          )
+      )
     )
 
-    const redirecting = safeFetch({
-      fetch: async () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: 'http://169.254.169.254/' },
-        }),
+  it('connects to the address it checked, the host name kept', async () => {
+    answer = (res) =>
+      res.end(JSON.stringify({ issuer: 'https://idp.example.com' }))
+    // DNS rebinding: a public address for the check, loopback next.
+    const resolve = vi
+      .fn<ResolveAddresses>()
+      .mockResolvedValueOnce([{ address: '93.184.215.14' }])
+      .mockResolvedValue([{ address: '127.0.0.1' }])
+
+    const response = await safeFetch({ resolve })(
+      'https://idp.example.com/token',
+      { method: 'POST', body: new URLSearchParams({ code: 'abc' }) }
+    )
+    expect(await response.json()).toEqual({ issuer: 'https://idp.example.com' })
+    expect(resolve).toHaveBeenCalledOnce()
+    expect(received.at(-1)).toEqual({
+      host: 'idp.example.com',
+      method: 'POST',
+      body: 'code=abc',
     })
-    await expect(redirecting('https://idp.example.com/')).rejects.toThrow(
+    const options = sent.at(-1)!
+    expect(options.servername).toBe('idp.example.com')
+    expect(options.signal).toBeInstanceOf(AbortSignal)
+    expect(await lookedUp(options.lookup!)).toEqual([
+      [{ address: '93.184.215.14', family: 4 }],
+      '93.184.215.14',
+    ])
+  })
+
+  it('does not follow redirects', async () => {
+    answer = (res) =>
+      res.writeHead(302, { location: 'http://169.254.169.254/' }).end()
+    await expect(safeFetch()('https://idp.example.com/')).rejects.toThrow(
       'redirect'
     )
   })
 
   it('refuses http, and the hosts of private networks', async () => {
+    const count = sent.length
     await expect(safeFetch()('http://idp.example.com/')).rejects.toThrow(
       'https'
     )
@@ -560,14 +744,29 @@ describe('M3: the fetch of the IdPs of the tenants', () => {
         'not a public host'
       )
     }
+    expect(sent).toHaveLength(count)
   })
 
   it('reads a limited body', async () => {
-    const large = safeFetch({
-      maxBytes: 10,
-      fetch: async () => new Response('x'.repeat(11)),
-    })
-    await expect(large('https://idp.example.com/')).rejects.toThrow('too large')
+    answer = (res) => res.end('x'.repeat(11))
+    await expect(
+      safeFetch({ maxBytes: 10 })('https://idp.example.com/')
+    ).rejects.toThrow('too large')
+    // Without a length announced.
+    answer = (res) => {
+      res.write('x'.repeat(6))
+      res.end('x'.repeat(5))
+    }
+    await expect(
+      safeFetch({ maxBytes: 10 })('https://idp.example.com/')
+    ).rejects.toThrow('too large')
+  })
+
+  it('gives up after its timeout', async () => {
+    answer = () => {}
+    await expect(
+      safeFetch({ timeoutMs: 50 })('https://idp.example.com/')
+    ).rejects.toThrow()
   })
 })
 
@@ -586,8 +785,128 @@ describe('M6: the client address behind the proxies', () => {
   })
 
   it('refuses an invalid TRUSTED_PROXIES entry', () => {
-    expect(() => createClientIpResolver(['proxy.internal'])).toThrow(
+    for (const entry of [
+      'proxy.internal',
+      // An empty prefix is no prefix: never read as /0.
+      '10.0.0.0/',
+      '10.0.0.0/33',
+      '10.0.0.0/8.5',
+      '10.0.0.0/+8',
+      '10.0.0.0/08',
+      '10.0.0.0/ 8',
+      '10.0.0.0/8/8',
+      '::1/129',
+      '::/',
+    ]) {
+      expect(() => createClientIpResolver([entry]), entry).toThrow(
+        'TRUSTED_PROXIES'
+      )
+    }
+    expect(() =>
+      createClientIpResolver(['0.0.0.0/0', '10.0.0.0/32', '::/0', 'fd00::/128'])
+    ).not.toThrow()
+  })
+
+  it('does not read a typo as a /0 range', () => {
+    // The typo stops the startup rather than trusting every peer.
+    expect(() => createClientIpResolver(['10.0.0.0/'])).toThrow(
       'TRUSTED_PROXIES'
     )
+    expect(
+      createClientIpResolver(['10.0.0.0/8'])('203.0.113.9', '1.2.3.4')
+    ).toBe('203.0.113.9')
+  })
+
+  it('counts an IPv6 client per /64 network', () => {
+    expect(rateLimitKeyOf('203.0.113.7')).toBe('203.0.113.7')
+    expect(rateLimitKeyOf('2001:db8:1:2:aaaa:bbbb:cccc:dddd')).toBe(
+      '2001:db8:1:2::/64'
+    )
+    // Every address of the network has the same key.
+    expect(rateLimitKeyOf('2001:DB8:1:2::1')).toBe('2001:db8:1:2::/64')
+    expect(rateLimitKeyOf('2001:db8::1')).toBe('2001:db8:0:0::/64')
+    expect(rateLimitKeyOf('::1')).toBe('0:0:0:0::/64')
+    expect(rateLimitKeyOf('fe80::1%eth0')).toBe('fe80:0:0:0::/64')
+    expect(rateLimitKeyOf('64:ff9b:1:2::192.0.2.1')).toBe('64:ff9b:1:2::/64')
+  })
+})
+
+describe('R2: an account pre-registered for the address of an SSO member', () => {
+  it('the SSO login claims it: the attacker password is gone', async () => {
+    const ownerId = await api.createUser('ada@acme.com')
+    await api.createOrganization(
+      { id: 'acme', domain: 'acme.com', ownerId },
+      { connection: oidcConnection('acme'), enforced: false, jit: true }
+    )
+    const pre = await api.post('/auth/sign-up', {
+      email: 'grace@acme.com',
+      password: 'attacker chosen passphrase',
+    })
+    expect(pre.body.status).toBe('verification_sent')
+
+    const first = await ssoLogin('acme', 'grace@acme.com', 'idp-grace')
+    expect(first.tokens?.status).toBe('authenticated')
+    const grace = await api.tenants.findUserByEmail('grace@acme.com')
+    expect(grace?.email_verified).toBe(1)
+    expect(await api.tenants.findRole('acme', grace!.id)).toBe('member')
+
+    const attacker = await api.post('/auth/login', {
+      username: 'grace@acme.com',
+      password: 'attacker chosen passphrase',
+    })
+    expect(attacker.res.status).toBe(401)
+    expect(attacker.body.error).toBe('INVALID_LOGIN')
+
+    const second = await ssoLogin('acme', 'grace@acme.com', 'idp-grace')
+    expect(second.tokens?.status).toBe('authenticated')
+  })
+})
+
+describe('H3: a domain the attacker cannot prove', () => {
+  it('gives neither an SSO connection, nor a takeover, nor a lockout', async () => {
+    await api.createUser('victim@corp.example')
+    await api.createUser('eve@corp.example')
+    const token = await mfaAccessTokenOf('eve@corp.example')
+
+    const org = await api.post(
+      '/orgs',
+      { id: 'evil-corp', name: 'Evil', domain: 'corp.example' },
+      token
+    )
+    expect(org.res.status).toBe(201)
+    const verify = await api.post('/orgs/evil-corp/domain/verify', {}, token)
+    expect(verify.res.status).toBe(422)
+    expect(verify.body.error).toBe('DOMAIN_NOT_VERIFIED')
+    const sso = await api.call(
+      'PUT',
+      '/orgs/evil-corp/sso',
+      {
+        connection: {
+          protocol: 'oidc',
+          issuer: idp.issuer,
+          clientId: 'c',
+          clientSecret: 'attacker-secret',
+        },
+        enforced: true,
+        jit: true,
+      },
+      token
+    )
+    expect(sso.res.status).toBe(403)
+    expect(sso.body.error).toBe('DOMAIN_NOT_VERIFIED')
+    const started = await api.request(
+      `/auth/sso/evil-corp/start?redirectTo=${encodeURIComponent(HOME)}`,
+      { redirect: 'manual' }
+    )
+    expect(started.status).toBe(404)
+
+    const victim = await api.login('victim@corp.example')
+    expect(victim.body.status).toBe('authenticated')
+    const gmail = await api.post(
+      '/orgs',
+      { id: 'evil-gmail', name: 'Evil', domain: 'gmail.com' },
+      token
+    )
+    expect(gmail.body.error).toBe('PUBLIC_EMAIL_DOMAIN')
   })
 })

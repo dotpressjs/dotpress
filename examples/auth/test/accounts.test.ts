@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { bearer, PASSWORD, startApp, type TestApi } from './support.ts'
+import {
+  bearer,
+  PASSWORD,
+  pkcePair,
+  startApp,
+  type TestApi,
+} from './support.ts'
 
 // The account features of @dotpress/auth: the emails are kept by the
 // memory provider of the mailer, and the tests follow their links.
@@ -25,9 +31,13 @@ const lastSubject = (to: string) =>
 
 describe('sign-up', () => {
   it('verifies the email before the first login', async () => {
+    // The browser that signs up keeps the verifier: the link it opens
+    // keeps the password.
+    const { verifier, challenge } = pkcePair()
     const signUp = await api.post('/auth/sign-up', {
       email: 'Alice@Example.com',
       password: PASSWORD,
+      codeChallenge: challenge,
     })
     expect(signUp.status).toBe(202)
     expect(await signUp.json()).toEqual({ status: 'verification_sent' })
@@ -39,7 +49,10 @@ describe('sign-up', () => {
     expect(blocked.status).toBe(403)
     expect(await blocked.json()).toMatchObject({ error: 'EMAIL_NOT_VERIFIED' })
 
-    const verified = await api.post('/auth/email/verify', { token })
+    const verified = await api.post('/auth/email/verify', {
+      token,
+      codeVerifier: verifier,
+    })
     expect(await verified.json()).toEqual({ status: 'verified' })
     expect((await api.login('alice@example.com')).status).toBe(200)
 

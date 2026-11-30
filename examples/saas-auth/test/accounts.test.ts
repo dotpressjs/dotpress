@@ -3,6 +3,7 @@ import {
   cookieHeader,
   messageTo,
   PASSWORD,
+  pkcePair,
   startApp,
   type TestApi,
 } from './support.ts'
@@ -19,10 +20,14 @@ afterEach(() => api.close())
 
 describe('sign-up', () => {
   it('verifies the address, then logs in', async () => {
+    // The browser that signs up keeps the verifier: the link it opens
+    // keeps the password.
+    const { verifier, challenge } = pkcePair()
     const signUp = await api.post('/auth/sign-up', {
       email: 'Alice@Example.com',
       password: PASSWORD,
       name: 'Alice',
+      codeChallenge: challenge,
     })
     expect(signUp.res.status).toBe(202)
     expect(signUp.body).toEqual({ status: 'verification_sent' })
@@ -37,8 +42,12 @@ describe('sign-up', () => {
       'email_verification',
       'alice@example.com'
     )
-    const verified = await api.post('/auth/email/verify', { token })
+    const verified = await api.post('/auth/email/verify', {
+      token,
+      codeVerifier: verifier,
+    })
     expect(verified.res.status).toBe(200)
+    expect(verified.body).toEqual({ status: 'verified' })
 
     const login = await api.login('alice@example.com')
     expect(login.res.status).toBe(200)

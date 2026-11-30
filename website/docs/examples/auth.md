@@ -26,11 +26,14 @@ Without `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY`, a temporary key pair is generate
 The emails are printed in the console instead of being sent. Their links open the pages of the front-end, at `APP_URL` (`http://localhost:5173` by default), which post the token to the API:
 
 ```sh
+# The browser that signs up keeps a PKCE verifier; its challenge is the
+# base64url SHA-256 of the verifier. Without the verifier, the verification
+# link removes the password (set one again with the password reset).
 curl -X POST localhost:3000/auth/sign-up -H 'content-type: application/json' \
-  -d '{"email":"alice@example.com","password":"correct horse battery staple"}'
+  -d '{"email":"alice@example.com","password":"correct horse battery staple","codeChallenge":"<challenge>"}'
 # { "status": "verification_sent" }: the console prints the link, /verify-email?token=…
 curl -X POST localhost:3000/auth/email/verify -H 'content-type: application/json' \
-  -d '{"token":"<token of the link>"}'
+  -d '{"token":"<token of the link>","codeVerifier":"<verifier>"}'
 curl -X POST localhost:3000/auth/login -H 'content-type: application/json' \
   -d '{"username":"alice@example.com","password":"correct horse battery staple"}'
 # { "status": "authenticated", "userId": "…", "accessToken": "…", "refreshToken": "…", "expiresIn": 900, … }

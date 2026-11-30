@@ -1,3 +1,4 @@
+import type { VerificationPurpose } from '../accounts/types.js'
 import type {
   AmrValue,
   AuthMethod,
@@ -14,6 +15,16 @@ import { AuthError } from './errors.js'
 import type { RecordEvent } from './events.js'
 import type { SessionPolicy } from './sessions.js'
 import type { TokenService } from './tokens.js'
+
+/**
+ * Tokens a session may have started: they end with the sessions of the
+ * user (`revokeAll()`). The links sent to the mailbox stay valid.
+ */
+const STARTED_BY_SESSIONS = [
+  'email_change',
+  'login_handoff',
+  'mfa_challenge',
+] as const satisfies readonly VerificationPurpose[]
 
 /** A session to start, from a completed authentication. */
 export interface SessionInput extends TokenSubject {
@@ -47,6 +58,10 @@ export interface SessionService {
   /**
    * Revokes the sessions of a user, but `exceptSessionId`, and records
    * `session.revoked_all`. Keeping a session needs the `sessions` store.
+   * What the sessions may have started ends with them: the pending email
+   * changes, handoff codes and MFA challenges of the user are invalidated
+   * (but for `logout`, the single logout of a session started before the
+   * sessions, V1).
    */
   revokeAll(
     provider: DataProvider,
@@ -80,6 +95,17 @@ export const createSessionService = (
     }
   }
 
+  /** The optional per-request check of the provider. */
+  const assertNotRevoked = async (sessionId: string) => {
+    const { dataProvider } = settings
+    if (
+      dataProvider.isSessionRevoked &&
+      (await dataProvider.isSessionRevoked(sessionId))
+    ) {
+      throw new AuthError('SESSION_REVOKED')
+    }
+  }
+
   const checkSession = async (session: AuthSession): Promise<AuthSession> => {
     const { dataProvider } = settings
     const store = dataProvider.sessions
@@ -92,17 +118,14 @@ export const createSessionService = (
       ) {
         throw new AuthError('SESSION_REVOKED')
       }
+      // Tokens revoked by the provider (`revokeUserTokens()`,
+      // `revokeSessionTokens()`) end the session at once too.
+      await assertNotRevoked(session.sessionId)
       await touch(stored.id, stored.lastActiveAt)
       return { ...session, session: stored }
     }
-    // Without record (store missing, or session started before it): the
-    // optional per-request check of the provider.
-    if (
-      dataProvider.isSessionRevoked &&
-      (await dataProvider.isSessionRevoked(session.sessionId))
-    ) {
-      throw new AuthError('SESSION_REVOKED')
-    }
+    // Without record (store missing, or session started before it).
+    await assertNotRevoked(session.sessionId)
     return session
   }
 
@@ -172,6 +195,13 @@ export const createSessionService = (
         await provider.revokeUserTokens(userId)
       } else {
         for (const id of revoked ?? []) await provider.revokeSessionTokens(id)
+      }
+      if (reason !== 'logout') {
+        await provider.tokens?.invalidate({
+          userId,
+          purposes: STARTED_BY_SESSIONS,
+          at: new Date(),
+        })
       }
       await record({
         type: 'session.revoked_all',

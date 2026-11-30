@@ -23,6 +23,7 @@ const auth = createAuth({
 | `password_reset` | the address of the account | `url`, `token`, `expiresAt` |
 | `password_changed` | the address of the account | — |
 | `email_change` | the new address | `url`, `token`, `expiresAt` |
+| `email_change_requested` | the current address, with `emailChange.notifyOldAddress` | `newEmail` |
 | `email_changed` | the old address | `newEmail` |
 | `magic_link` | the address to log in | `url`, `token`, `expiresAt`; `userId: null` for an address without account (`magicLink.signUp`) |
 | `mfa_code` | the address, or the phone number with `channel: 'sms'` | `channel` (`email`, `sms`), `code`, `purpose` (`login`, `step_up`, `enrollment`), `expiresAt`: a code of [MFA](./mfa) |

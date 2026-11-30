@@ -1,8 +1,10 @@
 import { AuthError } from '../core/errors.js'
+import { hasSecondFactor } from '../mfa/engine.js'
 import { revokeTrustedDevices } from '../mfa/service.js'
 import type { RequestMeta } from '../types.js'
 import {
   assertPassword,
+  invalidatePendingTokens,
   type AccountsKit,
   type ServiceContext,
 } from './shared.js'
@@ -29,9 +31,11 @@ const CHANGE_MFA_MAX_AGE = 10 * 60 * 1000
 /**
  * Changes the password of a user, after checking the current one: the
  * other sessions and the trusted devices are revoked (`password_changed`),
- * and the user notified (`password_changed` message, with `messages`).
- * Throws `ACCOUNT_NOT_FOUND`, `PASSWORD_NOT_SET`, `INVALID_PASSWORD`,
- * `WEAK_PASSWORD` or `MFA_REQUIRED`.
+ * the pending links and challenges invalidated, and the user notified
+ * (`password_changed` message, with `messages`). Throws
+ * `ACCOUNT_NOT_FOUND`, `PASSWORD_NOT_SET`, `INVALID_PASSWORD`,
+ * `WEAK_PASSWORD` or `MFA_REQUIRED` (a second factor or a passkey, none
+ * proven in the last 10 minutes).
  */
 export type ChangePassword = (
   input: PasswordChangeInput,
@@ -68,10 +72,7 @@ export const createPasswordChange =
       settings.password.changeRequiresMfa &&
       (input.mfaVerifiedAt === undefined ||
         Date.now() - input.mfaVerifiedAt.getTime() > CHANGE_MFA_MAX_AGE) &&
-      settings.dataProvider.mfa &&
-      (await settings.dataProvider.mfa.listFactors(userId)).some(
-        (factor) => factor.verifiedAt !== null
-      )
+      (await hasSecondFactor(settings, userId))
     ) {
       throw new AuthError('MFA_REQUIRED')
     }
@@ -81,6 +82,8 @@ export const createPasswordChange =
       { ...context, meta: input.meta, locale: input.locale, background: true },
       async (provider, record, outbox) => {
         await provider.users!.setPasswordHash!(userId, passwordHash)
+        // The links and challenges opened before the change end.
+        await invalidatePendingTokens(provider, userId)
         // Without the sessions store, sessions cannot be singled out: every
         // one is revoked, the current one included.
         const keep = provider.sessions ? input.sessionId : undefined

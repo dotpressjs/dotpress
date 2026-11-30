@@ -149,7 +149,10 @@ export const openDatabase = (path: string): Database => {
       })
       const scope: TransactionScope = { active: true }
       try {
-        sqlite.exec('BEGIN')
+        // IMMEDIATE takes the write lock at once: a transaction that reads,
+        // then writes, never fails with SQLITE_BUSY when another process
+        // wrote in between (it waits busy_timeout to start instead).
+        sqlite.exec('BEGIN IMMEDIATE')
         const result = await scopes.run(scope, fn)
         sqlite.exec('COMMIT')
         return result

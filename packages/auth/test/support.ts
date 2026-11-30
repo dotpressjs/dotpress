@@ -162,9 +162,11 @@ export const createStore = (options: { sessionRevocation?: boolean } = {}) => {
           (token) => token.sessionId === sessionId && token.revokedAt
         ),
     }),
-    updatePasswordHash: async (userId, hash) => {
+    // Compare-and-set, like the contract: a reset made since the login is
+    // kept.
+    updatePasswordHash: async (userId, hash, previousHash) => {
       const user = users.get(userId)
-      if (user) user.passwordHash = hash
+      if (user?.passwordHash === previousHash) user.passwordHash = hash
     },
     findUserById: async (userId) => {
       const user = users.get(userId)

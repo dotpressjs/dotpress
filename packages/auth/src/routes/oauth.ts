@@ -20,7 +20,7 @@ import type { ResolvedCookieOptions } from '../types.js'
 import { limitRequest } from './accounts.js'
 import {
   ROUTE_META,
-  clientIp,
+  rateLimitIp,
   requestMeta,
   trustedDeviceTokenOf,
   type RouteContext,
@@ -35,12 +35,17 @@ const MANAGE = [
   requireRecentAuth({ maxAge: '10m' }),
 ]
 
-const CALLBACK_DESCRIPTION =
-  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), `?linked=<provider>`, or `?error=<code>`.'
+const TOO_MANY = 'Too many requests (`TOO_MANY_REQUESTS`), with `Retry-After`.'
 
-/** Name of the cookie of a flow; `__Secure-` when the cookies are secure. */
+const CALLBACK_DESCRIPTION =
+  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), `?linked=<provider>`, or `?error=<code>` (`OAUTH_STATE_INVALID` for a missing, expired or already used state).'
+
+/**
+ * Name of the cookie of a flow: `__Host-` when the cookies are secure, so
+ * that a sibling subdomain cannot plant its own state.
+ */
 export const oauthStateCookieName = (cookies: ResolvedCookieOptions) =>
-  cookies.secure ? '__Secure-dotpress_oauth_state' : 'dotpress_oauth_state'
+  cookies.secure ? '__Host-dotpress_oauth_state' : 'dotpress_oauth_state'
 
 /** Parameters of a callback: string values only. */
 const parametersOf = (values: Record<string, unknown>) => {
@@ -77,15 +82,16 @@ export const registerOAuthRoutes = (
       .map((provider) => provider.id)
   )
 
-  /** The cookie of a flow: sent back by a cross-site POST for form_post. */
+  /**
+   * The cookie of a flow: sent back by a cross-site POST for form_post.
+   * Host-only on path `/`, as `__Host-` asks.
+   */
   const stateCookie = (provider: string) => {
-    const { cookies } = settings
     const crossSite = formPost.has(provider)
     return {
       httpOnly: true,
-      secure: cookies.secure || crossSite,
-      domain: cookies.domain,
-      path: cookies.refreshTokenPath,
+      secure: settings.cookies.secure || crossSite,
+      path: '/',
       sameSite: crossSite ? ('none' as const) : ('lax' as const),
     }
   }
@@ -115,7 +121,8 @@ export const registerOAuthRoutes = (
         summary: 'Start a login with an OAuth provider',
         responses: {
           302: 'Redirects to the provider.',
-          429: 'Too many requests (`TOO_MANY_REQUESTS`), with `Retry-After`.',
+          400: 'Missing or invalid `codeChallenge` in `mode: body` (`CODE_CHALLENGE_REQUIRED`, see `handoff.pkce`).',
+          429: TOO_MANY,
         },
       },
       schema: (zod) => ({
@@ -128,17 +135,21 @@ export const registerOAuthRoutes = (
       }),
       handler: async ({ req, res }) => {
         const limited = await limitRequest(rateLimits, res, [
-          ['oauth:ip', rateLimits?.oauth.ip ?? [], clientIp(req)],
+          ['oauth:ip', rateLimits?.oauth.ip ?? [], rateLimitIp(req)],
         ])
         if (limited) return limited
-        const started = await oauth.start({
-          provider: req.params.provider,
-          mode: (req.query.mode ?? modes[0]) as 'cookie' | 'body',
-          redirectTo: req.query.redirectTo,
-          codeChallenge: req.query.codeChallenge,
-        })
-        setState(res, req.params.provider, started.state)
-        return redirect(started.url.href)
+        try {
+          const started = await oauth.start({
+            provider: req.params.provider,
+            mode: (req.query.mode ?? modes[0]) as 'cookie' | 'body',
+            redirectTo: req.query.redirectTo,
+            codeChallenge: req.query.codeChallenge,
+          })
+          setState(res, req.params.provider, started.state)
+          return redirect(started.url.href)
+        } catch (error) {
+          return routeErrorOf(error)
+        }
       },
     })
   }
@@ -150,6 +161,14 @@ export const registerOAuthRoutes = (
     res: DotpressResponse,
     requestId: string
   ) => {
+    const limited = await limitRequest(rateLimits, res, [
+      [
+        'oauth-callback:ip',
+        rateLimits?.oauth.callbackIp ?? [],
+        rateLimitIp(req),
+      ],
+    ])
+    if (limited) return limited
     const { cookies } = settings
     const name = oauthStateCookieName(cookies)
     const state = req.cookies[name]
@@ -199,7 +218,7 @@ export const registerOAuthRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Callback of an OAuth provider',
-      responses: { 302: CALLBACK_DESCRIPTION },
+      responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
     },
     schema: (zod) => ({
       params: providerParam(zod as typeof z),
@@ -219,7 +238,7 @@ export const registerOAuthRoutes = (
       meta: {
         ...ROUTE_META,
         summary: 'Callback of an OAuth provider (form_post)',
-        responses: { 302: CALLBACK_DESCRIPTION },
+        responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
       },
       schema: (zod) => ({
         params: providerParam(zod as typeof z),

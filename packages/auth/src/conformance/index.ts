@@ -5,6 +5,7 @@ import type { NewMfaFactor } from '../mfa/types.js'
 import type { NewPasskey, PasskeyStore } from '../passkeys/types.js'
 import type { IdentityStore, NewIdentity } from '../oauth/types.js'
 import type {
+  AccountStatus,
   DataProvider,
   NewRefreshToken,
   NewSession,
@@ -38,6 +39,8 @@ export interface ConformanceFeatures {
   recordEvent?: boolean
   /** The `isSessionRevoked()` method. */
   isSessionRevoked?: boolean
+  /** The `updatePasswordHash()` method, tested with the `users` store. */
+  updatePasswordHash?: boolean
 }
 
 export interface DescribeDataProviderOptions {
@@ -58,9 +61,14 @@ export interface DescribeDataProviderOptions {
    * Creates a user row, for the tables with a foreign key to the users.
    * The suite seeds its users after `create`, before each test, and
    * stores their ids in the rows it writes. Without it, the suite uses
-   * fresh random user ids.
+   * fresh random user ids. Create the account with `status` when given
+   * (`active` otherwise) and with `email` as given: the tests of the
+   * suspended accounts and of the case of the addresses need both.
    */
-  seedUser?: (input: { email: string }) => Promise<{ userId: string }>
+  seedUser?: (input: {
+    email: string
+    status?: AccountStatus
+  }) => Promise<{ userId: string }>
 }
 
 const OPTIONS = [
@@ -87,6 +95,7 @@ const METHODS = [
   'transaction',
   'recordEvent',
   'isSessionRevoked',
+  'updatePasswordHash',
 ] satisfies (ConformanceFeature & keyof DataProvider)[]
 
 const FEATURES: string[] = [...STORES, ...METHODS]
@@ -105,6 +114,24 @@ const uniqueEmail = () => `${uniqueId()}@example.com`
 
 /** Waits until the creation dates of two rows differ. */
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+/**
+ * Calls of the race tests: more than two, so that check-then-act code
+ * fails whatever the timing.
+ */
+const RACE = 8
+
+/** `call` made `RACE` times in parallel, with the index of each call. */
+const race = <T>(call: (index: number) => Promise<T>) =>
+  Promise.all(Array.from({ length: RACE }, (_, index) => call(index)))
+
+/** Rows written in the stores of a provider, by the transaction tests. */
+interface StoreRows {
+  /** The stores written. */
+  written: string[]
+  /** The stores where `reader` finds the rows. */
+  read: (reader: DataProvider) => Promise<string[]>
+}
 
 const validate = (options: DescribeDataProviderOptions) => {
   if (typeof options !== 'object' || options === null) {
@@ -183,9 +210,14 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
     let otherUser: string
     let staffUser: string
 
-    const seed = async () => {
+    const seed = async (
+      input: { email?: string; status?: AccountStatus } = {}
+    ) => {
       if (!options.seedUser) return uniqueId()
-      const seeded = await options.seedUser({ email: uniqueEmail() })
+      const seeded = await options.seedUser({
+        email: input.email ?? uniqueEmail(),
+        ...(input.status && { status: input.status }),
+      })
       if (typeof seeded?.userId !== 'string') {
         throw new TypeError(
           'describeDataProvider(): seedUser must resolve to { userId: string }.'
@@ -408,6 +440,32 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(stored?.amr).toEqual(['pwd', 'otp', 'mfa'])
       })
 
+      it('updates the fields of the patch only', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
+        const created = new Date(Date.now() - 60_000)
+        const session = newSession({
+          amr: ['pwd', 'otp', 'mfa'],
+          createdAt: created,
+          lastActiveAt: created,
+          mfaVerifiedAt: created,
+        })
+        await sessions.create(session)
+        const reauthenticatedAt = new Date(Date.now() - 30_000)
+        await sessions.update(session.id, { reauthenticatedAt })
+        const at = new Date()
+
+        await sessions.update(session.id, { lastActiveAt: at })
+
+        const stored = await sessions.find(session.id)
+        expect(stored?.lastActiveAt.getTime()).toBe(at.getTime())
+        expect(stored?.mfaVerifiedAt?.getTime()).toBe(created.getTime())
+        expect(stored?.reauthenticatedAt?.getTime()).toBe(
+          reauthenticatedAt.getTime()
+        )
+        expect(stored?.amr).toEqual(['pwd', 'otp', 'mfa'])
+        expect(stored?.revokedAt ?? undefined).toBeUndefined()
+      })
+
       it('revokes a session once, with its reason', async (ctx) => {
         const sessions = need(ctx, 'sessions')
         const session = newSession()
@@ -424,19 +482,19 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         })
       })
 
-      it('lets one of two parallel revocations win', async (ctx) => {
+      it('lets one of parallel revocations win', async (ctx) => {
         const sessions = need(ctx, 'sessions')
         const session = newSession()
         await sessions.create(session)
+        const reasons = ['logout', 'admin'] as const
 
-        const results = await Promise.all([
-          sessions.revoke(session.id, 'logout', new Date()),
-          sessions.revoke(session.id, 'admin', new Date()),
-        ])
+        const results = await race((index) =>
+          sessions.revoke(session.id, reasons[index % 2]!, new Date())
+        )
 
-        expect([...results].sort()).toEqual([false, true])
+        expect(results.filter(Boolean)).toHaveLength(1)
         expect(await sessions.find(session.id)).toMatchObject({
-          revokedReason: results[0] ? 'logout' : 'admin',
+          revokedReason: reasons[results.indexOf(true) % 2],
         })
       })
 
@@ -464,13 +522,49 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).toEqual([kept.id])
         expect(await sessions.listByUser(otherUser)).toHaveLength(1)
       })
+
+      it('reports each session once, through parallel revocations of a user', async (ctx) => {
+        const sessions = need(ctx, 'sessions')
+        const created = [newSession(), newSession(), newSession()]
+        for (const session of created) await sessions.create(session)
+
+        const results = await race(() =>
+          sessions.revokeByUser(user, 'admin', new Date())
+        )
+
+        expect(results.flat().sort()).toEqual(
+          created.map((session) => session.id).sort()
+        )
+        expect(await sessions.listByUser(user)).toEqual([])
+      })
+
+      itFeature('isSessionRevoked')(
+        'reports the sessions revoked by the store to isSessionRevoked()',
+        async (ctx) => {
+          const sessions = need(ctx, 'sessions')
+          const isSessionRevoked = need(ctx, 'isSessionRevoked').bind(provider)
+          const revoked = newSession()
+          const ofUser = newSession()
+          const kept = newSession({ userId: otherUser })
+          for (const session of [revoked, ofUser, kept]) {
+            await sessions.create(session)
+          }
+          expect(await isSessionRevoked(revoked.id)).toBe(false)
+
+          await sessions.revoke(revoked.id, 'logout', new Date())
+          await sessions.revokeByUser(user, 'admin', new Date())
+
+          expect(await isSessionRevoked(revoked.id)).toBe(true)
+          expect(await isSessionRevoked(ofUser.id)).toBe(true)
+          expect(await isSessionRevoked(kept.id)).toBe(false)
+        }
+      )
     })
 
     describeFeature('users', 'users store', () => {
       /** A new account, through the `create` method of the store. */
-      const createUser = async (users: UserStore) => {
+      const createUser = async (users: UserStore, email = uniqueEmail()) => {
         if (!users.create) throw new Error('conformance: no users.create.')
-        const email = uniqueEmail()
         const { userId } = await users.create(
           {
             email,
@@ -556,6 +650,28 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         })
       })
 
+      itFeature('updatePasswordHash')(
+        'stores a new hash over the hash the login checked only',
+        async (ctx) => {
+          const users = need(ctx, 'users')
+          const updatePasswordHash = need(ctx, 'updatePasswordHash').bind(
+            provider
+          )
+          if (!users.create || !users.findAccount) {
+            return ctx.skip('the users store has no create or findAccount')
+          }
+          const { userId } = await createUser(users)
+
+          // A reset changed the hash since the login read it.
+          await updatePasswordHash(userId, 'rehash-of-stale', 'stale-hash')
+          expect((await users.findAccount(userId))?.passwordHash).toBe(
+            'hash-of-the-password'
+          )
+          await updatePasswordHash(userId, 'rehash', 'hash-of-the-password')
+          expect((await users.findAccount(userId))?.passwordHash).toBe('rehash')
+        }
+      )
+
       it('changes the address, unless another account uses it', async (ctx) => {
         const users = need(ctx, 'users')
         if (!users.create || !users.setEmail || !users.findByEmail) {
@@ -573,25 +689,113 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await users.findByEmail(ada.email)).toBeUndefined()
       })
 
-      it('gives an address to one of two parallel changes', async (ctx) => {
+      it('gives an address to one of parallel changes', async (ctx) => {
         const users = need(ctx, 'users')
         if (!users.create || !users.setEmail || !users.findByEmail) {
           return ctx.skip(
             'the users store has no create, setEmail or findByEmail'
           )
         }
-        const ada = await createUser(users)
-        const grace = await createUser(users)
+        const setEmail = users.setEmail.bind(users)
+        const accounts = await race(() => createUser(users))
         const next = uniqueEmail()
 
-        const results = await Promise.all([
-          users.setEmail(ada.userId, next),
-          users.setEmail(grace.userId, next),
-        ])
+        const results = await race((index) =>
+          setEmail(accounts[index]!.userId, next)
+        )
 
-        expect([...results].sort()).toEqual(['taken', 'updated'])
-        const winner = results[0] === 'updated' ? ada : grace
-        expect((await users.findByEmail(next))?.userId).toBe(winner.userId)
+        expect(results.filter((result) => result === 'updated')).toHaveLength(1)
+        const winner = accounts[results.indexOf('updated')]
+        expect((await users.findByEmail(next))?.userId).toBe(winner?.userId)
+      })
+
+      it('refuses an address another account uses', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.findByEmail) {
+          return ctx.skip('the users store has no create or findByEmail')
+        }
+        const first = await createUser(users)
+
+        const outcome = await createUser(users, first.email).then(
+          () => 'created',
+          () => 'refused'
+        )
+
+        expect(outcome).toBe('refused')
+        expect((await users.findByEmail(first.email))?.userId).toBe(
+          first.userId
+        )
+      })
+
+      it('refuses an address another account uses with another case', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!options.seedUser) return ctx.skip('the suite has no seedUser')
+        if (!users.create || !users.findByEmail) {
+          return ctx.skip('the users store has no create or findByEmail')
+        }
+        // An account of the app, stored with its own case.
+        const email = `Case-${uniqueId()}@Example.COM`
+        const userId = await seed({ email })
+
+        const outcome = await createUser(users, email.toLowerCase()).then(
+          () => 'created',
+          () => 'refused'
+        )
+
+        expect(outcome).toBe('refused')
+        expect((await users.findByEmail(email.toLowerCase()))?.userId).toBe(
+          userId
+        )
+      })
+
+      it('creates one account of parallel sign-ups with one address', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!users.create || !users.findByEmail) {
+          return ctx.skip('the users store has no create or findByEmail')
+        }
+        const email = uniqueEmail()
+
+        const results = await race(() =>
+          createUser(users, email).then(
+            ({ userId }) => userId,
+            () => undefined
+          )
+        )
+
+        const created = results.filter((userId) => userId !== undefined)
+        expect(created).toHaveLength(1)
+        expect((await users.findByEmail(email))?.userId).toBe(created[0])
+      })
+
+      it('keeps a suspended or disabled account so, verified or given an address', async (ctx) => {
+        const users = need(ctx, 'users')
+        if (!options.seedUser) return ctx.skip('the suite has no seedUser')
+        if (
+          !users.findAccount ||
+          (!users.markEmailVerified && !users.setEmail)
+        ) {
+          return ctx.skip(
+            'the users store has no findAccount, markEmailVerified or setEmail'
+          )
+        }
+        for (const status of ['suspended', 'disabled'] as const) {
+          const userId = await seed({ status })
+          const seeded = (await users.findAccount(userId))?.status
+          if (seeded !== status) {
+            throw new Error(
+              `describeDataProvider(): seedUser must create the account with input.status ("${status}"), found "${seeded}".`
+            )
+          }
+
+          if (users.markEmailVerified) {
+            await users.markEmailVerified(userId, new Date())
+            expect((await users.findAccount(userId))?.status).toBe(status)
+          }
+          if (users.setEmail) {
+            expect(await users.setEmail(userId, uniqueEmail())).toBe('updated')
+            expect((await users.findAccount(userId))?.status).toBe(status)
+          }
+        }
       })
     })
 
@@ -631,15 +835,12 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await tokens.find(query(token))).toBeUndefined()
       })
 
-      it('lets one of two parallel consumptions win', async (ctx) => {
+      it('lets one of parallel consumptions win', async (ctx) => {
         const tokens = need(ctx, 'tokens')
         const token = newLinkToken()
         await tokens.create(token)
 
-        const results = await Promise.all([
-          tokens.consume(query(token)),
-          tokens.consume(query(token)),
-        ])
+        const results = await race(() => tokens.consume(query(token)))
 
         expect(results.filter(Boolean)).toHaveLength(1)
       })
@@ -689,6 +890,40 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).toBeUndefined()
       })
 
+      it('consumes no expired token, nor a token of another purpose', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        const token = newLinkToken()
+        const { id } = await tokens.create(token)
+
+        expect(
+          await tokens.consume(query(token, new Date(Date.now() + 120_000)))
+        ).toBeUndefined()
+        expect(
+          await tokens.consume({
+            ...query(token),
+            purpose: 'email_verification',
+          })
+        ).toBeUndefined()
+        // The refused consumptions leave the token valid.
+        expect(await tokens.consume(query(token))).toMatchObject({ id })
+      })
+
+      it('consumes no token out of attempts', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        if (!tokens.recordFailedAttempt) {
+          return ctx.skip('the tokens store has no recordFailedAttempt')
+        }
+        const token = newLinkToken({
+          purpose: 'passkey_challenge',
+          maxAttempts: 2,
+        })
+        const { id } = await tokens.create(token)
+        await tokens.recordFailedAttempt(id)
+        await tokens.recordFailedAttempt(id)
+
+        expect(await tokens.consume(query(token))).toBeUndefined()
+      })
+
       it('invalidates the previous tokens of the same purpose and user', async (ctx) => {
         const tokens = need(ctx, 'tokens')
         const first = newLinkToken()
@@ -704,6 +939,18 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await tokens.find(query(second))).toBeDefined()
         expect(await tokens.find(query(other))).toBeDefined()
         expect(await tokens.find(query(theirs))).toBeDefined()
+      })
+
+      it('keeps one valid token of parallel creations', async (ctx) => {
+        const tokens = need(ctx, 'tokens')
+        const created = Array.from({ length: RACE }, () => newLinkToken())
+
+        await race((index) => tokens.create(created[index]!))
+
+        const valid = await Promise.all(
+          created.map((token) => tokens.find(query(token)))
+        )
+        expect(valid.filter(Boolean)).toHaveLength(1)
       })
 
       it('invalidates the tokens of a user for some purposes', async (ctx) => {
@@ -750,19 +997,20 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         if (!tokens.recordFailedAttempt) {
           return ctx.skip('the tokens store has no recordFailedAttempt')
         }
-        const token = newLinkToken({ purpose: 'mfa_challenge', maxAttempts: 5 })
+        const token = newLinkToken({
+          purpose: 'mfa_challenge',
+          maxAttempts: RACE + 2,
+        })
         const { id } = await tokens.create(token)
 
-        const attempts = await Promise.all([
-          tokens.recordFailedAttempt(id),
-          tokens.recordFailedAttempt(id),
-          tokens.recordFailedAttempt(id),
-        ])
+        const attempts = await race(() => tokens.recordFailedAttempt!(id))
 
-        expect([...attempts].sort()).toEqual([1, 2, 3])
+        expect([...attempts].sort((a, b) => a - b)).toEqual(
+          Array.from({ length: RACE }, (_, index) => index + 1)
+        )
         expect(await tokens.find(query(token))).toMatchObject({
           id,
-          attempts: 3,
+          attempts: RACE,
         })
       })
 
@@ -892,13 +1140,13 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
       it('keeps one primary factor through parallel changes', async (ctx) => {
         const mfa = need(ctx, 'mfa')
         const ids: string[] = []
-        for (let index = 0; index < 2; index += 1) {
+        for (let index = 0; index < RACE; index += 1) {
           const { factorId } = await mfa.createFactor(newFactor())
           await mfa.verifyFactor(factorId, new Date(), { makePrimary: false })
           ids.push(factorId)
         }
 
-        await Promise.all(ids.map((id) => mfa.setPrimary(user, id)))
+        await race((index) => mfa.setPrimary(user, ids[index]!))
 
         const factors = await mfa.listFactors(user)
         expect(factors.filter((factor) => factor.primary)).toHaveLength(1)
@@ -955,17 +1203,14 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(stored?.lastUsedStep).toBe(11)
       })
 
-      it('lets one of two parallel uses of a time step win', async (ctx) => {
+      it('lets one of parallel uses of a time step win', async (ctx) => {
         const mfa = need(ctx, 'mfa')
         const { factorId } = await mfa.createFactor(newFactor())
         const input = { lastUsedAt: new Date(), lastUsedStep: 20 }
 
-        const results = await Promise.all([
-          mfa.touchFactor(factorId, input),
-          mfa.touchFactor(factorId, input),
-        ])
+        const results = await race(() => mfa.touchFactor(factorId, input))
 
-        expect([...results].sort()).toEqual([false, true])
+        expect(results.filter(Boolean)).toHaveLength(1)
         expect((await mfa.listFactors(user))[0]?.lastUsedStep).toBe(20)
       })
 
@@ -1004,14 +1249,13 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await mfa.countRecoveryCodes(otherUser)).toBe(1)
       })
 
-      it('lets one of two parallel uses of a recovery code win', async (ctx) => {
+      it('lets one of parallel uses of a recovery code win', async (ctx) => {
         const mfa = need(ctx, 'mfa')
         await mfa.replaceRecoveryCodes(user, ['k1.a', 'k1.b'])
 
-        const results = await Promise.all([
-          mfa.useRecoveryCode(user, ['k1.a'], new Date()),
-          mfa.useRecoveryCode(user, ['k1.a'], new Date()),
-        ])
+        const results = await race(() =>
+          mfa.useRecoveryCode(user, ['k1.a'], new Date())
+        )
 
         expect(results.filter(Boolean)).toEqual([{ remaining: 1 }])
         expect(await mfa.countRecoveryCodes(user)).toBe(1)
@@ -1088,6 +1332,15 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await devices.revoke(id, new Date())).toBe(false)
       })
 
+      it('revokes a device once, through parallel calls', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
+        const { id } = await devices.create(newDevice())
+
+        const results = await race(() => devices.revoke(id, new Date()))
+
+        expect(results.filter(Boolean)).toHaveLength(1)
+      })
+
       it('revokes the active devices of a user, and counts them', async (ctx) => {
         const devices = need(ctx, 'trustedDevices')
         await devices.create(newDevice())
@@ -1100,6 +1353,18 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         expect(await devices.list(user)).toEqual([])
         expect(await devices.list(otherUser)).toHaveLength(1)
         expect(await devices.revokeAll(user, new Date())).toBe(0)
+      })
+
+      it('counts each device once, through parallel revocations of a user', async (ctx) => {
+        const devices = need(ctx, 'trustedDevices')
+        for (let index = 0; index < 3; index += 1) {
+          await devices.create(newDevice())
+        }
+
+        const counts = await race(() => devices.revokeAll(user, new Date()))
+
+        expect(counts.reduce((sum, count) => sum + count, 0)).toBe(3)
+        expect(await devices.list(user)).toEqual([])
       })
     })
 
@@ -1155,21 +1420,22 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).toBe('taken')
       })
 
-      it('stores one of two parallel creations of a credential ID', async (ctx) => {
+      it('stores one of parallel creations of a credential ID', async (ctx) => {
         const passkeys = need(ctx, 'passkeys')
         const input = newPasskey()
 
-        const results = await Promise.all([
-          passkeys.create(input),
+        const results = await race((index) =>
           passkeys.create({
-            ...newPasskey(otherUser),
+            ...newPasskey(index % 2 ? otherUser : user),
             credentialId: input.credentialId,
-          }),
-        ])
+          })
+        )
 
         const created = results.filter((result) => result !== 'taken')
         expect(created).toHaveLength(1)
-        expect(results.filter((result) => result === 'taken')).toHaveLength(1)
+        expect(results.filter((result) => result === 'taken')).toHaveLength(
+          RACE - 1
+        )
         expect(
           (await passkeys.findByCredentialId(input.credentialId))?.id
         ).toBe(created[0]?.id)
@@ -1296,21 +1562,22 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         ).not.toBe('taken')
       })
 
-      it('links a provider account to one of two parallel creations', async (ctx) => {
+      it('links a provider account to one of parallel creations', async (ctx) => {
         const identities = need(ctx, 'identities')
         const input = newIdentity()
 
-        const results = await Promise.all([
-          identities.create(input),
+        const results = await race((index) =>
           identities.create({
-            ...newIdentity(otherUser),
+            ...newIdentity(index % 2 ? otherUser : user),
             subject: input.subject,
-          }),
-        ])
+          })
+        )
 
         const created = results.filter((result) => result !== 'taken')
         expect(created).toHaveLength(1)
-        expect(results.filter((result) => result === 'taken')).toHaveLength(1)
+        expect(results.filter((result) => result === 'taken')).toHaveLength(
+          RACE - 1
+        )
         expect(
           (
             await identities.find({
@@ -1419,6 +1686,178 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
           expect(
             await provider.findRefreshToken(token.tokenHash)
           ).toBeUndefined()
+        }
+      )
+
+      /**
+       * Writes a row in every store of `tx`. Returns the stores written,
+       * and a reader of the stores where the rows are found.
+       */
+      const writeEveryStore = async (tx: DataProvider): Promise<StoreRows> => {
+        const id = crypto.randomUUID()
+        const now = new Date()
+        const token = newToken()
+        const written = ['refreshTokens']
+        await tx.storeRefreshToken(token)
+        if (tx.sessions) {
+          await tx.sessions.create({
+            id: `sid-${id}`,
+            userId: user,
+            clientId: undefined,
+            method: 'password',
+            amr: ['pwd'],
+            createdAt: now,
+            lastActiveAt: now,
+            expiresAt: undefined,
+            mfaVerifiedAt: undefined,
+            actor: undefined,
+            ipAddress: META.ipAddress,
+            userAgent: META.userAgent,
+          })
+          written.push('sessions')
+        }
+        const linkToken = {
+          tokenHash: `hash-${id}`,
+          purpose: 'email_verification',
+          at: now,
+        } as const
+        if (tx.tokens) {
+          await tx.tokens.create({
+            purpose: linkToken.purpose,
+            tokenHash: linkToken.tokenHash,
+            userId: user,
+            identifier: 'conformance@example.com',
+            scope: null,
+            payload: {},
+            expiresAt: new Date(now.getTime() + 60_000),
+            maxAttempts: 1,
+          })
+          written.push('tokens')
+        }
+        const email = uniqueEmail()
+        if (tx.users?.create && tx.users.findByEmail) {
+          await tx.users.create(
+            {
+              email,
+              passwordHash: null,
+              emailVerified: true,
+              method: 'password',
+              extra: {},
+            },
+            META
+          )
+          written.push('users')
+        }
+        const factor = await tx.mfa?.createFactor({
+          userId: user,
+          type: 'totp',
+          label: 'Phone',
+          secret: 'sealed-secret',
+          phoneNumber: null,
+        })
+        if (factor) written.push('mfa')
+        const deviceHash = `hash-device-${id}`
+        if (tx.trustedDevices) {
+          await tx.trustedDevices.create({
+            userId: user,
+            tokenHash: deviceHash,
+            label: 'Firefox on macOS',
+            expiresAt: new Date(now.getTime() + DAY),
+            meta: META,
+          })
+          written.push('trustedDevices')
+        }
+        const credentialId = `cred-${id}`
+        if (tx.passkeys) {
+          await tx.passkeys.create({
+            userId: user,
+            credentialId,
+            publicKey: 'pQECAyYgASFYIA',
+            counter: 0,
+            transports: ['internal'],
+            deviceType: 'multiDevice',
+            backedUp: true,
+            name: 'MacBook',
+            aaguid: '00000000-0000-0000-0000-000000000000',
+          })
+          written.push('passkeys')
+        }
+        const identity = { provider: 'google', subject: `sub-${id}` }
+        if (tx.identities) {
+          await tx.identities.create({
+            ...identity,
+            userId: user,
+            email: null,
+            tokens: null,
+          })
+          written.push('identities')
+        }
+
+        const read = async (reader: DataProvider) => {
+          const found = await Promise.all([
+            reader.findRefreshToken(token.tokenHash),
+            reader.sessions?.find(`sid-${id}`),
+            reader.tokens?.find(linkToken),
+            reader.users?.findByEmail?.(email),
+            reader.mfa
+              ?.listFactors(user)
+              .then((factors) =>
+                factors.find((item) => item.id === factor?.factorId)
+              ),
+            reader.trustedDevices?.findValid({
+              userId: user,
+              tokenHash: deviceHash,
+              at: now,
+            }),
+            reader.passkeys?.findByCredentialId(credentialId),
+            reader.identities?.find(identity),
+          ])
+          const stores = [
+            'refreshTokens',
+            'sessions',
+            'tokens',
+            'users',
+            'mfa',
+            'trustedDevices',
+            'passkeys',
+            'identities',
+          ]
+          return stores.filter((_, index) => found[index] !== undefined)
+        }
+        return { written, read }
+      }
+
+      itFeature('transaction')(
+        'writes in every store of the provider it gives',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+
+          const { written, read } = await transaction(async (tx) => {
+            const rows = await writeEveryStore(tx)
+            expect(await rows.read(tx)).toEqual(rows.written)
+            return rows
+          })
+
+          expect(await read(provider)).toEqual(written)
+        }
+      )
+
+      itFeature('transaction')(
+        'discards the writes of a failed fn in every store',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+          let rows: StoreRows | undefined
+
+          await expect(
+            transaction(async (tx) => {
+              rows = await writeEveryStore(tx)
+              expect(await rows.read(tx)).toEqual(rows.written)
+              throw new Error('rollback')
+            })
+          ).rejects.toThrow('rollback')
+
+          expect(rows?.written.length).toBeGreaterThan(1)
+          expect(await rows?.read(provider)).toEqual([])
         }
       )
 

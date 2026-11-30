@@ -273,6 +273,46 @@ export const dummyLinkToken = async () => {
   await sha256(randomToken())
 }
 
+/**
+ * Time of the requests that answer the same for every address (forgotten
+ * password, verification resend, magic link): the branch without account
+ * takes as long as the running average of the branch with one, so that
+ * the time of an answer does not tell whether an address has an account.
+ */
+export interface AnswerTiming {
+  /** Runs the work of an address with an account, and times it. */
+  measure<T>(work: () => Promise<T>): Promise<T>
+  /** The branch without account: the work of a token, then a wait. */
+  imitate(): Promise<void>
+}
+
+export const createAnswerTiming = (): AnswerTiming => {
+  // Milliseconds; `performance.now()` is monotonic and not changed by the
+  // clock of the tests.
+  let average = 0
+  let measured = false
+  return {
+    async measure(work) {
+      const started = performance.now()
+      try {
+        return await work()
+      } finally {
+        const elapsed = performance.now() - started
+        average = measured ? average + (elapsed - average) / 8 : elapsed
+        measured = true
+      }
+    },
+    async imitate() {
+      const started = performance.now()
+      await dummyLinkToken()
+      const wait = average - (performance.now() - started)
+      if (wait >= 1) {
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+    },
+  }
+}
+
 /** The query of a token received in a request. */
 export const tokenQuery = async (
   token: string,
@@ -309,6 +349,52 @@ export const consumeLinkToken = async (
   )
   if (!consumed) throw new AuthError('INVALID_TOKEN')
   return consumed
+}
+
+/** What a mailbox or a session may still hold for an account. */
+const PENDING_PURPOSES = [
+  'email_verification',
+  'password_reset',
+  'email_change',
+  'magic_link',
+  'login_handoff',
+  'mfa_challenge',
+] as const satisfies readonly VerificationPurpose[]
+
+/**
+ * Invalidates the links and challenges pending for a user: a credential
+ * change ends what was started before it.
+ */
+export const invalidatePendingTokens = async (
+  provider: DataProvider,
+  userId: string
+) => {
+  await provider.tokens?.invalidate({
+    userId,
+    purposes: PENDING_PURPOSES,
+    at: new Date(),
+  })
+}
+
+/**
+ * Gives an unverified account to the owner of its address, proven by a
+ * link or by a provider: the password and the sessions set before the
+ * proof are removed, and the pending links invalidated. Does nothing for
+ * a verified account. Runs in the step of the caller.
+ */
+export const claimUnverifiedAccount = async (
+  kit: Pick<AccountsKit, 'sessions'>,
+  provider: DataProvider,
+  record: RecordEvent,
+  account: AuthAccount
+) => {
+  if (account.emailVerified) return
+  const { userId } = account
+  if (account.hasPassword) await provider.users!.setPasswordHash!(userId, null)
+  await kit.sessions.revokeAll(provider, record, userId, 'account_claimed')
+  await invalidatePendingTokens(provider, userId)
+  await provider.users!.markEmailVerified!(userId, new Date())
+  await record({ type: 'user.email_verified', userId })
 }
 
 /** What the account services share. */

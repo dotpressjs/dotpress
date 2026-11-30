@@ -1,18 +1,16 @@
 import type { RouteGroup } from '@dotpress/core'
 import type * as z from 'zod'
 import { routeErrorOf } from '../core/errors.js'
-import {
-  forbidImpersonation,
-  requireAuth,
-  requireRecentAuth,
-} from '../middlewares.js'
+import { requireAuth } from '../middlewares.js'
 import { limitRequest } from './accounts.js'
-import { passkeyResponse } from './mfa.js'
+import { MANAGE, mfaVerifiedAtOf, passkeyResponse } from './mfa.js'
 import {
+  CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
-  clientIp,
   loginAnswer,
   loginResponse,
+  rateLimitIp,
+  refuseCrossOriginCookieMode,
   requestMeta,
   trustedDeviceTokenOf,
   type RouteContext,
@@ -23,13 +21,7 @@ const VERIFICATION_FAILED =
   'Invalid response, or unknown, expired or used challenge (`PASSKEY_VERIFICATION_FAILED`).'
 const NOT_FOUND = 'Unknown passkey (`PASSKEY_NOT_FOUND`).'
 const RECENT_AUTH =
-  'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), or impersonation session (`IMPERSONATION_FORBIDDEN`).'
-
-const MANAGE = [
-  requireAuth,
-  forbidImpersonation,
-  requireRecentAuth({ maxAge: '10m' }),
-]
+  'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), with `mfa` a user with a second factor without one in the last 10 minutes (`MFA_REQUIRED`), or impersonation session (`IMPERSONATION_FORBIDDEN`).'
 
 const challengeResponse = (zod: typeof z) =>
   zod.object({
@@ -70,7 +62,7 @@ export const registerPasskeyLoginRoutes = (
     schema: (zod) => ({ response: challengeResponse(zod as typeof z) }),
     handler: async ({ req, res, requestId }) => {
       const limited = await limitRequest(rateLimits, res, [
-        ['passkeys:ip', rateLimits?.passkeys.ip ?? [], clientIp(req)],
+        ['passkeys:ip', rateLimits?.passkeys.ip ?? [], rateLimitIp(req)],
       ])
       if (limited) return limited
       const created = await passkeys.login.options({
@@ -88,7 +80,7 @@ export const registerPasskeyLoginRoutes = (
       summary: 'Log in with a passkey',
       responses: {
         401: `${VERIFICATION_FAILED} Cloned passkey (\`PASSKEY_COUNTER_INVALID\`).`,
-        403: 'Account suspended or disabled, or rejected by `beforeSession`.',
+        403: `Account suspended or disabled, or rejected by \`beforeSession\`. ${CROSS_ORIGIN_RESPONSE}`,
         429: TOO_MANY,
       },
     },
@@ -102,8 +94,14 @@ export const registerPasskeyLoginRoutes = (
       response: loginResponse(zod as typeof z),
     }),
     handler: async ({ req, res, requestId }) => {
+      const refused = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (refused) return refused
       const limited = await limitRequest(rateLimits, res, [
-        ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], clientIp(req)],
+        ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], rateLimitIp(req)],
       ])
       if (limited) return limited
       try {
@@ -149,6 +147,7 @@ export const registerPasskeyRoutes = (
       try {
         const created = await passkeys.registration.options({
           userId: auth.userId,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
         })
         return { ...created, expiresAt: created.expiresAt.toISOString() }
@@ -189,6 +188,8 @@ export const registerPasskeyRoutes = (
           challengeToken: req.body.challengeToken,
           response: req.body.response,
           name: req.body.name,
+          sessionId: auth.sessionId,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
         })
         return {
@@ -272,6 +273,7 @@ export const registerPasskeyRoutes = (
         await passkeys.remove({
           userId: auth.userId,
           passkeyId: req.params.id,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
         })
         return { status: 'removed' as const }

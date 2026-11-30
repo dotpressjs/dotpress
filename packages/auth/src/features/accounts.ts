@@ -75,6 +75,8 @@ export const emailVerificationFeature: AuthFeature<ResolvedEmailVerificationOpti
       'users.findByEmail',
       'users.markEmailVerified',
       ...LINK_TOKENS,
+      // The sessions opened before the proof end with their links.
+      'tokens.invalidate',
     ],
     routes: {
       verifyEmail: registerVerifyEmailRoute,
@@ -129,6 +131,7 @@ export const emailChangeFeature: AuthFeature<ResolvedEmailChangeOptions> = {
     'users.findByEmail',
     'users.setEmail',
     ...LINK_TOKENS,
+    'tokens.invalidate',
   ],
   routes: {
     changeEmail: registerChangeEmailRoute,
@@ -148,8 +151,11 @@ export const magicLinkFeature: AuthFeature<ResolvedMagicLinkOptions> = {
     'users.findAccount',
     'users.findByEmail',
     'users.markEmailVerified',
+    // An unverified account is claimed: its password is removed.
+    'users.setPasswordHash',
     ...(options.signUp ? ['users.create'] : []),
     ...LINK_TOKENS,
+    'tokens.invalidate',
   ],
   routes: {
     requestMagicLink: registerRequestMagicLinkRoute,

@@ -31,6 +31,10 @@ createAuth({
 
 Within 10 seconds after its first use (`refreshTokenReuseInterval`), a token presented again gets a new pair in the same session, like with Auth0 or Okta: concurrent refreshes from several tabs, and retries after a lost response, keep working. The interval is counted from the first use, and is not extended by later presentations: after it, the whole session is revoked, including the pairs issued within the interval. `refreshTokenReuseInterval: 0` disables it.
 
+:::warning
+Within the interval, a reuse is not detected: a stolen refresh token presented in time forks a second chain of tokens in the same session, and nothing is reported. Keep the interval short, a few seconds, just enough for the parallel refreshes of your clients.
+:::
+
 ## Session lifetimes
 
 A session ends after one of two timeouts, numbers of seconds or [durations](/concepts/options#durations) like `'14d'`:
@@ -84,11 +88,15 @@ With the optional `sessions` store of the data provider, each session has a reco
 - `GET /auth/sessions`: the active sessions of the user, the current one flagged by `current`;
 - `DELETE /auth/sessions/:sessionId`: revokes a session of the user (`404 SESSION_NOT_FOUND` for an unknown session, or one of another user);
 - `POST /auth/sessions/revoke-others`: revokes every other session, after an authentication of less than 10 minutes (`403 REAUTHENTICATION_REQUIRED` otherwise; `session.revokeOthersRequiresRecentAuth: false` turns the check off);
-- a check of the record on every authenticated request: a revoked session is rejected at once, without `isSessionRevoked`. `lastActiveAt` is written at most once per `session.touchInterval` (5 minutes).
+- a check of the record on every authenticated request: a revoked session is rejected at once. `lastActiveAt` is written at most once per `session.touchInterval` (5 minutes).
 
-The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin` (the default of `revoke()` and `revokeAll()`), `impersonation_ended`, `password_changed`, `password_reset`, `email_changed`, or one of the app.
+The `/auth/sessions` routes refuse [impersonation](#impersonation) sessions (`403 IMPERSONATION_FORBIDDEN`).
 
-Sessions started before the store, without record, stay valid, checked by `isSessionRevoked` when defined.
+The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin` (the default of `revoke()` and `revokeAll()`), `impersonation_ended`, `password_changed`, `password_reset`, `email_changed`, `email_verified` (sessions opened before the [email verification](./email-verification#verification)), `account_claimed` (an unverified account taken by the owner of its address, see [Magic link](./magic-link#unverified-accounts)), `mfa_enabled` (the other sessions, at the first second factor of a user), or one of the app.
+
+Revoking every session of a user also invalidates its pending email changes, handoff codes and MFA challenges.
+
+`isSessionRevoked`, when defined, is checked on every authenticated request too, with or without a record: sessions started before the store, without record, stay valid, checked by it.
 
 ## Impersonation
 
@@ -144,7 +152,7 @@ The access tokens are verified without a database lookup: revoking a session doe
 
 ### Immediate revocation
 
-Implement the optional `isSessionRevoked(sessionId)` method of the data provider: the access tokens of a revoked session are rejected at once (`SESSION_REVOKED`: the request stays anonymous). It costs one lookup per authenticated request, in a store shared by every instance of the API.
+Implement the optional `isSessionRevoked(sessionId)` method of the data provider: the access tokens of a revoked session are rejected at once (`SESSION_REVOKED`: the request stays anonymous). It is called on every authenticated request, also with the sessions store: one lookup per request, in a store shared by every instance of the API.
 
 The revoked sessions are already in the refresh tokens table:
 

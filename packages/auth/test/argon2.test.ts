@@ -98,10 +98,15 @@ describe.runIf(supported)('createArgon2idHasher()', () => {
       },
     })
     const updatePasswordHash = vi.spyOn(store.provider, 'updatePasswordHash')
+    const previousHash = store.users.get('u1')!.passwordHash!
 
     expect((await login(fetch)).res.status).toBe(200)
     const upgraded = store.users.get('u1')!.passwordHash!
-    expect(updatePasswordHash).toHaveBeenCalledWith('u1', upgraded)
+    expect(updatePasswordHash).toHaveBeenCalledWith(
+      'u1',
+      upgraded,
+      previousHash
+    )
     expect(hasher.owns(upgraded)).toBe(true)
     await expect(auth.passwords.verify('secret', upgraded)).resolves.toBe(true)
     expect((await login(fetch)).res.status).toBe(200)

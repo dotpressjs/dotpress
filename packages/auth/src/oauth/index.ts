@@ -76,7 +76,10 @@ export interface OAuthOptions {
   signUp?: boolean
   /**
    * `explicit` (default): a user links a provider from a session.
-   * `verified_email`: a login links the account of the verified address.
+   * `verified_email`: a login links the account of the verified address;
+   * an unverified account is claimed first (its password removed, its
+   * sessions revoked with `account_claimed`, its pending links
+   * invalidated, its address marked verified).
    */
   linking?: 'explicit' | 'verified_email'
   /** Keeps the tokens of the providers, sealed. Defaults to `false`. */

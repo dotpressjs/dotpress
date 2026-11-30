@@ -1,13 +1,15 @@
-import type { RouteGroup } from '@dotpress/core'
+import type { DotpressResponse, RouteGroup } from '@dotpress/core'
 import type * as z from 'zod'
 import { localeOf } from '../accounts/shared.js'
 import { AuthError, routeErrorOf } from '../core/errors.js'
-import { countFailure } from '../core/rate-limits.js'
+import { countFailure, type Counter } from '../core/rate-limits.js'
 import {
   forbidImpersonation,
+  lastMfaVerification,
   requireAuth,
   requireRecentAuth,
 } from '../middlewares.js'
+import type { AuthSession, ResolvedCookieOptions } from '../types.js'
 import {
   countRequest,
   countersFor,
@@ -15,13 +17,14 @@ import {
   stepUpCounters,
 } from './accounts.js'
 import {
+  CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
   bodyTokens,
-  clientIp,
   issuedExpiration,
   loginResponse,
+  rateLimitIp,
+  refuseCrossOriginCookieMode,
   requestMeta,
-  setTrustedDeviceCookie,
   type RouteContext,
 } from './shared.js'
 
@@ -33,7 +36,8 @@ const INVALID_CHALLENGE =
   'Unknown, expired or exhausted challenge (`INVALID_MFA_CHALLENGE`).'
 const NOT_FOUND = 'Unknown factor (`MFA_FACTOR_NOT_FOUND`).'
 const RECENT_AUTH =
-  'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), or impersonation session (`IMPERSONATION_FORBIDDEN`).'
+  'Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), a user with a second factor without one in the last 10 minutes (`MFA_REQUIRED`), or impersonation session (`IMPERSONATION_FORBIDDEN`).'
+const IMPERSONATION = 'Impersonation session (`IMPERSONATION_FORBIDDEN`).'
 
 const METHODS = ['totp', 'email', 'sms', 'recovery_code', 'passkey'] as const
 
@@ -41,11 +45,44 @@ const METHODS = ['totp', 'email', 'sms', 'recovery_code', 'passkey'] as const
 export const passkeyResponse = (zod: typeof z) =>
   zod.record(zod.string(), zod.unknown())
 
-const MANAGE = [
+/**
+ * Factor management. The services also require a recent second factor of
+ * a user who has one (`mfaVerifiedAtOf()`).
+ */
+export const MANAGE = [
   requireAuth,
   forbidImpersonation,
   requireRecentAuth({ maxAge: FACTORS_MAX_AGE }),
 ]
+
+/** The last second factor of a session, for the factor services. */
+export const mfaVerifiedAtOf = (auth: AuthSession) => {
+  const time = lastMfaVerification(auth)
+  return time === undefined ? undefined : new Date(time)
+}
+
+/**
+ * Sets the cookie of a trusted device, sent to the auth routes only.
+ * `SameSite=Lax`: the OAuth and OpenID Connect SSO callbacks are
+ * navigations from the provider, which a `Strict` cookie misses. It skips
+ * a second factor only after the first one of its user.
+ */
+const setTrustedDeviceCookie = (
+  res: DotpressResponse,
+  cookies: ResolvedCookieOptions,
+  token: string,
+  maxAge: number
+) => {
+  const { httpOnly, secure, domain, refreshTokenPath } = cookies
+  res.setCookie(cookies.trustedDeviceName, token, {
+    httpOnly,
+    secure,
+    domain,
+    path: refreshTokenPath,
+    sameSite: cookies.refreshTokenSameSite === 'none' ? 'none' : 'lax',
+    maxAge,
+  })
+}
 
 const sendResponse = (zod: typeof z) =>
   zod.object({ factorId: zod.string(), expiresAt: zod.string() })
@@ -110,8 +147,8 @@ export const registerMfaChallengeRoutes = (
       responses: {
         400: 'Wrong code or passkey (`INVALID_CODE`): the attempt is counted.',
         401: `${INVALID_CHALLENGE} Cloned passkey (\`PASSKEY_COUNTER_INVALID\`).`,
-        403: 'Account suspended or disabled, or rejected by `beforeSession`.',
-        429: TOO_MANY,
+        403: `Account suspended or disabled, or rejected by \`beforeSession\`. ${CROSS_ORIGIN_RESPONSE}`,
+        429: `${TOO_MANY} Also after \`rateLimits.mfa.verify\` wrong codes of the user.`,
       },
     },
     schema: (zod) => ({
@@ -127,11 +164,26 @@ export const registerMfaChallengeRoutes = (
       response: loginResponse(zod as typeof z),
     }),
     handler: async ({ req, res, requestId }) => {
+      const refused = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (refused) return refused
       const limited = await limitRequest(rateLimits, res, [
-        ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], clientIp(req)],
+        ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], rateLimitIp(req)],
       ])
       if (limited) return limited
+      let counters: Counter[] = []
       try {
+        // Wrong codes of a user, across challenges: a password holder
+        // opens new ones.
+        const userId = await services.challengeUser(req.body.challengeToken)
+        counters = await countersFor([
+          ['mfa-verify:user', rateLimits?.mfa.verify ?? [], userId],
+        ])
+        const blocked = await countRequest(rateLimits, res, counters)
+        if (blocked) return blocked
         const result = await services.mfa.challenge.verify({
           challengeToken: req.body.challengeToken,
           method: req.body.method,
@@ -160,6 +212,13 @@ export const registerMfaChallengeRoutes = (
           ...(device && !inCookies && { trustedDeviceToken: device }),
         }
       } catch (error) {
+        if (
+          rateLimits &&
+          error instanceof AuthError &&
+          error.code === 'INVALID_CODE'
+        ) {
+          await countFailure(rateLimits.store, counters)
+        }
         return routeErrorOf(error)
       }
     },
@@ -186,7 +245,11 @@ export const registerMfaChallengeRoutes = (
       }),
       handler: async ({ req, res }) => {
         const limited = await limitRequest(rateLimits, res, [
-          ['token-checks:ip', rateLimits?.tokenChecks.ip ?? [], clientIp(req)],
+          [
+            'token-checks:ip',
+            rateLimits?.tokenChecks.ip ?? [],
+            rateLimitIp(req),
+          ],
         ])
         if (limited) return limited
         try {
@@ -277,8 +340,15 @@ export const registerMfaFactorRoutes = (
     }),
     handler: async ({ req, res, auth, requestId }) => {
       if (req.body.type !== 'totp') {
+        // A code sent: per user, per address, and per phone number.
         const limited = await limitRequest(rateLimits, res, [
           ['mfa-send:user', rateLimits?.mfa.sendCode ?? [], auth.userId],
+          ['mfa-enroll:ip', rateLimits?.mfa.enrollIp ?? [], rateLimitIp(req)],
+          [
+            'mfa-send:phone',
+            rateLimits?.mfa.phoneNumber ?? [],
+            req.body.phoneNumber ?? '',
+          ],
         ])
         if (limited) return limited
       }
@@ -288,6 +358,7 @@ export const registerMfaFactorRoutes = (
           type: req.body.type,
           label: req.body.label,
           phoneNumber: req.body.phoneNumber,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
           locale: localeOf(req),
         })
@@ -334,6 +405,8 @@ export const registerMfaFactorRoutes = (
           factorId: req.params.id,
           code: req.body.code,
           challengeToken: req.body.challengeToken,
+          sessionId: auth.sessionId,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
         })
         return {
@@ -375,6 +448,7 @@ export const registerMfaFactorRoutes = (
         await mfa.factors.setPrimary({
           userId: auth.userId,
           factorId: req.params.id,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
         })
         return { status: 'primary' as const }
       } catch (error) {
@@ -401,6 +475,7 @@ export const registerMfaFactorRoutes = (
         await mfa.factors.remove({
           userId: auth.userId,
           factorId: req.params.id,
+          mfaVerifiedAt: mfaVerifiedAtOf(auth),
           meta: requestMeta(req, requestId, auth.clientId),
         })
         return { status: 'removed' as const }
@@ -428,7 +503,10 @@ export const registerMfaFactorRoutes = (
     handler: async ({ auth }) => {
       try {
         return {
-          recoveryCodes: await mfa.recoveryCodes.regenerate(auth.userId),
+          recoveryCodes: await mfa.recoveryCodes.regenerate({
+            userId: auth.userId,
+            mfaVerifiedAt: mfaVerifiedAtOf(auth),
+          }),
         }
       } catch (error) {
         return routeErrorOf(error)
@@ -521,9 +599,9 @@ export const registerStepUpRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Send a code by email or SMS to authenticate the session again',
-      responses: { 404: NOT_FOUND, 429: TOO_MANY },
+      responses: { 403: IMPERSONATION, 404: NOT_FOUND, 429: TOO_MANY },
     },
-    middlewares: [requireAuth],
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (zod) => ({
       body: zod.object({ factorId: zod.string().optional() }),
       response: zod.object({
@@ -559,9 +637,12 @@ export const registerStepUpRoutes = (
         ...ROUTE_META,
         summary:
           'Options for a passkey of the user, to authenticate the session again',
-        responses: { 404: 'No passkey (`PASSKEY_NOT_FOUND`).' },
+        responses: {
+          403: IMPERSONATION,
+          404: 'No passkey (`PASSKEY_NOT_FOUND`).',
+        },
       },
-      middlewares: [requireAuth],
+      middlewares: [requireAuth, forbidImpersonation],
       schema: (zod) => ({
         response: zod.object({
           challengeToken: zod.string(),
@@ -593,10 +674,11 @@ export const registerStepUpRoutes = (
       responses: {
         400: 'Wrong code (`INVALID_CODE`).',
         401: 'Wrong password (`INVALID_PASSWORD`), revoked session (`SESSION_REVOKED`), or cloned passkey (`PASSKEY_COUNTER_INVALID`).',
-        429: TOO_MANY,
+        403: `${IMPERSONATION} ${CROSS_ORIGIN_RESPONSE}`,
+        429: `${TOO_MANY} Wrong passwords and codes count in \`rateLimits.stepUp\`, wrong codes also in \`rateLimits.mfa.verify\`.`,
       },
     },
-    middlewares: [requireAuth],
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (zod) => ({
       body: zod.object({
         method: zod.enum(['password', ...METHODS]),
@@ -618,8 +700,19 @@ export const registerStepUpRoutes = (
       }),
     }),
     handler: async ({ req, res, auth, requestId }) => {
+      const refused = await refuseCrossOriginCookieMode(
+        service,
+        req,
+        req.body.mode
+      )
+      if (refused) return refused
       const counters = await countersFor([
         ['step-up:user', rateLimits?.stepUp.user ?? [], auth.userId],
+        ...(req.body.method === 'password'
+          ? []
+          : ([
+              ['mfa-verify:user', rateLimits?.mfa.verify ?? [], auth.userId],
+            ] as const)),
       ])
       const blocked = await countRequest(rateLimits, res, counters)
       if (blocked) return blocked

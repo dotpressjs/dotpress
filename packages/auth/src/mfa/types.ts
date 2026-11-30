@@ -108,9 +108,15 @@ export interface TrustedDeviceStore {
   }): Promise<{ id: string } | undefined>
   /** Active devices of a user, newest first. */
   list(userId: string): Promise<TrustedDevice[]>
-  /** Revokes a device; `true` when it was active. */
+  /**
+   * Revokes a device. Atomic: `true` when it was active; of parallel
+   * revocations, one returns `true`.
+   */
   revoke(id: string, at: Date): Promise<boolean>
-  /** Revokes the devices of a user; returns how many were active. */
+  /**
+   * Revokes the active devices of a user, and returns how many were.
+   * Atomic: parallel calls count each device once.
+   */
   revokeAll(userId: string, at: Date): Promise<number>
 }
 
@@ -123,6 +129,11 @@ export type MfaRequirement =
       account: AuthAccount | undefined
       status: AccountStatus
     }) => boolean | Promise<boolean>)
+
+/** Whether a phone number (E.164) may receive the codes of an SMS factor. */
+export type SmsNumberFilter = (
+  phoneNumber: string
+) => boolean | Promise<boolean>
 
 export interface TotpOptions {
   /** Shown by the authenticator apps: the name of the app. */
@@ -146,8 +157,13 @@ export interface MfaOptions {
   totp?: TotpOptions
   /** Codes by email. */
   email?: { ttl?: Duration } | boolean
-  /** Codes by SMS: `messages.send()` delivers `mfa_code` with `channel: 'sms'`. */
-  sms?: { ttl?: Duration } | boolean
+  /**
+   * Codes by SMS: `messages.send()` delivers `mfa_code` with `channel:
+   * 'sms'`. The enrollment of a number needs a verified address. `allow`:
+   * whether a number may be enrolled (country allow-list, carrier
+   * lookup); a refused one answers `403 PHONE_NUMBER_NOT_ALLOWED`.
+   */
+  sms?: { ttl?: Duration; allow?: SmsNumberFilter } | boolean
   /** Single-use codes for a lost device. Needs `secrets.keys`. */
   recoveryCodes?: { count?: number } | boolean
   /** "Remember this device": skips the second factor until its end. */
@@ -165,7 +181,7 @@ export interface ResolvedMfaOptions {
     | undefined
   /** Lifetime of the codes, in seconds. */
   email: { ttl: number } | undefined
-  sms: { ttl: number } | undefined
+  sms: { ttl: number; allow: SmsNumberFilter | undefined } | undefined
   recoveryCodes: { count: number } | undefined
   trustedDevices: { ttl: number } | undefined
   maxFactors: number

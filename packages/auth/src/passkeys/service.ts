@@ -3,7 +3,11 @@ import type { AccountsKit } from '../accounts/shared.js'
 import { AuthError } from '../core/errors.js'
 import { keepsLoginMethod } from '../core/login-methods.js'
 import { randomToken, sha256, type SecretBox } from '../core/secrets.js'
-import { verifiedFactors } from '../mfa/engine.js'
+import {
+  assertRecentSecondFactor,
+  revokeOneFactorSessions,
+  verifiedFactors,
+} from '../mfa/engine.js'
 import { replaceRecoveryCodes, revokeTrustedDevices } from '../mfa/service.js'
 import type { AmrValue, DataProvider, RequestMeta } from '../types.js'
 import type {
@@ -49,23 +53,34 @@ export interface PasskeysService {
       trustedDeviceToken?: string
     }): Promise<LoginResult>
   }
+  /**
+   * Registration and removal. With `mfa`, passkeys are second factors:
+   * `mfaVerifiedAt`, the last second factor of the session
+   * (`lastMfaVerification()`), must be within 10 minutes for a user with
+   * a second factor (a verified factor or a passkey), else `MFA_REQUIRED`.
+   */
   readonly registration: {
     /** A challenge to create a passkey. Throws `PASSKEY_LIMIT_REACHED`. */
     options(input: {
       userId: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<PasskeyChallenge>
     /**
-     * Stores the passkey of a response. The first second factor of a user
-     * gets the recovery codes (`mfa.recoveryCodes`), returned once. Throws
-     * `PASSKEY_VERIFICATION_FAILED`, `PASSKEY_ALREADY_REGISTERED` or
-     * `PASSKEY_LIMIT_REACHED`.
+     * Stores the passkey of a response. With `mfa`, the first second
+     * factor of a user gets the recovery codes (`mfa.recoveryCodes`),
+     * returned once, and revokes the other sessions (`mfa_enabled`):
+     * `sessionId`, the registering session, is kept and records the
+     * second factor. Throws `PASSKEY_VERIFICATION_FAILED`,
+     * `PASSKEY_ALREADY_REGISTERED` or `PASSKEY_LIMIT_REACHED`.
      */
     verify(input: {
       userId: string
       challengeToken: string
       response: unknown
       name?: string
+      sessionId?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<{ passkeyId: string; recoveryCodes: string[] | undefined }>
   }
@@ -78,12 +93,14 @@ export interface PasskeysService {
     name: string
   }): Promise<void>
   /**
-   * Removes a passkey. Throws `PASSKEY_NOT_FOUND`, or `LAST_LOGIN_METHOD`
-   * for the last way to log in of an account without password.
+   * Removes a passkey (`mfaVerifiedAt` like `registration`). Throws
+   * `PASSKEY_NOT_FOUND`, or `LAST_LOGIN_METHOD` for the last way to log
+   * in of an account without password.
    */
   remove(input: {
     userId: string
     passkeyId: string
+    mfaVerifiedAt?: Date
     meta?: RequestMeta
   }): Promise<void>
 }
@@ -337,7 +354,8 @@ export const createPasskeysService = (
     },
 
     registration: {
-      async options({ userId, meta }) {
+      async options({ userId, mfaVerifiedAt, meta }) {
+        await assertRecentSecondFactor(settings, userId, mfaVerifiedAt)
         const passkeys = await store().list(userId)
         if (passkeys.length >= options.maxPerUser) {
           throw new AuthError('PASSKEY_LIMIT_REACHED')
@@ -363,7 +381,9 @@ export const createPasskeysService = (
         }
       },
 
-      async verify({ userId, challengeToken, response, name, meta }) {
+      async verify(input) {
+        const { userId, challengeToken, response, name, meta } = input
+        await assertRecentSecondFactor(settings, userId, input.mfaVerifiedAt)
         const challenge = await run({ meta }, (provider) =>
           consumePasskeyChallenge(provider, {
             challengeToken,
@@ -409,21 +429,30 @@ export const createPasskeysService = (
             userId,
             'factors_changed'
           )
-          // The first second factor of the user gets the recovery codes.
+          // The first second factor of the user (with `mfa`): the other
+          // sessions are revoked, and it gets the recovery codes.
           const first =
+            mfa !== undefined &&
             before.length === 0 &&
-            mfa?.recoveryCodes !== undefined &&
-            secrets !== undefined &&
-            provider.mfa !== undefined &&
-            verifiedFactors(await provider.mfa.listFactors(userId)).length === 0
-          const recoveryCodes = first
-            ? await replaceRecoveryCodes(
-                provider,
-                secrets,
-                mfa!.recoveryCodes!.count,
-                userId
-              )
-            : undefined
+            verifiedFactors((await provider.mfa?.listFactors(userId)) ?? [])
+              .length === 0
+          if (!first) return { passkeyId: created.id, recoveryCodes: undefined }
+          await revokeOneFactorSessions(
+            accounts.sessions,
+            provider,
+            record,
+            userId,
+            input.sessionId
+          )
+          const recoveryCodes =
+            mfa.recoveryCodes && secrets && provider.mfa
+              ? await replaceRecoveryCodes(
+                  provider,
+                  secrets,
+                  mfa.recoveryCodes.count,
+                  userId
+                )
+              : undefined
           return { passkeyId: created.id, recoveryCodes }
         })
       },
@@ -440,7 +469,8 @@ export const createPasskeysService = (
       await run({}, (provider) => provider.passkeys!.rename(passkeyId, trimmed))
     },
 
-    async remove({ userId, passkeyId, meta }) {
+    async remove({ userId, passkeyId, mfaVerifiedAt, meta }) {
+      await assertRecentSecondFactor(settings, userId, mfaVerifiedAt)
       await ownPasskey(userId, passkeyId)
       await run({ meta }, async (provider, record) => {
         const left = (await provider.passkeys!.list(userId)).filter(

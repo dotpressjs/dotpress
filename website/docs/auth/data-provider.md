@@ -13,9 +13,9 @@
 | `markRefreshTokenAsUsed(tokenHash, usedAt)` | ✓ | At each refresh |
 | `revokeSessionTokens(sessionId)` | ✓ | At logout, and when a stolen refresh token is detected: revokes one session |
 | `revokeUserTokens(userId)` | ✓ | At logout of every device, and by `auth.revokeUserSessions(userId)`: revokes every session of the user |
-| `isSessionRevoked(sessionId)` | | On every authenticated request: rejects the access tokens of a revoked session at once, see [Revocation](./sessions#revocation) |
-| `updatePasswordHash(userId, passwordHash)` | | After a successful login, when the hash comes from a legacy hasher or other parameters, see [Passwords](./passwords#upgrading-the-hashes) |
-| `transaction(fn)` | | Runs the steps that write several records in one transaction, see [Events](./events#transactions) |
+| `isSessionRevoked(sessionId)` | | On every authenticated request, with or without the sessions store: rejects the access tokens of a revoked session at once, see [Revocation](./sessions#revocation) |
+| `updatePasswordHash(userId, passwordHash, previousHash)` | | After a successful login, when the hash comes from a legacy hasher or other parameters. A compare-and-set: store the new hash only while the stored one is still `previousHash`, see [Passwords](./passwords#upgrading-the-hashes) |
+| `transaction(fn)` | | Runs the steps that write several records in one transaction, with a provider whose every store writes in it; a failed step leaves none of its writes. Without it, each method must be atomic on its own. See [Events](./events#transactions) |
 | `recordEvent(event)` | | Stores each [event](./events) in the transaction of its step: audit log, outbox |
 
 `createMemoryDataProvider()` of `@dotpress/auth/testing` implements every method in memory, for tests. `describeDataProvider()` of `@dotpress/auth/conformance` checks your implementation against the real database, in a Vitest file: see [Conformance](#conformance).
@@ -24,7 +24,7 @@
 `findUserById()` must return `undefined` for a deleted, disabled or banned account. It is called on every request: the user is logged out at once, and their sessions are revoked at the next refresh.
 :::
 
-Return only what the handlers need from `findUserById()`: it becomes `ctx.user`, and is returned by `GET /auth/me`. Never the password hash.
+Return only what the handlers need from `findUserById()`: it becomes `ctx.user`, and is returned as is by `GET /auth/me` and `POST /auth/restore`. Never the password hash, nor any other secret.
 
 ## The stores
 
@@ -33,16 +33,16 @@ The features beyond login read and write more: optional stores, objects of the d
 | Store | Methods | Used by |
 | --- | --- | --- |
 | `users` | `findAccount(userId)` | The account gate at login (`active`, `unverified`, `suspended`, `disabled`), the account features |
-| | `findByEmail(email)` | Sign-up, email verification, password reset, email change. The address is trimmed and lowercased. |
-| | `create(user, meta)` | [Sign-up](./sign-up), in the transaction of the step |
-| | `markEmailVerified(userId, at)` | [Email verification](./email-verification): also activates an `unverified` account |
-| | `setPasswordHash(userId, hash)` | [Password reset and change](./password-reset); also upgrades the hashes at login without `updatePasswordHash()` |
-| | `setEmail(userId, email)` | [Email change](./email-verification#email-change): `'updated'`, or `'taken'` (unique constraint) |
-| `sessions` | `create`, `find`, `listByUser`, `update`, `revoke`, `revokeByUser` | [Session records](./sessions#the-sessions-store) |
-| `tokens` | `create`, `find`, `consume`, `invalidate` | The links of the [messages](./messages) |
-| | `recordFailedAttempt(id)`, `update(id, payload)` | The codes of [MFA](./mfa): a wrong code counts an attempt, a sent code is kept (hashed) in the payload |
+| | `findByEmail(email)` | Sign-up, email verification, password reset, email change, magic link, social login. The address is trimmed and lowercased. |
+| | `create(user, meta)` | [Sign-up](./sign-up), in the transaction of the step. Throws when another account uses the address, whatever its case (unique constraint): of parallel sign-ups with one address, one creates the account. |
+| | `markEmailVerified(userId, at)` | [Email verification](./email-verification), [magic link](./magic-link), the `verified_email` [linking](./oauth#linking), [SSO](./sso): also activates an `unverified` account. A `suspended` or `disabled` account keeps its status. |
+| | `setPasswordHash(userId, hash)` | [Password reset and change](./password-reset); `null` removes the password of an unverified account claimed by the owner of its address ([magic link](./magic-link#unverified-accounts), `verified_email` linking, SSO); also upgrades the hashes at login without `updatePasswordHash()`, after reading the account again |
+| | `setEmail(userId, email)` | [Email change](./email-verification#email-change): `'updated'`, or `'taken'` (unique constraint). A `suspended` or `disabled` account keeps its status. |
+| `sessions` | `create`, `find`, `listByUser`, `update`, `revoke`, `revokeByUser` | [Session records](./sessions#the-sessions-store). `update` changes the given fields only; `revoke` and `revokeByUser` are atomic: parallel calls report each session once. |
+| `tokens` | `create`, `find`, `consume`, `invalidate` | The links of the [messages](./messages). `invalidate` is needed by the email verification, the email change and the magic link. |
+| | `recordFailedAttempt(id)`, `update(id, payload)` | The codes of [MFA](./mfa): a wrong code counts an attempt, atomically; a sent code is kept in the payload, as an HMAC keyed by its challenge token |
 | `mfa` | `listFactors`, `createFactor`, `verifyFactor`, `setPrimary`, `deleteFactor`, `touchFactor`, `replaceRecoveryCodes`, `useRecoveryCode`, `countRecoveryCodes`, `deleteRecoveryCodes` | [Multi-factor authentication](./mfa) |
-| `trustedDevices` | `create`, `findValid`, `list`, `revoke`, `revokeAll` | [Trusted devices](./mfa#trusted-devices), with `mfa.trustedDevices` |
+| `trustedDevices` | `create`, `findValid`, `list`, `revoke`, `revokeAll` | [Trusted devices](./mfa#trusted-devices), with `mfa.trustedDevices`. `revoke` and `revokeAll` are atomic: parallel calls count each device once. |
 | `passkeys` | `list`, `findByCredentialId`, `create`, `updateUsage`, `rename`, `delete` | [Passkeys](./passkeys#the-passkeys-store) |
 | `identities` | `find`, `listByUser`, `create`, `update`, `delete` | [Social login](./oauth#the-identities-store), [Enterprise SSO](./sso#the-identities) |
 
@@ -89,7 +89,7 @@ The `identities` store keeps the provider accounts by their `provider` and `subj
 
 ## Conformance
 
-`describeDataProvider()` of `@dotpress/auth/conformance` is a Vitest suite of the contract of each store: single use under parallel calls, invalidation of previous tokens, attempt counting, revocation, unique constraints (addresses, credential IDs, identities) and ordering. Run it against the real database:
+`describeDataProvider()` of `@dotpress/auth/conformance` is a Vitest suite of the contract of each store: single use under parallel calls (8 at once), expiry, purpose and attempts of the tokens, invalidation of previous tokens, partial session updates, revocation (`revokeByUser`, `isSessionRevoked` after `sessions.revoke`, trusted devices), unique constraints (addresses whatever their case, credential IDs, identities), the status kept by `markEmailVerified` and `setEmail`, the compare-and-set of `updatePasswordHash`, the scope of `transaction()` over every store, and ordering. Run it against the real database:
 
 ```ts
 import { describeDataProvider } from '@dotpress/auth/conformance'
@@ -116,8 +116,8 @@ describeDataProvider({
 | `create` | The data provider under test. Called before each test. |
 | `reset` | Empties the tables of the auth, before each test. |
 | `name` | Name of the suite. Defaults to `DataProvider conformance`. |
-| `features` | The stores and methods the provider implements: `sessions`, `users`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`, `transaction`, `recordEvent`, `isSessionRevoked`. `true`: their tests run, and a missing store fails. `false`: their tests are skipped. Omitted: they run when the provider defines them, and show as skipped otherwise. |
-| `seedUser` | `({ email }) => Promise<{ userId }>`: creates a user row, for the tables with a foreign key to the users. Without it, the suite uses random user IDs. |
+| `features` | The stores and methods the provider implements: `sessions`, `users`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`, `transaction`, `recordEvent`, `isSessionRevoked`, `updatePasswordHash`. `true`: their tests run, and a missing store fails. `false`: their tests are skipped. Omitted: they run when the provider defines them, and show as skipped otherwise. |
+| `seedUser` | `({ email, status? }) => Promise<{ userId }>`: creates a user row, for the tables with a foreign key to the users, with the given account `status` when there is one. Without it, the suite uses random user IDs. |
 
 ## The refresh tokens table
 
@@ -143,7 +143,7 @@ Expired tokens can be deleted by a scheduled job: `DELETE FROM refresh_tokens WH
 
 ## An SQL data provider
 
-The data provider of the [Tasks API example](/examples/tasks-api), on SQLite. The queries are the same on PostgreSQL or MySQL, with their placeholders:
+The data provider of the [Tasks API example](/examples/tasks-api), on SQLite. On PostgreSQL or MySQL, adapt the placeholders and the column types (see the dates above):
 
 ```ts file="<root>/../examples/tasks-api/src/features/auth/data-provider.ts"
 ```

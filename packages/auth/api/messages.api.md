@@ -25,6 +25,9 @@ export interface AuthMailData {
     url: string
     expiresAt: string
   }
+  email_change_requested: {
+    newEmail: string
+  }
   email_changed: {
     newEmail: string
   }

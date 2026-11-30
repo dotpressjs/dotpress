@@ -84,7 +84,7 @@ With several instances behind a load balancer, keep every state in shared servic
 | Cache | `createMemoryStore()` | `createRedisStore()`: an invalidation must reach every instance |
 | Event queue | `createMemoryTransport()` | BullMQ, SQS, pg-boss… |
 | Revoked sessions | — | `isSessionRevoked()` or the `sessions` store of the data provider, on the database or Redis |
-| SAML assertions already used ([SSO](/auth/sso)) | the store of the rate limits | a shared store: the rate limits one, or `createSso({ replayStore })` |
+| SAML assertions already used ([SSO](/auth/sso)) | `createSso({ replayStore: createMemoryRateLimitStore() })` | a shared `createSso({ replayStore })` (Redis) |
 
 ## Containers
 

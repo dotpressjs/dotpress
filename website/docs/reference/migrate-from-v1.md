@@ -399,7 +399,7 @@ const app = await createApp({ adapter: expressAdapter(), plugins: [authPlugin(au
 | `findUserById(id)` | Returns an `AuthUser`, and `undefined` for deleted, disabled or banned accounts: their sessions are no longer refreshed. |
 | `findUserIdentifiers(username)` | `passwordHash` may be `null`, for accounts without password. New optional field: `status` (`suspended` and `disabled` accounts get a `403` after a valid password). |
 | `isSessionRevoked(sessionId)` | New, optional: rejects the access tokens of a revoked session at once. |
-| `updatePasswordHash(userId, hash)` | New, optional: upgrades the hashes of another cost, or of a legacy hasher, at login. |
+| `updatePasswordHash(userId, hash, previousHash)` | New, optional: upgrades the hashes of another cost, or of a legacy hasher, at login. Store the new hash only while the stored one is still `previousHash` (compare-and-set). |
 
 The other new members are optional: `transaction()`, `recordEvent()`, and the stores of the features (`users`, `sessions`, `tokens`, `mfa`, `trustedDevices`, `passkeys`, `identities`). `createAuth()` names the missing methods a feature needs, at startup.
 
@@ -411,7 +411,7 @@ ALTER TABLE refresh_tokens ADD COLUMN used_at TIMESTAMP NULL; -- the type of exp
 CREATE INDEX refresh_tokens_session_id ON refresh_tokens (session_id);
 ```
 
-Your columns keep their names: map `jwt_id` to `accessTokenId`. Refresh tokens stored by v1 keep working: they start a session at their next rotation. See [Data provider](/auth/data-provider).
+Your columns keep their names: map `jwt_id` to `accessTokenId`. Refresh tokens stored by v1 keep working: they start a session at their next rotation. That session has no known start: its tokens carry `auth_time: 0`, so `requireRecentAuth()` and the routes that ask a recent authentication refuse it until the user logs in again or passes a [step-up](/auth/step-up). See [Data provider](/auth/data-provider).
 
 ### New defaults
 
@@ -463,7 +463,7 @@ Services that verify the tokens themselves must accept the new `aud`, and the `a
 | bcrypt cost of 12 | Logins take about 200 ms instead of 50 ms. Accounts still hashed with a cost of 10 answer faster than unknown usernames, until they log in again. | `password: { hasher: createBcryptHasher({ rounds: 10 }) }` |
 | Shorter access tokens | Clients refresh every 15 minutes. | `accessTokenTTL: 3600` |
 
-To keep the sessions of the cookie mode:
+To keep the sessions of the cookie mode during the upgrade:
 
 ```ts
 cookies: {
@@ -475,6 +475,10 @@ cookies: {
 ```
 
 Do not change the path of the refresh token cookie without renaming it: the browser would keep both cookies, and send both.
+
+:::warning Temporary
+These names and this path give up the hardening of v2: without the prefixes, a subdomain or an insecure page can overwrite the cookies, and the refresh token is sent to every route of the API. Keep them for a transition only, then move to the defaults: the users of the cookie mode log in once more.
+:::
 
 ## Checklist
 
@@ -500,7 +504,7 @@ The prereleases of 2.0 list their breaking changes in the changelog of each pack
 
 ### Password hashing
 
-`passwordHashRounds` is replaced by a hasher, and the password methods of the service move to `auth.passwords`. `auth.rehashPassword()` is removed: the login route upgrades the hashes itself, with `updatePasswordHash()` (or `users.setPasswordHash()`).
+`passwordHashRounds` is replaced by a hasher, and the password methods of the service move to `auth.passwords`. `auth.rehashPassword()` is removed: the login route upgrades the hashes itself, with `updatePasswordHash()` (or `users.setPasswordHash()`). `updatePasswordHash()` receives a third argument, `previousHash`, the hash the login checked: store the new hash only while the stored one is still this one, so that a password reset or change made during the login is kept. An implementation that ignores it keeps working.
 
 ```ts
 // 2.0.0-beta.0
@@ -542,3 +546,5 @@ createAuth({ …, rateLimits: { store, login: { usernameAndIp: { max: 5, window:
 - Access tokens carry `auth_method` and `amr`. Tokens without `auth_time` are rejected; the tokens of `2.0.0-beta.0` have it.
 - `verifyAccessToken()` also checks the session record, when the data provider has a `sessions` store.
 - `LoginErrorType` has new values: see [Responses of the routes](#responses-of-the-routes).
+- `isSessionRevoked()` is checked on every authenticated request, also with a `sessions` store.
+- A refresh of a session of v1, without `auth_time`, sets `auth_time: 0`.

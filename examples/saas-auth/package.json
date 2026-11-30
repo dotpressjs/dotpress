@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node src/server.ts",
-    "dev": "node --watch src/server.ts",
+    "dev": "NODE_ENV=development node --watch src/server.ts",
     "typecheck": "tsc",
     "test": "vitest run"
   },

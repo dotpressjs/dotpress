@@ -2,12 +2,14 @@ import type { HandoffService } from '../accounts/handoff.js'
 import { completeLogin, type LoginResult } from '../accounts/login.js'
 import {
   allowedRedirect,
+  claimUnverifiedAccount,
   normalizeEmail,
   NO_REQUEST,
   type AccountsKit,
 } from '../accounts/shared.js'
 import { AuthError } from '../core/errors.js'
 import type { SecretBox } from '../core/secrets.js'
+import { assertHandoffChallenge, consumeFlowState } from '../oauth/service.js'
 import type { AmrValue, RequestMeta } from '../types.js'
 import type {
   SsoConnection,
@@ -34,7 +36,8 @@ export interface SsoService {
   /**
    * Starts a flow: the URL of the IdP, the sealed `state` to keep in a
    * cookie, and the protocol of the connection. Throws
-   * `SSO_NOT_CONFIGURED`.
+   * `SSO_NOT_CONFIGURED`, or `CODE_CHALLENGE_REQUIRED` in `mode: 'body'`
+   * without the `codeChallenge` that `handoff.pkce` asks.
    */
   start(input: {
     connectionId: string
@@ -45,9 +48,12 @@ export interface SsoService {
   }): Promise<{ url: URL; state: string; protocol: SsoConnection['protocol'] }>
   /**
    * Ends a flow with the callback parameters and the sealed `state`
-   * (`undefined` for an IdP-initiated SAML response). Throws
-   * `SSO_NOT_CONFIGURED`, `OAUTH_STATE_INVALID`, or an `SsoCallbackError`
-   * carrying the `redirectTo` of the flow.
+   * (`undefined` for an IdP-initiated SAML response), once per flow.
+   * Throws `SSO_NOT_CONFIGURED`, `OAUTH_STATE_INVALID`, or an
+   * `SsoCallbackError` carrying the `redirectTo` of the flow. An
+   * IdP-initiated response that would end with a handoff code (cookies
+   * off) is refused with `CODE_CHALLENGE_REQUIRED` under
+   * `handoff.pkce: 'required'`, before it is read.
    */
   finish(input: {
     connectionId: string
@@ -82,6 +88,8 @@ export interface SsoKit {
 
 /** What the state cookie keeps. */
 interface FlowState {
+  /** Random ID of the flow: its callback is accepted once. */
+  id: string
   connectionId: string
   mode: SsoMode
   redirectTo: string
@@ -96,6 +104,7 @@ const isFlowState = (value: unknown): value is FlowState => {
   const state = value as Record<string, unknown>
   const flow = state.flow as Record<string, unknown> | undefined
   return (
+    typeof state.id === 'string' &&
     typeof state.connectionId === 'string' &&
     (state.mode === 'cookie' || state.mode === 'body') &&
     typeof state.redirectTo === 'string' &&
@@ -131,14 +140,11 @@ export const createSsoService = (kit: SsoKit): SsoService => {
     return connection
   }
 
-  const replayStore = () =>
-    feature.options.replayStore ?? settings.rateLimits?.store
-
   const remember = async (id: string, expiresAt: Date) => {
-    const store = replayStore()
+    const store = feature.options.replayStore
     if (!store) {
       throw new TypeError(
-        'createAuth(): sso needs a replay store: createSso({ replayStore }), or rateLimits.'
+        'createSso(): SAML needs a replay store: createSso({ replayStore }).'
       )
     }
     const ttl = Math.max(
@@ -153,7 +159,8 @@ export const createSsoService = (kit: SsoKit): SsoService => {
     sealed: string | undefined,
     connectionId: string
   ) => {
-    const opened = sealed === undefined ? undefined : await secrets.open(sealed)
+    const opened =
+      sealed === undefined ? undefined : await secrets.open(sealed, 'sso.state')
     let state: unknown
     try {
       state = opened === undefined ? undefined : JSON.parse(opened)
@@ -183,21 +190,25 @@ export const createSsoService = (kit: SsoKit): SsoService => {
       const redirectTo =
         allowedRedirect(settings.redirects, input.redirectTo) ??
         settings.redirects[0]!.href
+      if (input.mode === 'body') {
+        assertHandoffChallenge(settings, input.codeChallenge)
+      }
       const started = await feature.protocolOf(connection).start({
         connection,
         urls: urlsOf(connection),
       })
       const state: FlowState = {
+        id: crypto.randomUUID(),
         connectionId: connection.id,
         mode: input.mode,
         redirectTo,
-        codeChallenge: input.codeChallenge,
+        codeChallenge: input.mode === 'body' ? input.codeChallenge : undefined,
         flow: started.flow,
         expiresAt: Math.floor(Date.now() / 1000) + SSO_STATE_TTL,
       }
       return {
         url: started.url,
-        state: await secrets.seal(JSON.stringify(state)),
+        state: await secrets.seal(JSON.stringify(state), 'sso.state'),
         protocol: connection.protocol,
       }
     },
@@ -213,6 +224,16 @@ export const createSsoService = (kit: SsoKit): SsoService => {
       if (!state && connection.protocol !== 'saml') {
         throw new AuthError('OAUTH_STATE_INVALID')
       }
+      if (
+        state &&
+        !(await consumeFlowState(
+          settings.rateLimits?.store,
+          `sso-state:${state.id}`,
+          state.expiresAt
+        ))
+      ) {
+        throw new AuthError('OAUTH_STATE_INVALID')
+      }
       const meta = input.meta ?? NO_REQUEST
       const redirectTo = state?.redirectTo ?? settings.redirects[0]!.href
       const mode: SsoMode =
@@ -221,6 +242,11 @@ export const createSsoService = (kit: SsoKit): SsoService => {
       try {
         if (mode === 'body' && !handoff) {
           throw new AuthError('OAUTH_STATE_INVALID')
+        }
+        // An IdP-initiated response has no codeChallenge: its handoff
+        // code is refused before the response is read.
+        if (mode === 'body' && !state) {
+          assertHandoffChallenge(settings, undefined)
         }
         const profile = await feature.protocolOf(connection).finish({
           connection,
@@ -258,6 +284,14 @@ export const createSsoService = (kit: SsoKit): SsoService => {
               email: profile.email ?? null,
             })
             return
+          }
+          // An existing account gets this IdP account: the IdP proves the
+          // user, so an unverified account loses what was set before.
+          if (!resolved.created) {
+            const account = await store.users!.findAccount!(userId)
+            if (account) {
+              await claimUnverifiedAccount(accounts, store, record, account)
+            }
           }
           if (identity) await store.identities!.delete(identity.id)
           const created = await store.identities!.create({

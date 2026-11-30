@@ -5,6 +5,7 @@ import type {
 } from '../accounts/types.js'
 import { AuthError } from '../core/errors.js'
 import type { RecordEvent, RunStep } from '../core/events.js'
+import type { SessionService } from '../core/session-service.js'
 import type {
   FirstFactor,
   SecondFactorCheck,
@@ -14,6 +15,7 @@ import {
   randomCode,
   randomToken,
   sha256,
+  toHex,
   type SecretBox,
 } from '../core/secrets.js'
 import type {
@@ -66,6 +68,17 @@ interface PendingCode {
   expiresAt: string
 }
 
+/** The first factor of a login, kept by its challenge. */
+interface ChallengeFirstFactor {
+  method?: AuthMethod
+  amr?: AmrValue[]
+  clientId?: string
+  username?: string
+}
+
+const firstOf = (payload: Record<string, unknown>) =>
+  (payload.first ?? {}) as ChallengeFirstFactor
+
 /** A code to check against the factors of a user. */
 export interface CodeInput {
   userId: string
@@ -76,6 +89,14 @@ export interface CodeInput {
   response?: unknown
   /** Token holding the code sent by email or SMS. */
   token: { id: string; payload: Record<string, unknown> } | undefined
+  /** The `challengeToken` of `token`: the key of the hash of its code. */
+  challengeToken: string | undefined
+}
+
+/** A second factor that passed: its `amr`, and the factor (or passkey). */
+export interface CheckedCode {
+  amr: readonly AmrValue[]
+  factorId: string | undefined
 }
 
 /** What the services of the second factors share. */
@@ -96,7 +117,82 @@ export const verifiedFactors = (factors: readonly MfaFactor[]) =>
 const isOffered = (mfa: ResolvedMfaOptions, factor: MfaFactor) =>
   mfa[factor.type] !== undefined
 
-/** Stores a token of a code: the challenge of a login, or a step-up. */
+/** Passkeys of a user, when the passkeys are on. */
+const passkeysOf = async (
+  settings: ResolvedAuthOptions,
+  userId: string,
+  provider: DataProvider = settings.dataProvider
+) =>
+  settings.passkeys && provider.passkeys ? provider.passkeys.list(userId) : []
+
+/**
+ * Whether a user has a second factor: a verified factor, also of a type
+ * the settings no longer offer, or a passkey.
+ */
+export const hasSecondFactor = async (
+  settings: ResolvedAuthOptions,
+  userId: string,
+  provider: DataProvider = settings.dataProvider
+) =>
+  verifiedFactors((await provider.mfa?.listFactors(userId)) ?? []).length > 0 ||
+  (await passkeysOf(settings, userId, provider)).length > 0
+
+/** Age of the second factor that allows managing the factors, in seconds. */
+export const MANAGE_FACTORS_MAX_AGE = 10 * 60
+
+/**
+ * Management of the factors, recovery codes and passkeys (with `mfa`): a
+ * user with a second factor needs one within 10 minutes (`mfaVerifiedAt`
+ * of the session), else `MFA_REQUIRED` with `data.maxAgeSeconds`. So that
+ * a session of one factor (a stolen password, a session older than the
+ * enrollment) cannot replace the factors. Without `mfa`, passkeys are a
+ * way to log in only: no check.
+ */
+export const assertRecentSecondFactor = async (
+  settings: ResolvedAuthOptions,
+  userId: string,
+  mfaVerifiedAt: Date | undefined
+) => {
+  if (!settings.mfa) return
+  if (
+    mfaVerifiedAt !== undefined &&
+    Date.now() - mfaVerifiedAt.getTime() <= MANAGE_FACTORS_MAX_AGE * 1000
+  ) {
+    return
+  }
+  if (!(await hasSecondFactor(settings, userId))) return
+  throw new AuthError('MFA_REQUIRED', {
+    data: { maxAgeSeconds: MANAGE_FACTORS_MAX_AGE },
+  })
+}
+
+/**
+ * The first second factor of a user (`mfa_enabled`): the other sessions,
+ * opened with one factor, are revoked, and the enrolling session records
+ * a second factor. Without the sessions store, every session is revoked.
+ */
+export const revokeOneFactorSessions = async (
+  sessions: SessionService,
+  provider: DataProvider,
+  record: RecordEvent,
+  userId: string,
+  sessionId: string | undefined
+) => {
+  const keep = provider.sessions ? sessionId : undefined
+  await sessions.revokeAll(provider, record, userId, 'mfa_enabled', {
+    ...(keep !== undefined && { exceptSessionId: keep }),
+  })
+  if (keep !== undefined) {
+    await provider.sessions!.update(keep, { mfaVerifiedAt: new Date() })
+  }
+}
+
+/**
+ * Stores a token of a code: the challenge of a login, a step-up, or an
+ * enrollment. Each try takes an attempt before its code is checked
+ * (`takeAttempt()`), and `consume()` needs one left: the token gets one
+ * spare attempt.
+ */
 export const createCodeToken = async (
   provider: DataProvider,
   input: {
@@ -118,16 +214,47 @@ export const createCodeToken = async (
     scope: input.scope,
     payload: input.payload,
     expiresAt,
-    maxAttempts: input.maxAttempts,
+    maxAttempts: input.maxAttempts + 1,
   })
   return { id, token, expiresAt }
 }
 
-const codeHash = (tokenId: string, code: string) => sha256(`${tokenId}:${code}`)
+/**
+ * Takes an attempt of a code token before its code is checked: the count
+ * is atomic, so that each of parallel tries takes one. `false` when the
+ * token has no attempt left.
+ */
+export const takeAttempt = async (
+  provider: DataProvider,
+  tokenId: string,
+  maxAttempts: number
+) => (await provider.tokens!.recordFailedAttempt!(tokenId)) <= maxAttempts
+
+const encoder = new TextEncoder()
+
+/**
+ * Hash of a code sent by email or SMS: HMAC-SHA256 keyed by the
+ * `challengeToken`, which the store keeps hashed only. A reader of the
+ * store cannot recover the code.
+ */
+const codeHash = async (challengeToken: string, code: string) => {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(challengeToken),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  return toHex(
+    new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(code)))
+  )
+}
 
 /** A code sent by email or SMS for a token. */
 export interface SendCodeInput {
   token: { id: string; payload: Record<string, unknown>; expiresAt: Date }
+  /** The `challengeToken` of `token`: the key of the hash of the code. */
+  challengeToken: string
   userId: string
   /** A verified email or SMS factor; the primary one when omitted. */
   factorId: string | undefined
@@ -144,12 +271,21 @@ export interface SendCodeInput {
 export interface MfaEngine {
   readonly gate: SecondFactorGate
   sendCode(input: SendCodeInput): Promise<{ factorId: string; expiresAt: Date }>
+  /**
+   * Checks a code of a second factor, in the step of `provider` (its use
+   * is written there). `undefined` for a wrong code.
+   */
   checkCode(
-    input: CodeInput,
+    input: CodeInput & { method: Exclude<MfaMethod, 'passkey'> },
+    provider: DataProvider,
     record: RecordEvent
-  ): Promise<
-    { amr: readonly AmrValue[]; factorId: string | undefined } | undefined
-  >
+  ): Promise<CheckedCode | undefined>
+  /**
+   * Checks a passkey response of a token, outside a step: the
+   * verification runs its own steps (its use, a cloned key). `undefined`
+   * for a wrong response.
+   */
+  checkPasskey(input: CodeInput): Promise<CheckedCode | undefined>
   /** A valid challenge of a login, or `INVALID_MFA_CHALLENGE`. */
   findChallenge(
     challengeToken: string
@@ -162,7 +298,8 @@ export interface MfaEngine {
   ): FirstFactor
   /**
    * Options for a passkey of the user of a token, whose payload keeps the
-   * challenge. Throws `PASSKEY_NOT_FOUND` for a user without passkey.
+   * challenge. Throws `PASSKEY_NOT_FOUND` for a user without passkey, or
+   * for a login started by a passkey.
    */
   passkeyOptions(token: {
     id: string
@@ -239,7 +376,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       Math.min(Date.now() + ttl * 1000, input.token.expiresAt.getTime())
     )
     const pending: PendingCode = {
-      hash: await codeHash(input.token.id, code),
+      hash: await codeHash(input.challengeToken, code),
       factorId: target.factorId,
       expiresAt: expiresAt.toISOString(),
     }
@@ -265,44 +402,53 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
   }
 
   /**
-   * Checks a code or a passkey of a second factor. Returns its `amr`, or
-   * `undefined` for a wrong code. A TOTP code and a recovery code are
-   * accepted once.
+   * Checks a passkey of a second factor. Returns its `amr`, or `undefined`
+   * for a wrong response.
+   */
+  const checkPasskey = async (input: CodeInput) => {
+    const challenge = input.token?.payload.passkey
+    if (!kit.passkeys || typeof challenge !== 'string') return undefined
+    // A login opened by a passkey without user verification (else its amr
+    // has `mfa`): a passkey is not its second factor.
+    if (firstOf(input.token?.payload ?? {}).method === 'passkey') {
+      return undefined
+    }
+    try {
+      const { passkey, amr } = await kit.passkeys.verify({
+        response: input.response,
+        challenge,
+        userId: input.userId,
+        meta: undefined,
+      })
+      return { amr, factorId: passkey.id }
+    } catch (error) {
+      if (
+        error instanceof AuthError &&
+        error.code === 'PASSKEY_VERIFICATION_FAILED'
+      ) {
+        return undefined
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Checks a code of a second factor. Returns its `amr`, or `undefined`
+   * for a wrong code. A TOTP code and a recovery code are accepted once.
    */
   const checkCode = async (
-    input: CodeInput,
+    input: CodeInput & { method: Exclude<MfaMethod, 'passkey'> },
+    provider: DataProvider,
     record: RecordEvent
-  ): Promise<
-    { amr: readonly AmrValue[]; factorId: string | undefined } | undefined
-  > => {
+  ): Promise<CheckedCode | undefined> => {
     const { userId, method, code } = input
-    if (method === 'passkey') {
-      const challenge = input.token?.payload.passkey
-      if (!kit.passkeys || typeof challenge !== 'string') return undefined
-      try {
-        const { passkey, amr } = await kit.passkeys.verify({
-          response: input.response,
-          challenge,
-          userId,
-          meta: undefined,
-        })
-        return { amr, factorId: passkey.id }
-      } catch (error) {
-        if (
-          error instanceof AuthError &&
-          error.code === 'PASSKEY_VERIFICATION_FAILED'
-        ) {
-          return undefined
-        }
-        throw error
-      }
-    }
+    const factors = provider.mfa!
     if (typeof code !== 'string' || code === '') return undefined
 
     if (method === 'recovery_code') {
       if (!mfa.recoveryCodes || !secrets) return undefined
       const hashes = await secrets.lookupHashes(normalizeRecoveryCode(code))
-      const used = await store().useRecoveryCode(userId, hashes, new Date())
+      const used = await factors.useRecoveryCode(userId, hashes, new Date())
       if (!used) return undefined
       await record({
         type: 'mfa.recovery_code_used',
@@ -314,19 +460,21 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
 
     if (method === 'totp') {
       if (!mfa.totp || !secrets) return undefined
-      const factors = verifiedFactors(await store().listFactors(userId)).filter(
+      const totps = verifiedFactors(await factors.listFactors(userId)).filter(
         (factor) => factor.type === 'totp'
       )
       const candidates =
         input.factorId === undefined
-          ? factors
-          : factors.filter((factor) => factor.id === input.factorId)
+          ? totps
+          : totps.filter((factor) => factor.id === input.factorId)
       for (const factor of candidates) {
-        const secret = factor.secret && (await secrets.open(factor.secret))
+        const secret =
+          factor.secret &&
+          (await secrets.open(factor.secret, `mfa.totp:${factor.userId}`))
         if (!secret) continue
         const step = await verifyTotp(secret, code, mfa.totp)
         if (step === undefined) continue
-        const fresh = await store().touchFactor(factor.id, {
+        const fresh = await factors.touchFactor(factor.id, {
           lastUsedAt: new Date(),
           lastUsedStep: step,
         })
@@ -338,16 +486,17 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     const pending = input.token?.payload.code as PendingCode | undefined
     if (
       !pending ||
+      input.challengeToken === undefined ||
       (input.factorId !== undefined && pending.factorId !== input.factorId) ||
       Date.parse(pending.expiresAt) <= Date.now() ||
-      (input.token && pending.hash !== (await codeHash(input.token.id, code)))
+      pending.hash !== (await codeHash(input.challengeToken, code))
     ) {
       return undefined
     }
     const factor =
       pending.factorId === ACCOUNT_EMAIL_FACTOR
         ? undefined
-        : (await store().listFactors(userId)).find(
+        : (await factors.listFactors(userId)).find(
             (item) => item.id === pending.factorId
           )
     if (pending.factorId !== ACCOUNT_EMAIL_FACTOR && factor?.type !== method) {
@@ -357,7 +506,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       return undefined
     }
     if (factor) {
-      await store().touchFactor(factor.id, { lastUsedAt: new Date() })
+      await factors.touchFactor(factor.id, { lastUsedAt: new Date() })
     }
     return { amr: [AMR[method]], factorId: pending.factorId }
   }
@@ -405,27 +554,29 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     })
   }
 
-  /** Passkeys of a user, when the passkeys are on. */
-  const passkeysOf = async (userId: string) =>
-    kit.passkeys && settings.dataProvider.passkeys
-      ? settings.dataProvider.passkeys.list(userId)
-      : []
-
   const gate: SecondFactorGate = {
     async check(input) {
       const { factor, account, meta } = input
       // A first factor that already counts as multi-factor.
       if (factor.amr.includes('mfa')) return undefined
       const userId = factor.userId
-      const factors = verifiedFactors(await store().listFactors(userId)).filter(
-        (item) => isOffered(mfa, item)
-      )
-      const passkeys = await passkeysOf(userId)
-      const enrolled = factors.length > 0 || passkeys.length > 0
+      const verified = verifiedFactors(await store().listFactors(userId))
+      const passkeys = await passkeysOf(settings, userId)
+      // Every verified factor counts, also of a type the settings no
+      // longer offer: such a user is refused, not let in with one factor.
+      const enrolled = verified.length > 0 || passkeys.length > 0
       if (!(await isRequired(input, enrolled))) return undefined
 
+      // A trusted device skips the second factor of an enrolled user, not
+      // the one that `beforeSession` or `required: 'always'` asks.
       const devices = settings.dataProvider.trustedDevices
-      if (input.trustedDeviceToken && mfa.trustedDevices && devices) {
+      if (
+        !input.requested &&
+        mfa.required !== 'always' &&
+        input.trustedDeviceToken &&
+        mfa.trustedDevices &&
+        devices
+      ) {
         const device = await devices.findValid({
           userId,
           tokenHash: await sha256(input.trustedDeviceToken),
@@ -434,19 +585,22 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
         if (device) return undefined
       }
 
+      const factors = verified.filter((item) => isOffered(mfa, item))
+      // A passkey that opened the login without user verification (else
+      // its amr has `mfa`) is not its own second factor.
+      const passkey = passkeys.length > 0 && factor.method !== 'passkey'
       const accountEmail =
-        factors.length === 0 &&
-        passkeys.length === 0 &&
+        !enrolled &&
         mfa.email !== undefined &&
         account?.emailVerified === true &&
         account.email !== undefined
-      if (factors.length === 0 && passkeys.length === 0 && !accountEmail) {
-        throw new AuthError('MFA_ENROLLMENT_REQUIRED')
-      }
       const recoveryCode =
         mfa.recoveryCodes !== undefined &&
-        (factors.length > 0 || passkeys.length > 0) &&
+        enrolled &&
         (await store().countRecoveryCodes(userId)) > 0
+      if (factors.length === 0 && !passkey && !accountEmail && !recoveryCode) {
+        throw new AuthError('MFA_ENROLLMENT_REQUIRED')
+      }
 
       const created = await run({ meta }, async (provider, record) => {
         const token = await createCodeToken(provider, {
@@ -474,7 +628,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
         challengeToken: created.token,
         expiresAt: created.expiresAt,
         factors: await challengeFactors(factors, account, accountEmail),
-        passkey: passkeys.length > 0,
+        passkey,
         recoveryCode,
       } satisfies MfaChallenge
     },
@@ -489,7 +643,11 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     userId: string
     payload: Record<string, unknown>
   }) => {
-    if (!kit.passkeys || (await passkeysOf(token.userId)).length === 0) {
+    if (
+      !kit.passkeys ||
+      firstOf(token.payload).method === 'passkey' ||
+      (await passkeysOf(settings, token.userId)).length === 0
+    ) {
       throw new AuthError('PASSKEY_NOT_FOUND')
     }
     const challenge = randomToken()
@@ -510,7 +668,12 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
             at: new Date(),
           })
         : undefined
-    if (!stored?.userId || !stored.scope?.startsWith('login:')) {
+    // Exhausted: each try took an attempt (`takeAttempt()`).
+    if (
+      !stored?.userId ||
+      !stored.scope?.startsWith('login:') ||
+      stored.attempts >= mfa.challenge.maxAttempts
+    ) {
       throw new AuthError('INVALID_MFA_CHALLENGE')
     }
     return stored as typeof stored & { userId: string }
@@ -522,12 +685,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     userId: string,
     amr: readonly AmrValue[]
   ): FirstFactor => {
-    const first = (payload.first ?? {}) as {
-      method?: AuthMethod
-      amr?: AmrValue[]
-      clientId?: string
-      username?: string
-    }
+    const first = firstOf(payload)
     return {
       userId,
       username: first.username,
@@ -541,6 +699,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     gate,
     sendCode,
     checkCode,
+    checkPasskey,
     findChallenge,
     factorOf,
     passkeyOptions,

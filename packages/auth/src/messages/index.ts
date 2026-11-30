@@ -19,6 +19,7 @@ export interface AuthMailData {
   password_reset: { url: string; expiresAt: string }
   password_changed: Record<string, never>
   email_change: { url: string; expiresAt: string }
+  email_change_requested: { newEmail: string }
   email_changed: { newEmail: string }
   magic_link: { url: string; expiresAt: string }
   mfa_code: {
@@ -48,7 +49,7 @@ export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
     html: paragraphs(
       'Confirm that this address is yours to activate your account.',
       button('Verify my email address'),
-      'This link expires on {{expiresAt}}. If you did not sign up, ignore this email.'
+      'This link expires on {{expiresAt}}. If you did not sign up, do not click it and ignore this email: someone else used your address.'
     ),
   }),
   sign_up_existing_account: defineTemplate({
@@ -88,6 +89,15 @@ export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
       'Confirm that this address is yours to make it the address of your account.',
       button('Confirm my new address'),
       'This link expires on {{expiresAt}}. If you did not ask for it, ignore this email.'
+    ),
+  }),
+  email_change_requested: defineTemplate({
+    name: 'auth.email_change_requested',
+    schema: z.object({ newEmail: z.string() }),
+    subject: 'A change of your email address was requested',
+    html: paragraphs(
+      'Someone asked to change the address of your account to {{newEmail}}. The change is made once the new address is confirmed.',
+      'If it was not you, reset your password now and contact us.'
     ),
   }),
   email_changed: defineTemplate({
@@ -182,6 +192,7 @@ const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
         : { resetUrl: message.resetUrl }
     case 'password_changed':
       return {}
+    case 'email_change_requested':
     case 'email_changed':
       return { newEmail: message.newEmail }
     case 'mfa_code':

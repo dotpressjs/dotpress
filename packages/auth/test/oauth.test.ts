@@ -387,3 +387,42 @@ describe('createAuth() with oauth', () => {
     )
   })
 })
+
+describe('provider tokens', () => {
+  it('opens the tokens of an identity, and only on its own row', async () => {
+    const app = await setup({}, { storeTokens: true })
+    await flow(app, GRACE)
+    await flow(app, { subject: 'h-1', email: 'hopper@example.com' })
+    const [grace, hopper] = await Promise.all(
+      ['g-1', 'h-1'].map((subject) =>
+        app.dataProvider.identities.find({ provider: 'idp', subject })
+      )
+    )
+
+    expect(
+      await app.auth.oauth!.identities.tokens({
+        userId: grace!.userId,
+        identityId: grace!.id,
+      })
+    ).toMatchObject({ accessToken: expect.any(String) })
+
+    // Sealed tokens copied to the row of another identity do not open.
+    await app.dataProvider.identities.update(hopper!.id, {
+      lastUsedAt: new Date(),
+      email: 'hopper@example.com',
+      tokens: grace!.tokens,
+    })
+    expect(
+      await app.auth.oauth!.identities.tokens({
+        userId: hopper!.userId,
+        identityId: hopper!.id,
+      })
+    ).toBeUndefined()
+    await expect(
+      app.auth.oauth!.identities.tokens({
+        userId: hopper!.userId,
+        identityId: grace!.id,
+      })
+    ).rejects.toMatchObject({ code: 'IDENTITY_NOT_FOUND' })
+  })
+})

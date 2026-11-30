@@ -137,6 +137,7 @@ export type {
   MfaRequirement,
   MfaStore,
   NewMfaFactor,
+  SmsNumberFilter,
   TotpOptions,
   TrustedDevice,
   TrustedDeviceStore,

@@ -35,6 +35,15 @@ export const mfaFeature: AuthFeature<ResolvedMfaOptions> = {
       )
     }
     needsPeek('mfa', settings)
+    const limits = settings.rateLimits
+    if (
+      limits?.mfa.verify.some((limit) => limit.count === 'failures') &&
+      typeof limits.store.peek !== 'function'
+    ) {
+      throw new TypeError(
+        'createAuth(): mfa counts wrong codes with rateLimits.mfa.verify (count: "failures"), which needs a store with a peek() method: set rateLimits.mfa.verify with count: "attempts", or use a store with peek().'
+      )
+    }
     return mfa
   },
   stores: (mfa) => [

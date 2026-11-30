@@ -131,6 +131,8 @@ export interface FakeSamlResponseInput {
   signResponse?: boolean
   /** Signs with a key whose certificate is not `certificate`. */
   signWithOtherKey?: boolean
+  /** Signs and digests with SHA-1 instead of SHA-256. */
+  sha1?: boolean
   /** `StatusCode` of the response. Defaults to `Success`. */
   status?: string
 }
@@ -201,11 +203,14 @@ const attributeIn = (xml: string, name: string): string | undefined => {
 const signXml = (
   xml: string,
   element: 'Assertion' | 'Response',
-  privateKey: string
+  privateKey: string,
+  sha1 = false
 ): string => {
   const signer = new SignedXml({
     privateKey,
-    signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
+    signatureAlgorithm: sha1
+      ? 'http://www.w3.org/2000/09/xmldsig#rsa-sha1'
+      : 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256',
     canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#',
   })
   const xpath =
@@ -218,7 +223,9 @@ const signXml = (
       'http://www.w3.org/2000/09/xmldsig#enveloped-signature',
       'http://www.w3.org/2001/10/xml-exc-c14n#',
     ],
-    digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256',
+    digestAlgorithm: sha1
+      ? 'http://www.w3.org/2000/09/xmldsig#sha1'
+      : 'http://www.w3.org/2001/04/xmlenc#sha256',
   })
   signer.computeSignature(xml, {
     prefix: 'ds',
@@ -325,9 +332,11 @@ export const createFakeSamlIdp = (
         ? otherKeys.privateKey
         : keys.privateKey
       if (input.signAssertion ?? true) {
-        xml = signXml(xml, 'Assertion', privateKey)
+        xml = signXml(xml, 'Assertion', privateKey, input.sha1)
       }
-      if (input.signResponse) xml = signXml(xml, 'Response', privateKey)
+      if (input.signResponse) {
+        xml = signXml(xml, 'Response', privateKey, input.sha1)
+      }
       return new URLSearchParams({
         SAMLResponse: Buffer.from(xml, 'utf8').toString('base64'),
       })

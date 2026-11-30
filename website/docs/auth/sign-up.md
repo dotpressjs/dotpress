@@ -31,15 +31,19 @@ The address is trimmed and lowercased before it reaches the data provider.
 
 ## Existing addresses
 
-The address of an existing account gets the same answer, `202`, in a comparable time: nothing is written, and its owner receives a `sign_up_existing_account` message instead, with a password reset link when `passwordReset` is on. A sign-up form never reveals which addresses have an account.
+Without `autoLogin`, the address of an existing account gets the same answer, `202`, in a comparable time: nothing is written, and its owner receives a `sign_up_existing_account` message instead, with a password reset link when `passwordReset` is on. The answer does not tell which addresses have an account.
 
 An address of a domain that logs in with its IdP ([SSO enforcement](./sso#discovery-and-enforcement)) answers `403 SSO_REQUIRED`, with `data.connectionId`.
 
 ## Starting a session
 
-`signUp.autoLogin` (default: `true`, unless `emailVerification.required`) starts a session at sign-up: the answer is the one of a login, `200 { status: 'authenticated', userId, accessToken, … }`, with `mode: 'cookie'` too. An existing address still gets `202`.
+`signUp.autoLogin` starts a session at sign-up: the answer is the one of a login, `200 { status: 'authenticated', userId, accessToken, … }`, with `mode: 'cookie'` too. It defaults to `true` without `emailVerification`, and to `false` with it; `createAuth()` refuses it with `emailVerification.required`.
 
-With `emailVerification.required`, the session starts once the email is verified: see `emailVerification.autoLogin` in [Email verification](./email-verification).
+:::warning autoLogin reveals the accounts
+With `autoLogin`, a new address gets `200` and a session, an existing one `202`: the answer tells whether an address has an account. Leave it off when the list of your users must stay private.
+:::
+
+With `emailVerification`, the session starts once the email is verified: see `emailVerification.autoLogin` in [Email verification](./email-verification). The verification revokes the sessions opened before it.
 
 ## Invitations and consents
 
@@ -57,11 +61,17 @@ users: {
 }
 ```
 
-`mode: 'invite_only'` documents that the sign-up needs an invitation, a field of `schema`; checking it is the job of `users.create()`. `mode: 'closed'` answers `403 SIGN_UP_DISABLED`.
+`users.create()` throws when another account uses the address, whatever its case: put a unique, case-insensitive constraint on the column.
 
-## Rate limit
+`mode: 'invite_only'` documents that the sign-up needs an invitation, a field of `schema`; checking it is the job of `users.create()`. `mode: 'closed'` answers `403 SIGN_UP_DISABLED`, and closes the sign-up by [magic link](./magic-link#sign-up-by-link) and by [social login](./oauth) too.
 
-5 sign-ups per hour per IP address (`rateLimits.signUp.ip`), then `429 TOO_MANY_REQUESTS` with `Retry-After`.
+## Cookie mode
+
+With `mode: 'cookie'`, a request from an untrusted origin answers `403 CROSS_ORIGIN_REQUEST`: another site cannot open a session of its own in the browser of the user. See [CSRF](./cookies#protection-against-cross-site-request-forgery).
+
+## Rate limits
+
+5 sign-ups per hour per IP address (`rateLimits.signUp.ip`), and 3 per hour per address (`rateLimits.signUp.email`), then `429 TOO_MANY_REQUESTS` with `Retry-After`.
 
 ## Service
 

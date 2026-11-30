@@ -1,7 +1,11 @@
+import type { RateLimitStore } from '@dotpress/core'
 import type { HandoffService } from '../accounts/handoff.js'
 import { completeLogin, type LoginResult } from '../accounts/login.js'
 import {
   allowedRedirect,
+  assertNoSsoEnforcement,
+  claimUnverifiedAccount,
+  isCodeChallenge,
   normalizeEmail,
   NO_REQUEST,
   type AccountsKit,
@@ -10,13 +14,22 @@ import { AuthError } from '../core/errors.js'
 import type { RecordEvent } from '../core/events.js'
 import { keepsLoginMethod } from '../core/login-methods.js'
 import type { SecretBox } from '../core/secrets.js'
-import type { DataProvider, RequestMeta } from '../types.js'
+import type {
+  DataProvider,
+  RequestMeta,
+  ResolvedAuthOptions,
+} from '../types.js'
 import type {
   OAuthFeature,
   OAuthFlowSecrets,
   OAuthProfile,
+  OAuthProviderTokens,
   StoredIdentity,
 } from './types.js'
+
+/** Context of the sealed provider tokens: they open on their identity only. */
+const tokensContext = (provider: string, subject: string) =>
+  `oauth.tokens:${provider}:${subject}`
 
 /** Lifetime of a flow, between its start and its callback. */
 export const OAUTH_STATE_TTL = 10 * 60
@@ -43,7 +56,9 @@ export interface OAuthService {
   /**
    * Starts a flow: the authorization URL of the provider, and the sealed
    * `state` to keep in a cookie until the callback. `redirectTo` must be
-   * accepted by `redirects.allowed` (else the first allowed URL).
+   * accepted by `redirects.allowed` (else the first allowed URL). Throws
+   * `CODE_CHALLENGE_REQUIRED` in `mode: 'body'` without the `codeChallenge`
+   * that `handoff.pkce` asks, or with an invalid one.
    */
   start(input: {
     provider: string
@@ -55,9 +70,9 @@ export interface OAuthService {
     linkUserId?: string
   }): Promise<{ url: URL; state: string }>
   /**
-   * Ends a flow with the callback parameters and the sealed `state`.
-   * Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or an
-   * `OAuthCallbackError` carrying the `redirectTo` of the flow.
+   * Ends a flow with the callback parameters and the sealed `state`, once
+   * per flow. Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or
+   * an `OAuthCallbackError` carrying the `redirectTo` of the flow.
    */
   callback(input: {
     provider: string
@@ -79,6 +94,15 @@ export interface OAuthService {
       identityId: string
       meta?: RequestMeta
     }): Promise<void>
+    /**
+     * The tokens of the provider kept for an identity (`storeTokens`),
+     * decrypted: `undefined` without tokens, or when they no longer open
+     * (key removed from `secrets.keys`). Throws `IDENTITY_NOT_FOUND`.
+     */
+    tokens(input: {
+      userId: string
+      identityId: string
+    }): Promise<OAuthProviderTokens | undefined>
   }
 }
 
@@ -100,8 +124,42 @@ export interface OAuthKit {
   readonly handoff: HandoffService | undefined
 }
 
+/**
+ * Throws `CODE_CHALLENGE_REQUIRED` when a flow that ends with a handoff
+ * code lacks the PKCE `codeChallenge` that `handoff.pkce` asks, or has an
+ * invalid one: checked before the redirect to the provider.
+ */
+export const assertHandoffChallenge = (
+  settings: Pick<ResolvedAuthOptions, 'handoff'>,
+  codeChallenge: string | undefined
+) => {
+  if (
+    codeChallenge === undefined
+      ? settings.handoff?.pkce === 'required'
+      : !isCodeChallenge(codeChallenge)
+  ) {
+    throw new AuthError('CODE_CHALLENGE_REQUIRED')
+  }
+}
+
+/**
+ * Marks the state of a flow as used until it expires: `false` when it
+ * was already used (a replayed callback). Without store, `true`.
+ */
+export const consumeFlowState = async (
+  store: RateLimitStore | undefined,
+  key: string,
+  expiresAt: number
+) => {
+  if (!store) return true
+  const ttl = Math.max(1, Math.ceil(expiresAt - Date.now() / 1000))
+  return (await store.increment(key, ttl)).count === 1
+}
+
 /** What the state cookie keeps. */
 interface FlowState {
+  /** Random ID of the flow: its callback is accepted once. */
+  id: string
   provider: string
   mode: OAuthMode
   redirectTo: string
@@ -125,6 +183,7 @@ const isFlowState = (value: unknown): value is FlowState => {
   const state = value as Record<string, unknown>
   const secrets = state.secrets as Record<string, unknown> | undefined
   return (
+    typeof state.id === 'string' &&
     typeof state.provider === 'string' &&
     (state.mode === 'cookie' || state.mode === 'body') &&
     typeof state.redirectTo === 'string' &&
@@ -153,7 +212,10 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
   }
 
   const readState = async (sealed: string | undefined, provider: string) => {
-    const opened = sealed === undefined ? undefined : await secrets.open(sealed)
+    const opened =
+      sealed === undefined
+        ? undefined
+        : await secrets.open(sealed, 'oauth.state')
     let state: unknown
     try {
       state = opened === undefined ? undefined : JSON.parse(opened)
@@ -163,16 +225,24 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     if (
       !isFlowState(state) ||
       state.provider !== provider ||
-      state.expiresAt <= Date.now() / 1000
+      state.expiresAt <= Date.now() / 1000 ||
+      !(await consumeFlowState(
+        settings.rateLimits?.store,
+        `oauth-state:${state.id}`,
+        state.expiresAt
+      ))
     ) {
       throw new AuthError('OAUTH_STATE_INVALID')
     }
     return state
   }
 
-  const sealTokens = async (profile: OAuthProfile) =>
+  const sealTokens = async (providerId: string, profile: OAuthProfile) =>
     options.storeTokens
-      ? await secrets.seal(JSON.stringify(profile.tokens))
+      ? await secrets.seal(
+          JSON.stringify(profile.tokens),
+          tokensContext(providerId, profile.subject)
+        )
       : undefined
 
   /** Links a provider account to a user. */
@@ -186,7 +256,7 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       provider: input.provider,
       subject: input.profile.subject,
       email: input.profile.email ?? null,
-      tokens: (await sealTokens(input.profile)) ?? null,
+      tokens: (await sealTokens(input.provider, input.profile)) ?? null,
     })
     if (created === 'taken') throw new AuthError('IDENTITY_ALREADY_LINKED')
     await record({
@@ -204,7 +274,7 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     profile: OAuthProfile,
     meta: RequestMeta
   ) => {
-    const tokens = await sealTokens(profile)
+    const tokens = await sealTokens(providerId, profile)
     return run({ meta }, async (provider, record) => {
       const identity = await provider.identities!.find({
         provider: providerId,
@@ -221,11 +291,16 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       if (!profile.email || !profile.emailVerified) {
         throw new AuthError('OAUTH_EMAIL_NOT_VERIFIED')
       }
+      // Neither a link nor a sign-up for an address that logs in with SSO.
+      await assertNoSsoEnforcement(settings, profile.email)
       const account = await provider.users!.findByEmail!(profile.email)
       if (account) {
         if (options.linking !== 'verified_email') {
           throw new AuthError('ACCOUNT_LINK_REQUIRED')
         }
+        // The provider proved the address: an unverified account loses
+        // what was set before (a password, sessions of a pre-hijacker).
+        await claimUnverifiedAccount(accounts, provider, record, account)
         await link(provider, record, {
           userId: account.userId,
           provider: providerId,
@@ -272,12 +347,16 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       const redirectTo =
         allowedRedirect(settings.redirects, input.redirectTo) ??
         settings.redirects[0]!.href
+      if (input.mode === 'body') {
+        assertHandoffChallenge(settings, input.codeChallenge)
+      }
       const flow = feature.createSecrets()
       const state: FlowState = {
+        id: crypto.randomUUID(),
         provider: input.provider,
         mode: input.mode,
         redirectTo,
-        codeChallenge: input.codeChallenge,
+        codeChallenge: input.mode === 'body' ? input.codeChallenge : undefined,
         linkUserId: input.linkUserId,
         secrets: flow,
         expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL,
@@ -287,7 +366,10 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
         redirectUri: redirectUri(input.provider),
         secrets: flow,
       })
-      return { url, state: await secrets.seal(JSON.stringify(state)) }
+      return {
+        url,
+        state: await secrets.seal(JSON.stringify(state), 'oauth.state'),
+      }
     },
 
     async callback(input) {
@@ -367,6 +449,21 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
         (await settings.dataProvider.identities!.listByUser(userId)).map(
           infoOf
         ),
+
+      async tokens({ userId, identityId }) {
+        const identity = (
+          await settings.dataProvider.identities!.listByUser(userId)
+        ).find((item) => item.id === identityId)
+        if (!identity) throw new AuthError('IDENTITY_NOT_FOUND')
+        if (identity.tokens === null) return undefined
+        const opened = await secrets.open(
+          identity.tokens,
+          tokensContext(identity.provider, identity.subject)
+        )
+        return opened === undefined
+          ? undefined
+          : (JSON.parse(opened) as OAuthProviderTokens)
+      },
 
       async unlink({ userId, identityId, meta }) {
         await run({ meta }, async (provider, record) => {

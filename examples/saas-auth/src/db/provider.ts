@@ -332,12 +332,12 @@ export const createSqlDataProvider = (db: Database): DataProvider => {
           ) !== undefined
       ),
 
-    // On every authenticated request: becomes ctx.user. A disabled account
-    // has no user: its access tokens stop working.
+    // On every authenticated request: becomes ctx.user. A suspended or
+    // disabled account has no user: its access tokens stop working.
     findUserById: (userId) =>
       db.run(() => {
         const row = findUser(userId)
-        return row && row.status !== 'disabled'
+        return row && row.status !== 'disabled' && row.status !== 'suspended'
           ? { id: row.id, email: row.email, roles: [row.role] }
           : undefined
       }),
@@ -356,12 +356,15 @@ export const createSqlDataProvider = (db: Database): DataProvider => {
         )
       }),
 
-    updatePasswordHash: (userId, passwordHash) =>
+    // Compare-and-set: a password reset or change made since the login
+    // checked the previous hash is kept.
+    updatePasswordHash: (userId, passwordHash, previousHash) =>
       db.run(() => {
         db.write(
-          'UPDATE users SET password_hash = ? WHERE id = ?',
+          'UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?',
           passwordHash,
-          userId
+          userId,
+          previousHash
         )
       }),
 
@@ -695,13 +698,15 @@ export const createSqlDataProvider = (db: Database): DataProvider => {
         ),
 
       // `codeHashes` are the hashes of one code under each secret key.
-      // Of two parallel uses of a code, one updates the row.
+      // Of two parallel uses of a code, one updates the row: the outer
+      // UPDATE checks `used_at` again, as databases that do not serialize
+      // the statements (PostgreSQL in READ COMMITTED) require.
       useRecoveryCode: (userId, codeHashes, at) =>
         db.run(() =>
           db.atomic(() => {
             const used = db.write(
               `UPDATE mfa_recovery_codes SET used_at = ?
-               WHERE id = (
+               WHERE used_at IS NULL AND id = (
                  SELECT id FROM mfa_recovery_codes
                  WHERE user_id = ? AND used_at IS NULL
                    AND code_hash IN (SELECT value FROM json_each(?))

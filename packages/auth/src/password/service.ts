@@ -19,8 +19,9 @@ export interface PasswordService {
    * Verifies a password against a hash of the active hasher or of a legacy
    * one. Without a hash of a known format (unknown user, account without
    * password), it compares the password with a dummy hash and returns
-   * `false`: the answer takes the same time, and does not reveal whether
-   * the account exists.
+   * `false`. Each case runs the same number of hash verifications: the
+   * answer takes the same time, and does not reveal whether the account
+   * exists.
    */
   verify(password: string, hash: string | null | undefined): Promise<boolean>
   /**
@@ -78,15 +79,20 @@ export const createPasswordService = (
     hash: (password) => hasher.hash(normalizePassword(password)),
 
     async verify(password, hash) {
+      const normalized = normalizePassword(password)
+      // A password changed by its normalization is also checked as typed:
+      // hashes of passwords stored before their normalization.
+      const raw = normalized !== password
       const owner = typeof hash === 'string' ? ownerOf(hash) : undefined
       if (!owner || typeof hash !== 'string') {
-        await hasher.verify(password, await getDummyHash())
+        const dummy = await getDummyHash()
+        await hasher.verify(normalized, dummy)
+        if (raw) await hasher.verify(password, dummy)
         return false
       }
-      const normalized = normalizePassword(password)
-      if (await owner.verify(normalized, hash)) return true
-      // Hashes of passwords stored before their normalization.
-      return normalized !== password && owner.verify(password, hash)
+      const matches = await owner.verify(normalized, hash)
+      const matchesRaw = raw && (await owner.verify(password, hash))
+      return matches || matchesRaw
     },
 
     needsRehash(hash) {

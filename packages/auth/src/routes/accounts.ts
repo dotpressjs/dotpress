@@ -1,4 +1,8 @@
-import type { DotpressResponse, RouteGroup } from '@dotpress/core'
+import type {
+  DotpressRequest,
+  DotpressResponse,
+  RouteGroup,
+} from '@dotpress/core'
 import type * as z from 'zod'
 import {
   allowedRedirect,
@@ -20,12 +24,14 @@ import {
 } from '../middlewares.js'
 import type { ResolvedRateLimit, ResolvedRateLimits } from '../types.js'
 import {
+  CROSS_ORIGIN_RESPONSE,
   ROUTE_META,
   bodyTokens,
-  clientIp,
   issuedExpiration,
   loginAnswer,
   loginResponse,
+  rateLimitIp,
+  refuseCrossOriginCookieMode,
   requestMeta,
   trustedDeviceTokenOf,
   type RouteContext,
@@ -81,6 +87,16 @@ export const limitRequest = async (
   checks: readonly Check[]
 ) => countRequest(rateLimits, res, await countersFor(checks))
 
+/** Limit of the requests that check the token of a link, or a code. */
+const tokenCheck = (
+  settings: RouteContext['settings'],
+  req: DotpressRequest
+): Check => [
+  'token-checks:ip',
+  settings.rateLimits?.tokenChecks.ip ?? [],
+  rateLimitIp(req),
+]
+
 /** The fields of a session started by an account route. */
 const sessionFields = (zod: typeof z) => ({
   userId: zod.string().optional(),
@@ -109,7 +125,7 @@ export const registerSignUpRoute = (
       responses: {
         202: 'Accepted: a verification link, or a notice for an existing account, is sent. Same answer for every address.',
         400: `${WEAK_PASSWORD} Rejected by \`users.create()\` (\`SIGN_UP_REJECTED\`, \`data.reason\`).`,
-        403: 'Sign-up closed (`SIGN_UP_DISABLED`).',
+        403: `Sign-up closed (\`SIGN_UP_DISABLED\`). ${CROSS_ORIGIN_RESPONSE}`,
         429: TOO_MANY,
       },
     },
@@ -127,11 +143,23 @@ export const registerSignUpRoute = (
       }),
     }),
     handler: async ({ req, res, logger, requestId }) => {
+      const crossOrigin = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (crossOrigin) return crossOrigin
       if (settings.signUp!.mode === 'closed') {
         return authRouteError('SIGN_UP_DISABLED')
       }
       const limited = await limitRequest(settings.rateLimits, res, [
-        ['sign-up:ip', settings.rateLimits?.signUp.ip ?? [], clientIp(req)],
+        ['sign-up:ip', settings.rateLimits?.signUp.ip ?? [], rateLimitIp(req)],
+        // Each sign-up sends a message to the address.
+        [
+          'sign-up:email',
+          settings.rateLimits?.signUp.email ?? [],
+          normalizeEmail(req.body.email),
+        ],
       ])
       if (limited) return limited
 
@@ -181,7 +209,11 @@ export const registerVerifyEmailRoute = (
     meta: {
       ...ROUTE_META,
       summary: 'Verify an email address with the token of its link',
-      responses: { 400: INVALID_TOKEN, 429: TOO_MANY },
+      responses: {
+        400: INVALID_TOKEN,
+        403: CROSS_ORIGIN_RESPONSE,
+        429: TOO_MANY,
+      },
     },
     schema: (zod) => ({
       body: zod.object({
@@ -194,12 +226,14 @@ export const registerVerifyEmailRoute = (
       }),
     }),
     handler: async ({ req, res, requestId }) => {
+      const crossOrigin = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (crossOrigin) return crossOrigin
       const limited = await limitRequest(settings.rateLimits, res, [
-        [
-          'token-checks:ip',
-          settings.rateLimits?.tokenChecks.ip ?? [],
-          clientIp(req),
-        ],
+        tokenCheck(settings, req),
       ])
       if (limited) return limited
       try {
@@ -227,14 +261,18 @@ export const registerVerifyEmailRoute = (
 const emailRequestChecks = (
   settings: RouteContext['settings'],
   email: string,
-  ip: string
+  req: DotpressRequest
 ): Check[] => [
+  [
+    'email-requests:ip',
+    settings.rateLimits?.emailRequests.ip ?? [],
+    rateLimitIp(req),
+  ],
   [
     'email-requests:email',
     settings.rateLimits?.emailRequests.email ?? [],
     normalizeEmail(email),
   ],
-  ['email-requests:ip', settings.rateLimits?.emailRequests.ip ?? [], ip],
 ]
 
 /**
@@ -286,7 +324,7 @@ export const registerResendVerificationRoute = (
       const limited = await limitRequest(
         settings.rateLimits,
         res,
-        emailRequestChecks(settings, req.body.email, clientIp(req))
+        emailRequestChecks(settings, req.body.email, req)
       )
       if (limited) return limited
       await neutral(() =>
@@ -335,7 +373,7 @@ export const registerForgotPasswordRoute = (
       const limited = await limitRequest(
         settings.rateLimits,
         res,
-        emailRequestChecks(settings, req.body.email, clientIp(req))
+        emailRequestChecks(settings, req.body.email, req)
       )
       if (limited) return limited
       const refused = await neutral(() =>
@@ -372,7 +410,11 @@ export const registerResetPasswordRoute = (
     meta: {
       ...ROUTE_META,
       summary: 'Set a new password with the token of a reset link',
-      responses: { 400: `${INVALID_TOKEN} ${WEAK_PASSWORD}`, 429: TOO_MANY },
+      responses: {
+        400: `${INVALID_TOKEN} ${WEAK_PASSWORD}`,
+        403: CROSS_ORIGIN_RESPONSE,
+        429: TOO_MANY,
+      },
     },
     schema: (zod) => ({
       body: zod.object({
@@ -386,12 +428,14 @@ export const registerResetPasswordRoute = (
       }),
     }),
     handler: async ({ req, res, requestId }) => {
+      const crossOrigin = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (crossOrigin) return crossOrigin
       const limited = await limitRequest(settings.rateLimits, res, [
-        [
-          'token-checks:ip',
-          settings.rateLimits?.tokenChecks.ip ?? [],
-          clientIp(req),
-        ],
+        tokenCheck(settings, req),
       ])
       if (limited) return limited
       try {
@@ -416,6 +460,7 @@ export const registerResetPasswordRoute = (
     },
   })
 }
+
 const dateOf = (time: number | undefined) =>
   time === undefined ? undefined : new Date(time)
 
@@ -508,7 +553,7 @@ export const registerChangeEmailRoute = (
       summary: 'Send a confirmation link to a new email address',
       responses: {
         401: 'Wrong current password (`INVALID_PASSWORD`).',
-        403: 'Without `currentPassword`, an authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`); impersonation session (`IMPERSONATION_FORBIDDEN`).',
+        403: 'Without `currentPassword`, an authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`); impersonation session (`IMPERSONATION_FORBIDDEN`); the current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
         429: TOO_MANY,
         503: 'The link could not be sent (`PROVIDER_UNAVAILABLE`).',
       },
@@ -527,7 +572,7 @@ export const registerChangeEmailRoute = (
       const limited = await limitRequest(
         rateLimits,
         res,
-        emailRequestChecks(settings, newEmail, clientIp(req))
+        emailRequestChecks(settings, newEmail, req)
       )
       if (limited) return limited
 
@@ -594,6 +639,7 @@ export const registerConfirmEmailChangeRoute = (
       summary: 'Confirm a new email address with the token of its link',
       responses: {
         400: INVALID_TOKEN,
+        403: 'The current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
         409: 'Another account uses the address (`EMAIL_TAKEN`).',
         429: TOO_MANY,
       },
@@ -604,11 +650,7 @@ export const registerConfirmEmailChangeRoute = (
     }),
     handler: async ({ req, res, logger, requestId }) => {
       const limited = await limitRequest(settings.rateLimits, res, [
-        [
-          'token-checks:ip',
-          settings.rateLimits?.tokenChecks.ip ?? [],
-          clientIp(req),
-        ],
+        tokenCheck(settings, req),
       ])
       if (limited) return limited
       try {
@@ -681,7 +723,7 @@ export const registerRequestMagicLinkRoute = (
       const limited = await limitRequest(
         settings.rateLimits,
         res,
-        emailRequestChecks(settings, email, clientIp(req))
+        emailRequestChecks(settings, email, req)
       )
       if (limited) return limited
       const refused = await neutral(() =>
@@ -720,7 +762,7 @@ export const registerVerifyMagicLinkRoute = (
       responses: {
         400: `${INVALID_TOKEN} Missing or wrong \`codeVerifier\` (\`INVALID_CODE_VERIFIER\`). Rejected by \`users.create()\` (\`SIGN_UP_REJECTED\`).`,
         401: LOGIN_REJECTED,
-        403: LOGIN_REJECTED,
+        403: `${LOGIN_REJECTED} Sign-up closed (\`SIGN_UP_DISABLED\`). ${CROSS_ORIGIN_RESPONSE}`,
         429: TOO_MANY,
       },
     },
@@ -734,12 +776,14 @@ export const registerVerifyMagicLinkRoute = (
       response: loginResponse(zod as typeof z),
     }),
     handler: async ({ req, res, requestId }) => {
+      const crossOrigin = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (crossOrigin) return crossOrigin
       const limited = await limitRequest(settings.rateLimits, res, [
-        [
-          'token-checks:ip',
-          settings.rateLimits?.tokenChecks.ip ?? [],
-          clientIp(req),
-        ],
+        tokenCheck(settings, req),
       ])
       if (limited) return limited
       try {
@@ -778,7 +822,7 @@ export const registerExchangeHandoffRoute = (
       responses: {
         400: 'Unknown, expired or used code (`INVALID_TOKEN`). Missing or wrong `codeVerifier` (`INVALID_CODE_VERIFIER`).',
         401: LOGIN_REJECTED,
-        403: LOGIN_REJECTED,
+        403: `${LOGIN_REJECTED} ${CROSS_ORIGIN_RESPONSE}`,
         429: TOO_MANY,
       },
     },
@@ -792,12 +836,14 @@ export const registerExchangeHandoffRoute = (
       response: loginResponse(zod as typeof z),
     }),
     handler: async ({ req, res, requestId }) => {
+      const crossOrigin = await refuseCrossOriginCookieMode(
+        auth,
+        req,
+        req.body.mode
+      )
+      if (crossOrigin) return crossOrigin
       const limited = await limitRequest(settings.rateLimits, res, [
-        [
-          'token-checks:ip',
-          settings.rateLimits?.tokenChecks.ip ?? [],
-          clientIp(req),
-        ],
+        tokenCheck(settings, req),
       ])
       if (limited) return limited
       try {

@@ -78,7 +78,7 @@ Each execution environment keeps its own connections, and Lambda can run hundred
 
 ## Shared state
 
-Every execution environment is a separate instance: the state must be shared, as with several servers. Use a [shared store](/auth/passwords#a-shared-store) for the rate limits of the authentication (and the SAML assertions of [SSO](/auth/sso)), Redis or DynamoDB for the cache, and SQS for the events. See [Several instances](./node#several-instances).
+Every execution environment is a separate instance: the state must be shared, as with several servers. Use a [shared store](/auth/passwords#a-shared-store) for the rate limits of the authentication (and another one for the `replayStore` of SAML [SSO](/auth/sso#replays)), Redis or DynamoDB for the cache, and SQS for the events. See [Several instances](./node#several-instances).
 
 ## CORS
 

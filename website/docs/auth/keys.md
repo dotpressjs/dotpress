@@ -51,7 +51,7 @@ Configure the new pair alone, without `additionalPublicKeys`: every token of the
 
 ## The secrets keys
 
-The `secrets` setting holds the keys of the secrets that Dotpress encrypts or hashes before they reach the data provider: the TOTP secrets and the recovery codes of [MFA](./mfa), the provider tokens of the [social login](./oauth#provider-tokens), and the state cookies of the OAuth and SSO flows. `mfa.totp`, `mfa.recoveryCodes`, `oauth` and `sso` require it.
+The `secrets` setting holds the keys of the secrets that Dotpress encrypts or hashes before they reach the data provider: the TOTP secrets and the recovery codes of [MFA](./mfa), the provider tokens of the [social login](./oauth#provider-tokens), and the state cookies of the OAuth and SSO flows. `mfa.totp`, `mfa.recoveryCodes`, `oauth` and `sso` require it. An encrypted value is bound to its context (AES-GCM additional data): copied to another row, or used for another purpose, it does not decrypt.
 
 ```sh
 openssl rand -base64 32 # a key: 32 random bytes, base64 encoded

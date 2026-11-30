@@ -9,13 +9,14 @@ pnpm add oauth4webapi
 pnpm add @node-saml/node-saml # for SAML connections
 ```
 
-`sso` needs `secrets.keys` (the state of a flow is encrypted), `redirects.allowed` (the pages the flows end on), a replay store (`replayStore`, or the store of `rateLimits`), and the `identities` and `users.findAccount()` [stores](./data-provider#the-stores).
+`sso` needs `secrets.keys` (the state of a flow is encrypted), `redirects.allowed` (the pages the flows end on), the `identities`, `users.findAccount()`, `users.setPasswordHash()` and `users.markEmailVerified()` [stores](./data-provider#the-stores), and, with SAML, a `replayStore`.
 
 ## Setup
 
 ### Static connections
 
 ```ts
+import { createMemoryRateLimitStore } from '@dotpress/core'
 import { createSamlProtocol } from '@dotpress/auth/saml'
 import { createSso, ssoRejected } from '@dotpress/auth/sso'
 
@@ -40,13 +41,18 @@ createAuth({
         idpEntityId: 'http://adfs.globex.com/adfs/services/trust',
         idpSsoUrl: 'https://adfs.globex.com/adfs/ls/',
         idpCertificates: [process.env.GLOBEX_IDP_CERTIFICATE],
+        trustEmail: true, // the IdP verifies the addresses it sends
         enabled: true,
       },
     ],
     protocols: [createSamlProtocol()],
+    replayStore: createMemoryRateLimitStore(), // of @dotpress/core; a shared store with several instances
     resolveUser: async ({ connection, profile, existingUserId }) => {
       if (existingUserId) return { userId: existingUserId }
-      if (!profile.email) throw ssoRejected('EMAIL_MISSING')
+      // Trust an address only when the IdP verified it, in the domain of the connection.
+      const domain = { 'acme-okta': 'acme.com', 'globex-adfs': 'globex.com' }[connection.id]
+      if (!profile.email || !profile.emailVerified) throw ssoRejected('EMAIL_NOT_VERIFIED')
+      if (profile.email.split('@')[1] !== domain) throw ssoRejected('FOREIGN_DOMAIN')
       const user = await db.users.upsertMember(connection.id, profile.email)
       return { userId: user.id, created: user.created }
     },
@@ -68,6 +74,8 @@ createSso({
   },
   resolveUser,
   protocols: [createSamlProtocol()],
+  replayStore: redisStore,
+  fetch: safeFetch, // the tenants choose the issuers: see "Issuers chosen by the tenants"
 })
 ```
 
@@ -79,13 +87,13 @@ createSso({
 | `baseUrl` | — | Public URL of the auth routes, like `https://api.example.com/auth`: `https`, or `http` for `localhost` and `127.0.0.1` only; no query nor hash. The routes of a connection are under `<baseUrl>/sso/<connectionId>`. Required. |
 | `discover` | — | `(email) => Promise<{ connectionId, enforced } \| undefined>`: the connection of an address, usually by its domain, and its enforcement. Receives a trimmed, lowercase address. See [Discovery and enforcement](#discovery-and-enforcement). |
 | `trustIdpMfa` | `false` | A multi-factor authentication reported by the IdP counts as MFA. See [MFA of the IdP](#mfa-of-the-idp). |
-| `replayStore` | the store of `rateLimits` | A `RateLimitStore` that remembers the SAML assertions already used. Use a shared store with several instances. |
+| `replayStore` | — | A `RateLimitStore` that remembers the SAML assertions already used, each until its end. Required with `createSamlProtocol()`: a shared store with several instances, `createMemoryRateLimitStore()` for a single one. See [Replays](#replays). |
 | `protocols` | — | The protocols besides OpenID Connect: `[createSamlProtocol()]` for SAML connections. |
-| `fetch` | `fetch` | The fetch of the requests to the OpenID Connect IdPs: a proxy, the tests. |
+| `fetch` | `fetch` | The fetch of the requests to the OpenID Connect IdPs: a proxy, the tests, or a fetch restricted to public addresses when the tenants choose the issuers. |
 
 A connection id has 1 to 128 letters, digits, `_` and `-`, like `acme-okta`: it appears in the URLs. Only an `enabled` connection logs in; the others answer `SSO_NOT_CONFIGURED`, as an unknown id does.
 
-`createSso()` throws a `TypeError` for an invalid or unknown option, and checks the static connections at startup. A connection of `findConnection` is checked at each load: an unknown field, an invalid value or another `id` throw a `TypeError`. The errors name the fields, never their values. `createAuth()` throws without `secrets.keys`, `redirects.allowed`, or a replay store.
+`createSso()` throws a `TypeError` for an invalid or unknown option, and without `replayStore` when `protocols` has SAML; it checks the static connections at startup. A connection of `findConnection` is checked at each load: an unknown field, an invalid value or another `id` throw a `TypeError`. The errors name the fields, never their values. `createAuth()` throws without `secrets.keys` or `redirects.allowed`.
 
 ## Connections
 
@@ -102,7 +110,13 @@ A connection id has 1 to 128 letters, digits, `_` and `-`, like `acme-okta`: it 
 
 Register the redirect URI `<baseUrl>/sso/<id>/oidc/callback` at the IdP: `https://api.example.com/auth/sso/acme-okta/oidc/callback`.
 
-Every flow uses the authorization code with PKCE, a `state` and a `nonce`. The ID token comes from the token endpoint, and its signature (the JWKS of the issuer), issuer, audience, expiration and nonce are checked. The profile has the `sub` as subject, the `email` claim, verified with `email_verified`, and the `amr` claim for the [MFA of the IdP](#mfa-of-the-idp).
+Every flow uses the authorization code with PKCE, a `state` and a `nonce`. The ID token comes from the token endpoint, and its signature (the JWKS of the issuer), issuer, audience, expiration and nonce are checked. The profile has the `sub` as subject, the `email` claim, `emailVerified` only when the `email_verified` claim is `true`, and the `amr` claim for the [MFA of the IdP](#mfa-of-the-idp).
+
+The requests to the IdP (discovery, JWKS, token endpoint) follow no redirect, time out after 5 seconds and read 256 KiB at most; the `jwks_uri` must be `https`. The discovery documents and the key sets are cached 1 hour, for 100 issuers at most.
+
+#### Issuers chosen by the tenants
+
+With `findConnection`, the admins of a tenant may enter the `issuer`: the API then sends requests to an address of their choice. Give `createSso()` a `fetch` that refuses the private, loopback and link-local addresses (server-side request forgery), like `src/safe-fetch.ts` of the [SaaS authentication example](/examples/saas-auth), or a proxy that restricts the egress.
 
 ### SAML 2.0
 
@@ -116,6 +130,7 @@ Every flow uses the authorization code with PKCE, a `state` and a `nonce`. The I
 | `signRequests` | `false` | Signs the AuthnRequests, with the `signingKey` of `createSamlProtocol()`. |
 | `wantAssertionsSigned` | `true` | Requires a signed assertion; `false` also accepts an assertion covered by a signed response. |
 | `allowIdpInitiated` | `false` | Accepts the responses without AuthnRequest (IdP-initiated). See [IdP-initiated logins](#idp-initiated-logins). |
+| `trustEmail` | `false` | The IdP verifies the addresses it sends: the profile gets `emailVerified: true` with an email. |
 | `enabled` | — | Whether the connection logs in. |
 
 Give the IdP the URLs of the connection, or its metadata:
@@ -133,11 +148,11 @@ Give the IdP the URLs of the connection, or its metadata:
 | Field | Description |
 | --- | --- |
 | `connection` | The connection of the login. |
-| `profile` | The user at the IdP: `subject` (`sub`, or `NameID`), `email` (trimmed, lowercase), `emailVerified`, `name`, `attributes` (the claims of the ID token, or the SAML attributes), `mfa`. |
+| `profile` | The user at the IdP: `subject` (`sub`, or a persistent `NameID`), `email` (trimmed, lowercase), `emailVerified` (`email_verified` for OpenID Connect, `trustEmail` for SAML), `name`, `attributes` (the claims of the ID token, or the SAML attributes), `mfa`. |
 | `existingUserId` | The user already linked to this IdP account, if any. |
 | `provider` | The provider id of the identity: `sso:<connectionId>`. |
 
-It returns `{ userId, created? }`: the linked user, an account of the tenant with this address, or a new account (just-in-time provisioning), with `created: true` to record `user.signed_up`. The app creates the accounts itself, in its tenant, with its roles: the sign-up settings of the auth do not apply. It throws `ssoRejected(reason)` to refuse the login, answered `403 SSO_REJECTED` with `data.reason`:
+It returns `{ userId, created? }`: the linked user, an account of the tenant with this address, or a new account (just-in-time provisioning), with `created: true` to record `user.signed_up`. The app creates the accounts itself, in its tenant, with its roles: the sign-up settings of the auth do not apply. An existing account returned without this identity is claimed when it is unverified, as by a [magic link](./magic-link#unverified-accounts): its password is removed and its sessions are revoked (reason `account_claimed`). It throws `ssoRejected(reason)` to refuse the login, answered `403 SSO_REJECTED` with `data.reason`:
 
 ```ts
 import { ssoRejected } from '@dotpress/auth/sso'
@@ -145,7 +160,9 @@ import { ssoRejected } from '@dotpress/auth/sso'
 const resolveUser: SsoOptions['resolveUser'] = async ({ connection, profile, existingUserId }) => {
   const tenant = await db.tenants.findByConnection(connection.id)
   if (existingUserId) return { userId: existingUserId }
-  if (!profile.email?.endsWith(`@${tenant.domain}`)) throw ssoRejected('FOREIGN_DOMAIN')
+  if (!profile.email || !profile.emailVerified) throw ssoRejected('EMAIL_NOT_VERIFIED')
+  // A domain whose ownership the tenant proved (DNS record), never one it only typed.
+  if (profile.email.split('@')[1] !== tenant.verifiedDomain) throw ssoRejected('FOREIGN_DOMAIN')
   const member = await db.members.findByEmail(tenant.id, profile.email)
   if (member) return { userId: member.userId }
   if (!tenant.provisioning) throw ssoRejected('NOT_A_MEMBER')
@@ -154,7 +171,11 @@ const resolveUser: SsoOptions['resolveUser'] = async ({ connection, profile, exi
 }
 ```
 
-An IdP account links to one user. When `resolveUser` returns another user than the linked one, the identity moves to it; an IdP account already linked elsewhere answers `SSO_REJECTED` with the reason `IDENTITY_TAKEN`. Trust an address only for the domains the connection owns: an IdP vouches for its own users, not for any address.
+An IdP account links to one user. When `resolveUser` returns another user than the linked one, the identity moves to it; an IdP account already linked elsewhere answers `SSO_REJECTED` with the reason `IDENTITY_TAKEN`.
+
+:::warning Trust an address only for the domains the connection owns
+An IdP vouches for its own users, not for any address: the IdP of a tenant can send `ceo@other-company.com`. Match an existing account by its address only when the IdP verified it (`profile.emailVerified`) and its domain belongs to the tenant of the connection. When the tenants enter their own domains or IdPs, prove the ownership of each domain (a DNS record, an email to the domain) before trusting it: otherwise a tenant can claim the domain of another one, and log in to its accounts.
+:::
 
 ## Discovery and enforcement
 
@@ -172,7 +193,8 @@ if (connectionId) location.href = `${api}/auth/sso/${connectionId}/start?redirec
 A routing with `enforced: true` blocks the other ways in for its addresses:
 
 - A login with another method (password, magic link, passkey, OAuth…) is refused after its first factor with `403 SSO_REQUIRED` and `data.connectionId`, and records `login.failed` with the reason `sso_required` (`onLoginFailed` gets the `errorType` `sso_required`). Impersonations and `generateTokensForUser()` are not blocked.
-- The password reset, the magic link and the sign-up of such an address answer `403 SSO_REQUIRED`, instead of their neutral answer: the routing of a domain is public.
+- The password reset, the magic link and the sign-up of such an address answer `403 SSO_REQUIRED`, instead of their neutral answer: the routing of a domain is public. So do the email change to or from such an address, and the social login that would link or create its account.
+- The sessions opened before the enforcement go on, and their refreshes too: revoke them (`auth.revokeUserSessions(userId)`) when you enforce a domain.
 
 ## Login
 
@@ -184,9 +206,9 @@ A link to the start route begins the flow:
 
 | Route | Query or body | Answer |
 | --- | --- | --- |
-| `GET /auth/sso/:connectionId/start` | `?redirectTo&mode&codeChallenge` | `302` to the IdP. 30 per 15 minutes per IP (`rateLimits.sso.ip`). `404 SSO_NOT_CONFIGURED` for an unknown or disabled connection. |
-| `GET /auth/sso/:connectionId/oidc/callback` | The parameters of the IdP | A redirect to `redirectTo` |
-| `POST /auth/sso/:connectionId/saml/acs` | The form of the IdP (`SAMLResponse`) | A redirect to `redirectTo` |
+| `GET /auth/sso/:connectionId/start` | `?redirectTo&mode&codeChallenge` | `302` to the IdP. 30 per 15 minutes per IP (`rateLimits.sso.ip`). `404 SSO_NOT_CONFIGURED` for an unknown or disabled connection. With `mode=body` and `handoff.pkce: 'required'`, `400 CODE_CHALLENGE_REQUIRED` without a valid `codeChallenge`. |
+| `GET /auth/sso/:connectionId/oidc/callback` | The parameters of the IdP | A redirect to `redirectTo`. 30 per 15 minutes per IP (`rateLimits.sso.callbackIp`), then `429 TOO_MANY_REQUESTS`. |
+| `POST /auth/sso/:connectionId/saml/acs` | The form of the IdP (`SAMLResponse`) | A redirect to `redirectTo`, limited as the OpenID Connect callback |
 | `GET /auth/sso/:connectionId/saml/metadata` | — | The metadata of the service provider (`application/samlmetadata+xml`) |
 
 `redirectTo` must match `redirects.allowed`; otherwise the flow ends on the first allowed URL. A flow lasts 10 minutes. The callback redirects to `redirectTo` with:
@@ -194,11 +216,13 @@ A link to the start route begins the flow:
 - the auth cookies (`mode=cookie`);
 - `?challenge=<challengeToken>`: the user has a second factor, to verify with `POST /auth/mfa/verify` (see [MFA](./mfa));
 - `?code=<code>`: a [handoff code](./magic-link#handoff-codes) (`mode=body`), to exchange with `POST /auth/token`, with the PKCE verifier of `codeChallenge`;
-- `?error=<CODE>`: the flow failed, like `?error=SSO_REJECTED`. An invalid or expired state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
+- `?error=<CODE>`: the flow failed, like `?error=SSO_REJECTED`. An invalid, expired or already used state ends on the first allowed URL with `?error=OAUTH_STATE_INVALID`.
+
+The page that reads `?challenge=` or `?code=` removes it from the address bar (`history.replaceState()`).
 
 `mode` is `cookie` with the [cookie mode](./cookies), `body` with [`handoff`](./magic-link#handoff-codes); it defaults to `cookie` when both are on. Without either, the start route is not registered. The flow works as the [social login](./oauth#login) one.
 
-The session has the method `sso` and the `amr` `fed`. The account gate, `beforeSession` and [MFA](./mfa) apply as for a password login: a trusted device skips the second factor.
+The session has the method `sso` and the `amr` `fed`. The account gate, `beforeSession` and [MFA](./mfa) apply as for a password login. A [trusted device](./mfa#trusted-devices) skips the second factor of an OpenID Connect login; a SAML response is a cross-site POST, which the trusted device cookie does not follow: SAML logins ask the second factor.
 
 ### MFA of the IdP
 
@@ -228,13 +252,14 @@ A response is accepted when:
 
 - its status is `Success`, and its `Destination`, when present, is the ACS of the connection;
 - it answers the AuthnRequest of the flow (`InResponseTo`), or none for an allowed IdP-initiated login;
-- its assertion is signed (or covered by a signed response, with `wantAssertionsSigned: false`) with a certificate of `idpCertificates`, in SHA-256, and comes from `idpEntityId`, for the entity ID of the connection;
+- its assertion is signed (or covered by a signed response, with `wantAssertionsSigned: false`) with a certificate of `idpCertificates`, with signature and digest algorithms of SHA-256 or stronger (SHA-1 is refused), and comes from `idpEntityId`, for the entity ID of the connection;
 - a bearer subject confirmation targets the ACS and the request, within its validity, `clockSkew` tolerated;
-- its assertion was never used before.
+- its assertion was never used before;
+- its `NameID` is not transient: a transient `NameID` changes at each login, and cannot identify an account.
 
 Anything else answers `SSO_ASSERTION_INVALID`. Document type declarations are refused.
 
-The profile has the `NameID` as subject. The email is the `NameID` with the `emailAddress` format, or the `email`, `mail` or `emailaddress` claim attribute; it counts as verified, since the connection trusts its IdP. The name comes from `displayName` or `name`, or `givenName` and `sn`.
+The profile has the `NameID` as subject. The email is the `NameID` with the `emailAddress` format, or the `email`, `mail` or `emailaddress` claim attribute; it counts as verified (`emailVerified`) only with the `trustEmail` field of the connection, for an IdP that verifies the addresses it sends. The name comes from `displayName` or `name`, or `givenName` and `sn`.
 
 ### Certificate rotation
 
@@ -246,15 +271,15 @@ With `signRequests: true`, the AuthnRequests are signed with `signingKey`, and t
 
 ### IdP-initiated logins
 
-A login started from the portal of the IdP posts a response without AuthnRequest and without state cookie. Only a connection with `allowIdpInitiated: true` accepts it, and it ends on the first URL of `redirects.allowed`, in the cookie mode when it is on, with a handoff code otherwise. These responses cannot be tied to a browser: keep the option off unless a tenant needs it.
+A login started from the portal of the IdP posts a response without AuthnRequest and without state cookie. Only a connection with `allowIdpInitiated: true` accepts it, and it ends on the first URL of `redirects.allowed`, in the cookie mode when it is on, with a handoff code otherwise. A handoff code without `codeChallenge` needs `handoff.pkce: 'optional'`: with `'required'`, the response ends with `?error=CODE_CHALLENGE_REQUIRED`. These responses cannot be tied to a browser: keep the option off unless a tenant needs it.
 
 ### Replays
 
-Each assertion is accepted once: its ID is kept in the replay store until its end. With several instances, use a shared store (`replayStore`, or a shared `rateLimits.store`): see [A shared store](./passwords#a-shared-store).
+Each assertion is accepted once: its ID is kept in `replayStore` until its end. `createSso()` requires it with SAML, and does not fall back to `rateLimits.store`: a memory store evicts its oldest keys, and the counters of the rate limits could push the IDs out. With several instances, use a shared store: see [A shared store](./passwords#a-shared-store).
 
 ### Cookies
 
-The state cookie, `dotpress_sso_state` (`__Secure-dotpress_sso_state` with secure cookies), is encrypted with `secrets.keys`, `HttpOnly`, on the path of the refresh token cookie, valid 10 minutes and cleared by the callback. Its `SameSite` is `Lax` for OpenID Connect, and `None` (secure) for SAML, whose ACS receives a cross-site POST. A callback that sets the auth cookies answers `303`, so that the browser follows the SAML POST with a `GET`; the other redirects (`?code=`, `?challenge=`, `?error=`) answer `302`.
+The state cookie, `dotpress_sso_state` (`__Host-dotpress_sso_state` with secure cookies), is encrypted with `secrets.keys`, `HttpOnly`, on `Path=/`, valid 10 minutes, used once and cleared by the callback. Its `SameSite` is `Lax` for OpenID Connect, and `None` (secure) for SAML, whose ACS receives a cross-site POST. A callback that sets the auth cookies answers `303`, so that the browser follows the SAML POST with a `GET`; the other redirects (`?code=`, `?challenge=`, `?error=`) answer `302`.
 
 ## The identities
 
@@ -300,7 +325,9 @@ The callbacks carry the code in `?error=`; the other routes answer it.
 | Status | Code | When |
 | --- | --- | --- |
 | `404` | `SSO_NOT_CONFIGURED` | An unknown or disabled connection, or a callback of another protocol |
-| `400` | `OAUTH_STATE_INVALID` | A missing, expired or foreign state cookie |
+| `400` | `OAUTH_STATE_INVALID` | A missing, expired, already used or foreign state cookie |
+| `400` | `CODE_CHALLENGE_REQUIRED` | `mode=body` without `codeChallenge`, or an IdP-initiated response ending with a handoff code, with `handoff.pkce: 'required'` |
+| `429` | `TOO_MANY_REQUESTS` | Over `rateLimits.sso.ip` or `rateLimits.sso.callbackIp` |
 | `401` | `SSO_ASSERTION_INVALID` | An invalid answer of the IdP: signature, issuer, audience, expiration, request, replay… |
 | `403` | `SSO_REJECTED` | `ssoRejected(reason)` of `resolveUser`, or an IdP account linked to another user (`IDENTITY_TAKEN`), with `data.reason` |
 | `403` | `SSO_REQUIRED` | Another way in for an address of an enforced domain, with `data.connectionId` |

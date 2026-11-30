@@ -54,7 +54,7 @@ Then refresh before `expiresAt` with `POST /auth/refresh`: the cookies are renew
 | --- | --- | --- | --- |
 | Access token | `__Host-dotpress_access_token` | `/` | `HttpOnly`, `Secure`, `SameSite=Lax` |
 | Refresh token | `__Secure-dotpress_refresh_token` | the auth routes (`/auth`) | `HttpOnly`, `Secure`, `SameSite=Strict` |
-| Trusted device, with [`mfa.trustedDevices`](./mfa#trusted-devices) | `__Secure-dotpress_trusted_device` | the auth routes (`/auth`) | `HttpOnly`, `Secure`, `SameSite=Strict` |
+| Trusted device, with [`mfa.trustedDevices`](./mfa#trusted-devices) | `__Secure-dotpress_trusted_device` | the auth routes (`/auth`) | `HttpOnly`, `Secure`, `SameSite=Lax` (`None` with `refreshTokenSameSite: 'none'`) |
 
 - **The prefixes** protect the cookies: `__Host-` (secure, path `/`, no `domain`) prevents a subdomain or an insecure page from overwriting the cookie, `__Secure-` prevents an insecure page from overwriting it.
 - **The refresh token is only sent to the auth routes**, never to the rest of the API, and never with a navigation from another site (`SameSite=Strict`).
@@ -73,6 +73,7 @@ The browser attaches cookies to every request, including the ones that another s
 - Requests from the origin of the API are accepted, as well as requests without these headers (clients that are not browsers).
 - Requests from another origin, **including another subdomain of the same site**, are accepted only from **trusted origins**.
 - Otherwise, the access token cookie is ignored (the request is anonymous, and a warning is logged), and `/auth/refresh`, `/auth/restore` and `/auth/logout` answer `403 CROSS_ORIGIN_REQUEST`.
+- The routes that set the auth cookies refuse `mode: 'cookie'` from such an origin with `403 CROSS_ORIGIN_REQUEST`, so that another site cannot log the browser in to an account of its choice (login CSRF): `/auth/login`, `/auth/sign-up`, `/auth/email/verify`, `/auth/password/reset`, `/auth/magic-link/verify`, `/auth/token`, `/auth/mfa/verify`, `/auth/passkeys/login` and `/auth/step-up`.
 - `GET`, `HEAD` and `OPTIONS` requests are not checked: they must not change data. Never change data in a `GET` route.
 - Requests authenticated by the `Authorization` header are not checked: another site cannot set it.
 
@@ -102,7 +103,7 @@ A route of your app that reads the auth cookies itself applies the same check wi
 
 ## Redirect flows
 
-The flows that end on a page of the app after a redirect (OAuth, SSO) cannot return tokens in a body. In cookie mode, the API sets the cookies before it redirects. In body mode (mobile apps, SPAs without cookies), it redirects with a one-time [handoff code](./magic-link#handoff-codes), bound to the client by PKCE, which the client exchanges at `POST /auth/token`. Their start routes need one of the two: the cookie mode, or `handoff`. Their state cookies are described on the pages of [social login](./oauth#security) and [enterprise SSO](./sso#cookies).
+The flows that end on a page of the app after a redirect (OAuth, SSO) cannot return tokens in a body. In cookie mode, the API sets the cookies before it redirects. In body mode (mobile apps, SPAs without cookies), it redirects with a one-time [handoff code](./magic-link#handoff-codes), bound to the client by PKCE, which the client exchanges at `POST /auth/token`. Their start routes need one of the two: the cookie mode, or `handoff`. Their state cookies, `__Host-dotpress_oauth_state` and `__Host-dotpress_sso_state` on `Path=/` with secure cookies, are described on the pages of [social login](./oauth#security) and [enterprise SSO](./sso#cookies).
 
 The [magic link](./magic-link) needs neither: its page posts the token to the API, with `mode: 'cookie'` for the cookies.
 

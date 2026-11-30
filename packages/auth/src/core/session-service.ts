@@ -18,13 +18,30 @@ import type { TokenService } from './tokens.js'
 
 /**
  * Tokens a session may have started: they end with the sessions of the
- * user (`revokeAll()`). The links sent to the mailbox stay valid.
+ * user (`revokeAll()`), and with one of them (`revoke()`). The links sent
+ * to the mailbox stay valid.
  */
 const STARTED_BY_SESSIONS = [
   'email_change',
   'login_handoff',
   'mfa_challenge',
 ] as const satisfies readonly VerificationPurpose[]
+
+/**
+ * Invalidates the pending tokens of a user that a session may have
+ * started (email changes, handoff codes, MFA challenges): the tokens do
+ * not name their session, so every one of the user ends.
+ */
+export const invalidateStartedBySessions = async (
+  provider: DataProvider,
+  userId: string
+) => {
+  await provider.tokens?.invalidate({
+    userId,
+    purposes: STARTED_BY_SESSIONS,
+    at: new Date(),
+  })
+}
 
 /** A session to start, from a completed authentication. */
 export interface SessionInput extends TokenSubject {
@@ -48,7 +65,11 @@ export interface SessionService {
     provider: DataProvider,
     record: RecordEvent
   ): Promise<IssuedTokens>
-  /** Revokes one session, and records `session.revoked`. */
+  /**
+   * Revokes one session, and records `session.revoked`. But for `logout`
+   * and `impersonation_ended`, what the sessions of the user may have
+   * started is invalidated too (see `revokeAll()`).
+   */
   revoke(
     provider: DataProvider,
     record: RecordEvent,
@@ -169,6 +190,15 @@ export const createSessionService = (
       await provider.sessions?.revoke(sessionId, reason, new Date())
       await provider.revokeSessionTokens(sessionId)
       const owner = userId ?? stored?.userId
+      // The logout of the user, and the end of an impersonation, keep
+      // what the sessions of the user started.
+      if (
+        owner !== undefined &&
+        reason !== 'logout' &&
+        reason !== 'impersonation_ended'
+      ) {
+        await invalidateStartedBySessions(provider, owner)
+      }
       await record({
         type: 'session.revoked',
         ...(owner !== undefined && { userId: owner }),
@@ -197,11 +227,7 @@ export const createSessionService = (
         for (const id of revoked ?? []) await provider.revokeSessionTokens(id)
       }
       if (reason !== 'logout') {
-        await provider.tokens?.invalidate({
-          userId,
-          purposes: STARTED_BY_SESSIONS,
-          at: new Date(),
-        })
+        await invalidateStartedBySessions(provider, userId)
       }
       await record({
         type: 'session.revoked_all',

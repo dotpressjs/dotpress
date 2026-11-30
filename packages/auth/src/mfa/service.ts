@@ -296,6 +296,15 @@ export interface MfaServices {
   stepUp: StepUpService
   /** The user of a challenge; throws `INVALID_MFA_CHALLENGE`. */
   challengeUser(challengeToken: string): Promise<string>
+  /**
+   * The phone number that a code sent to the user goes to (`factorId`,
+   * else the primary factor), for the limits per number: `undefined` for
+   * a code by email.
+   */
+  smsNumber(
+    userId: string,
+    factorId: string | undefined
+  ): Promise<string | undefined>
 }
 
 /**
@@ -1014,5 +1023,6 @@ export const createMfaServices = (kit: MfaServicesKit): MfaServices => {
     stepUp,
     challengeUser: async (challengeToken) =>
       (await engine.findChallenge(challengeToken)).userId,
+    smsNumber: engine.smsNumber,
   }
 }

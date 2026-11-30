@@ -35,9 +35,10 @@ export interface AuthFeature<Resolved = unknown> {
   resolve(settings: ResolvedAuthOptions): Resolved | undefined
   /**
    * Methods of the data provider the feature calls, as paths from the
-   * provider: `findRefreshToken`, `users.create`…
+   * provider: `findRefreshToken`, `users.create`… `settings` gives the
+   * stores the provider defines, for the methods called when they are.
    */
-  stores(resolved: Resolved): readonly string[]
+  stores(resolved: Resolved, settings: ResolvedAuthOptions): readonly string[]
   /** Routes of the feature, by name of their `authPlugin({ routes })` toggle. */
   readonly routes: Readonly<Record<string, RegisterRoute>>
 }
@@ -92,7 +93,7 @@ export const resolveFeatures = (
     if (resolved === undefined) return []
 
     const missing = feature
-      .stores(resolved)
+      .stores(resolved, settings)
       .filter((path) => !hasMethod(provider, path))
     if (missing.length > 0) {
       const methods = missing.map((path) => `dataProvider.${path}()`).join(', ')

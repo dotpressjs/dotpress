@@ -24,10 +24,21 @@ const DEFAULT_LIMITS = {
     ip: { max: 10, window: 60 * 60 },
   },
   tokenChecks: { ip: { max: 10, window: 15 * 60 } },
-  stepUp: { user: { max: 10, window: 15 * 60, count: 'failures' } },
+  // Wrong codes and passwords, under a ceiling of attempts: a `failures`
+  // counter is read before the check and written after it, so parallel
+  // attempts can exceed it; the `attempts` counter is atomic.
+  stepUp: {
+    user: [
+      { max: 10, window: 15 * 60, count: 'failures' },
+      { max: 30, window: 15 * 60 },
+    ],
+  },
   mfa: {
     sendCode: { max: 5, window: 15 * 60 },
-    verify: { max: 10, window: 15 * 60, count: 'failures' },
+    verify: [
+      { max: 10, window: 15 * 60, count: 'failures' },
+      { max: 30, window: 15 * 60 },
+    ],
     enrollIp: { max: 10, window: 60 * 60 },
     phoneNumber: { max: 3, window: 60 * 60 },
   },

@@ -17,20 +17,22 @@ describe('secret box', () => {
   it('seals with the first key and opens with every key', async () => {
     const old = boxOf({ id: 'k1', key: key(1) })
     const sealed = await old.seal('seed', 'test')
-    expect(sealed).toMatch(/^v1\.k1\.[\w-]+\.[\w-]+$/)
+    expect(sealed).toMatch(/^v2\.k1\.[\w-]+\.[\w-]+$/)
     expect(await old.seal('seed', 'test')).not.toBe(sealed)
 
     const rotated = boxOf({ id: 'k2', key: key(2) }, { id: 'k1', key: key(1) })
     expect(await rotated.open(sealed, 'test')).toBe('seed')
-    expect(await rotated.seal('seed', 'test')).toMatch(/^v1\.k2\./)
+    expect(await rotated.seal('seed', 'test')).toMatch(/^v2\.k2\./)
     // Unknown key, tampered value, wrong format.
     expect(
       await boxOf({ id: 'k2', key: key(2) }).open(sealed, 'test')
     ).toBeUndefined()
     const [, , iv, data] = sealed.split('.')
     const flipped = `${data!.at(0) === 'A' ? 'B' : 'A'}${data!.slice(1)}`
-    expect(await old.open(`v1.k1.${iv}.${flipped}`, 'test')).toBeUndefined()
+    expect(await old.open(`v2.k1.${iv}.${flipped}`, 'test')).toBeUndefined()
     expect(await old.open('nope', 'test')).toBeUndefined()
+    // The format before the context: another tag, never opened.
+    expect(await old.open(`v1.k1.${iv}.${data}`, 'test')).toBeUndefined()
   })
 
   it('opens a value only with the context it was sealed with', async () => {

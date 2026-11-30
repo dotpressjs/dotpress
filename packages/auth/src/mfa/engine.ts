@@ -117,17 +117,19 @@ export const verifiedFactors = (factors: readonly MfaFactor[]) =>
 const isOffered = (mfa: ResolvedMfaOptions, factor: MfaFactor) =>
   mfa[factor.type] !== undefined
 
-/** Passkeys of a user, when the passkeys are on. */
-const passkeysOf = async (
-  settings: ResolvedAuthOptions,
-  userId: string,
-  provider: DataProvider = settings.dataProvider
-) =>
-  settings.passkeys && provider.passkeys ? provider.passkeys.list(userId) : []
+/**
+ * Passkeys of a user, from the store. They count also when the settings no
+ * longer have `passkeys` (fail closed): a user whose second factor is a
+ * passkey is then refused (`MFA_ENROLLMENT_REQUIRED`), or offered the
+ * recovery codes, not let in with one factor.
+ */
+const passkeysOf = async (userId: string, provider: DataProvider) =>
+  (await provider.passkeys?.list(userId)) ?? []
 
 /**
  * Whether a user has a second factor: a verified factor, also of a type
- * the settings no longer offer, or a passkey.
+ * the settings no longer offer, or a passkey, also when the settings no
+ * longer have `passkeys`.
  */
 export const hasSecondFactor = async (
   settings: ResolvedAuthOptions,
@@ -135,7 +137,7 @@ export const hasSecondFactor = async (
   provider: DataProvider = settings.dataProvider
 ) =>
   verifiedFactors((await provider.mfa?.listFactors(userId)) ?? []).length > 0 ||
-  (await passkeysOf(settings, userId, provider)).length > 0
+  (await passkeysOf(userId, provider)).length > 0
 
 /** Age of the second factor that allows managing the factors, in seconds. */
 export const MANAGE_FACTORS_MAX_AGE = 10 * 60
@@ -272,6 +274,15 @@ export interface MfaEngine {
   readonly gate: SecondFactorGate
   sendCode(input: SendCodeInput): Promise<{ factorId: string; expiresAt: Date }>
   /**
+   * The phone number that a code of `sendCode()` goes to (`factorId`, else
+   * the primary factor), for the limits per number: `undefined` for a code
+   * by email or an unknown factor.
+   */
+  smsNumber(
+    userId: string,
+    factorId: string | undefined
+  ): Promise<string | undefined>
+  /**
    * Checks a code of a second factor, in the step of `provider` (its use
    * is written there). `undefined` for a wrong code.
    */
@@ -313,6 +324,21 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
   const { settings, mfa, run, runWithMessages, secrets } = kit
   const store = () => settings.dataProvider.mfa!
 
+  /**
+   * The verified email or SMS factor that a code goes to: `factorId`, else
+   * the primary one.
+   */
+  const codeFactor = async (userId: string, factorId: string | undefined) => {
+    const factors = verifiedFactors(await store().listFactors(userId)).filter(
+      (factor) =>
+        (factor.type === 'email' || factor.type === 'sms') &&
+        isOffered(mfa, factor)
+    )
+    return factorId === undefined
+      ? (factors.find((item) => item.primary) ?? factors[0])
+      : factors.find((item) => item.id === factorId)
+  }
+
   /** Where a code goes: the address of the account, or the phone number. */
   const codeTarget = async (
     userId: string,
@@ -339,15 +365,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       }
       throw new AuthError('MFA_FACTOR_NOT_FOUND')
     }
-    const factors = verifiedFactors(await store().listFactors(userId)).filter(
-      (factor) =>
-        (factor.type === 'email' || factor.type === 'sms') &&
-        isOffered(mfa, factor)
-    )
-    const factor =
-      factorId === undefined
-        ? (factors.find((item) => item.primary) ?? factors[0])
-        : factors.find((item) => item.id === factorId)
+    const factor = await codeFactor(userId, factorId)
     if (!factor) throw new AuthError('MFA_FACTOR_NOT_FOUND')
     if (factor.type === 'sms') {
       return { channel: 'sms', to: factor.phoneNumber!, factorId: factor.id }
@@ -561,9 +579,10 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       if (factor.amr.includes('mfa')) return undefined
       const userId = factor.userId
       const verified = verifiedFactors(await store().listFactors(userId))
-      const passkeys = await passkeysOf(settings, userId)
-      // Every verified factor counts, also of a type the settings no
-      // longer offer: such a user is refused, not let in with one factor.
+      const passkeys = await passkeysOf(userId, settings.dataProvider)
+      // Every verified factor and passkey counts, also of a type the
+      // settings no longer offer: such a user is refused, not let in with
+      // one factor.
       const enrolled = verified.length > 0 || passkeys.length > 0
       if (!(await isRequired(input, enrolled))) return undefined
 
@@ -586,9 +605,13 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
       }
 
       const factors = verified.filter((item) => isOffered(mfa, item))
-      // A passkey that opened the login without user verification (else
-      // its amr has `mfa`) is not its own second factor.
-      const passkey = passkeys.length > 0 && factor.method !== 'passkey'
+      // A passkey is offered while the settings have `passkeys`, and not
+      // to the login it opened without user verification (else its amr
+      // has `mfa`): it is not its own second factor.
+      const passkey =
+        kit.passkeys !== undefined &&
+        passkeys.length > 0 &&
+        factor.method !== 'passkey'
       const accountEmail =
         !enrolled &&
         mfa.email !== undefined &&
@@ -646,7 +669,7 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
     if (
       !kit.passkeys ||
       firstOf(token.payload).method === 'passkey' ||
-      (await passkeysOf(settings, token.userId)).length === 0
+      (await passkeysOf(token.userId, settings.dataProvider)).length === 0
     ) {
       throw new AuthError('PASSKEY_NOT_FOUND')
     }
@@ -698,6 +721,12 @@ export const createMfaEngine = (kit: MfaKit): MfaEngine => {
   return {
     gate,
     sendCode,
+    smsNumber: async (userId, factorId) => {
+      const factor = await codeFactor(userId, factorId)
+      return factor?.type === 'sms'
+        ? (factor.phoneNumber ?? undefined)
+        : undefined
+    },
     checkCode,
     checkPasskey,
     findChallenge,

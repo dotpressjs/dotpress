@@ -50,6 +50,12 @@ const MESSAGES: AuthMessage[] = [
   },
   { type: 'password_changed', to: 'ada@example.com', userId: 'u1' },
   {
+    type: 'account_claimed',
+    to: 'ada@example.com',
+    userId: 'u1',
+    passwordRemoved: true,
+  },
+  {
     type: 'email_change',
     to: 'ada@lovelace.dev',
     userId: 'u1',
@@ -119,6 +125,21 @@ describe('createAuthMessages()', () => {
       }
     }
   )
+
+  it('tells the owner of a claimed account to choose a password when it was removed', async () => {
+    const { outbox, mailer } = setup()
+    const messages = createAuthMessages({ mailer })
+    const claimed = {
+      type: 'account_claimed',
+      to: 'ada@example.com',
+      userId: 'u1',
+    } as const
+
+    await messages.send({ ...claimed, passwordRemoved: true }, context)
+    expect(outbox.last()!.html).toContain('Forgot your password?')
+    await messages.send({ ...claimed, passwordRemoved: false }, context)
+    expect(outbox.last()!.html).not.toContain('Forgot your password?')
+  })
 
   it('renders the templates of the app, in the locale of the request', async () => {
     const { outbox, mailer } = setup()

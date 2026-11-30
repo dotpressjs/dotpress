@@ -1,6 +1,7 @@
 import { AuthError } from '../core/errors.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
+  assertCodeChallenge,
   assertNoSsoEnforcement,
   assertPassword,
   dummyLinkToken,
@@ -19,6 +20,13 @@ export interface SignUpInput {
   extra?: Record<string, unknown>
   /** Given to the links of the messages, when `redirects.allowed` accepts it. */
   redirectTo?: string
+  /**
+   * PKCE `codeChallenge` (S256) of the browser that signs up: its
+   * `codeVerifier` at `emailVerification.verify()` keeps the password.
+   * Without it, the verification link claims the account (the password is
+   * removed).
+   */
+  codeChallenge?: string
   meta?: RequestMeta
   locale?: string
 }
@@ -60,6 +68,7 @@ export const createSignUpService = (kit: AccountsKit): SignUpService => ({
     const { settings, passwords, runWithMessages, flow, link } = kit
     const signUp = settings.signUp!
     if (signUp.mode === 'closed') throw new AuthError('SIGN_UP_DISABLED')
+    assertCodeChallenge('signUp.register()', input.codeChallenge)
 
     const email = normalizeEmail(input.email)
     await assertNoSsoEnforcement(settings, email)
@@ -128,6 +137,7 @@ export const createSignUpService = (kit: AccountsKit): SignUpService => ({
             purpose: 'email_verification',
             userId: created.userId,
             identifier: email,
+            payload: { codeChallenge: input.codeChallenge },
             ttl: verification.ttl,
           })
           await outbox.add({

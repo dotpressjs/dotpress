@@ -14,7 +14,10 @@ import { AuthError } from './errors.js'
 import type { RecordEvent, RunStep, StepContext } from './events.js'
 import { ALGORITHM, verifyWithKeys, type ImportedKeys } from './keys.js'
 import { sha256 } from './secrets.js'
-import type { SessionService } from './session-service.js'
+import {
+  invalidateStartedBySessions,
+  type SessionService,
+} from './session-service.js'
 import { sessionClaimsOf, type SessionPolicy } from './sessions.js'
 import { ACCESS_TOKEN_TYPE, type TokenService } from './tokens.js'
 
@@ -85,6 +88,8 @@ export const createRefreshService = (
         // Tokens stored before sessions (V1): revoke every session of the user.
         await provider.revokeUserTokens(stored.userId)
       }
+      // What the stolen session may have started ends with it.
+      await invalidateStartedBySessions(provider, stored.userId)
       await record({
         type: 'session.token_reuse_detected',
         userId: stored.userId,
@@ -227,14 +232,22 @@ export const createRefreshService = (
       if (!stored) return undefined
       const sessionId = stored.sessionId || undefined
 
-      // Logging out every device requires a token that still works.
-      if (
-        scope === 'all' &&
-        (stored.revokedAt ||
+      // Logging out every device requires a token that still works, of a
+      // session of the user: an impersonation session (its record names
+      // the actor) cannot.
+      if (scope === 'all') {
+        if (
+          stored.revokedAt ||
           stored.isUsed ||
-          stored.expiresAt.getTime() <= Date.now())
-      ) {
-        return undefined
+          stored.expiresAt.getTime() <= Date.now()
+        ) {
+          return undefined
+        }
+        const session =
+          sessionId === undefined
+            ? undefined
+            : await settings.dataProvider.sessions?.find(sessionId)
+        if (session?.actor) throw new AuthError('IMPERSONATION_FORBIDDEN')
       }
 
       await run(context, (provider, record) =>

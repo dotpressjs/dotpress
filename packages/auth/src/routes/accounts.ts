@@ -135,6 +135,9 @@ export const registerSignUpRoute = (
         email: zod.email(),
         password: zod.string(),
         redirectTo: zod.string().optional(),
+        // Binds the verification link to this browser (`codeVerifier` at
+        // `/email/verify`).
+        codeChallenge: codeChallenge(zod as typeof z),
         mode: zod.enum(['body', 'cookie']).optional(),
       }),
       response: zod.object({
@@ -163,7 +166,14 @@ export const registerSignUpRoute = (
       ])
       if (limited) return limited
 
-      const { email, password, redirectTo, mode, ...extra } = req.body
+      const {
+        email,
+        password,
+        redirectTo,
+        mode,
+        codeChallenge: challenge,
+        ...extra
+      } = req.body
       try {
         const result = await signUp.register(
           {
@@ -171,6 +181,7 @@ export const registerSignUpRoute = (
             password,
             extra,
             redirectTo: allowedRedirect(settings.redirects, redirectTo),
+            codeChallenge: challenge,
             meta: requestMeta(req, requestId),
             locale: localeOf(req),
           },
@@ -209,6 +220,8 @@ export const registerVerifyEmailRoute = (
     meta: {
       ...ROUTE_META,
       summary: 'Verify an email address with the token of its link',
+      description:
+        'Without the `codeVerifier` of the `codeChallenge` sent at sign-up (or resend), the account is claimed by the owner of the address: its password and its credentials are removed (`passwordRemoved: true`), and a password reset sets a new one.',
       responses: {
         400: INVALID_TOKEN,
         403: CROSS_ORIGIN_RESPONSE,
@@ -218,14 +231,16 @@ export const registerVerifyEmailRoute = (
     schema: (zod) => ({
       body: zod.object({
         token: zod.string(),
+        codeVerifier: codeVerifier(zod as typeof z),
         mode: zod.enum(['body', 'cookie']).optional(),
       }),
       response: zod.object({
         status: zod.literal('verified'),
+        passwordRemoved: zod.literal(true).optional(),
         ...sessionFields(zod),
       }),
     }),
-    handler: async ({ req, res, requestId }) => {
+    handler: async ({ req, res, logger, requestId }) => {
       const crossOrigin = await refuseCrossOriginCookieMode(
         auth,
         req,
@@ -237,15 +252,24 @@ export const registerVerifyEmailRoute = (
       ])
       if (limited) return limited
       try {
-        const result = await verification.verify({
-          token: req.body.token,
-          meta: requestMeta(req, requestId),
-        })
-        if (!result.tokens) return { status: result.status }
+        const result = await verification.verify(
+          {
+            token: req.body.token,
+            codeVerifier: req.body.codeVerifier,
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+          },
+          { logger }
+        )
+        const claimed = result.passwordRemoved && {
+          passwordRemoved: true as const,
+        }
+        if (!result.tokens) return { status: result.status, ...claimed }
         const inCookies = req.body.mode === 'cookie' && cookies.enabled
         if (inCookies) auth.setAuthCookies(res, result.tokens)
         return {
           status: result.status,
+          ...claimed,
           userId: result.userId,
           ...bodyTokens(cookies, result.tokens, inCookies),
           ...issuedExpiration(result.tokens),
@@ -317,6 +341,7 @@ export const registerResendVerificationRoute = (
       body: zod.object({
         email: zod.email(),
         redirectTo: zod.string().optional(),
+        codeChallenge: codeChallenge(zod as typeof z),
       }),
       response: zod.object({ status: zod.literal('accepted') }),
     }),
@@ -335,6 +360,7 @@ export const registerResendVerificationRoute = (
               settings.redirects,
               req.body.redirectTo
             ),
+            codeChallenge: req.body.codeChallenge,
             meta: requestMeta(req, requestId),
             locale: localeOf(req),
           },
@@ -553,7 +579,7 @@ export const registerChangeEmailRoute = (
       summary: 'Send a confirmation link to a new email address',
       responses: {
         401: 'Wrong current password (`INVALID_PASSWORD`).',
-        403: 'Without `currentPassword`, an authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`); impersonation session (`IMPERSONATION_FORBIDDEN`); the current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
+        403: 'Without `currentPassword`, an authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`); a user with a second factor without one in the last 10 minutes (`MFA_REQUIRED`, `data.maxAgeSeconds`); impersonation session (`IMPERSONATION_FORBIDDEN`); the current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
         429: TOO_MANY,
         503: 'The link could not be sent (`PROVIDER_UNAVAILABLE`).',
       },
@@ -608,6 +634,7 @@ export const registerChangeEmailRoute = (
               settings.redirects,
               req.body.redirectTo
             ),
+            mfaVerifiedAt: dateOf(lastMfaVerification(auth)),
             meta: requestMeta(req, requestId, auth.clientId),
             locale: localeOf(req),
           },
@@ -775,7 +802,7 @@ export const registerVerifyMagicLinkRoute = (
       }),
       response: loginResponse(zod as typeof z),
     }),
-    handler: async ({ req, res, requestId }) => {
+    handler: async ({ req, res, logger, requestId }) => {
       const crossOrigin = await refuseCrossOriginCookieMode(
         auth,
         req,
@@ -787,16 +814,20 @@ export const registerVerifyMagicLinkRoute = (
       ])
       if (limited) return limited
       try {
-        const result = await magicLink.verify({
-          token: req.body.token,
-          codeVerifier: req.body.codeVerifier,
-          meta: requestMeta(req, requestId),
-          trustedDeviceToken: trustedDeviceTokenOf(
-            req,
-            cookies,
-            req.body.trustedDeviceToken
-          ),
-        })
+        const result = await magicLink.verify(
+          {
+            token: req.body.token,
+            codeVerifier: req.body.codeVerifier,
+            meta: requestMeta(req, requestId),
+            locale: localeOf(req),
+            trustedDeviceToken: trustedDeviceTokenOf(
+              req,
+              cookies,
+              req.body.trustedDeviceToken
+            ),
+          },
+          { logger }
+        )
         return loginAnswer({ auth, settings }, res, result, req.body.mode)
       } catch (error) {
         return routeErrorOf(error)

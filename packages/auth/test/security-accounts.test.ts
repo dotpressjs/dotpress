@@ -5,7 +5,8 @@ import { createTestApp } from '@dotpress/testing'
 import { decodeJwt } from 'jose'
 import jwt from 'jsonwebtoken'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createAnswerTiming } from '../src/accounts/shared.js'
+import { createAnswerTiming, NO_REQUEST } from '../src/accounts/shared.js'
+import { toBase64Url } from '../src/core/secrets.js'
 import { countAttempt, countersOf } from '../src/core/rate-limits.js'
 import {
   authPlugin,
@@ -21,10 +22,13 @@ import {
   createFakeOidcProvider,
   createMemoryDataProvider,
   createMessageOutbox,
+  createVirtualAuthenticator,
   type FakeOidcAuthorizeInput,
   type FakeOidcProvider,
   type MemoryDataProvider,
   type MemoryUser,
+  type VirtualCreationOptions,
+  type VirtualRequestOptions,
 } from '../src/testing/index.js'
 import { keys, newRefreshToken, plainHasher } from './support.js'
 
@@ -795,5 +799,485 @@ describe('Info: provider revocations end the access tokens at once', () => {
 
     await dataProvider.revokeUserTokens('u1')
     expect((await me(fetch, session.accessToken)).res.status).toBe(401)
+  })
+})
+
+/** A PKCE pair: a verifier, and its S256 challenge. */
+const pkcePair = async () => {
+  const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)))
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(verifier)
+  )
+  return { verifier, challenge: toBase64Url(new Uint8Array(digest)) }
+}
+
+const seedTrustedDevice = (dataProvider: MemoryDataProvider, userId: string) =>
+  dataProvider.trustedDevices.create({
+    userId,
+    tokenHash: `device-${userId}`,
+    label: 'Laptop',
+    expiresAt: new Date(Date.now() + 86_400_000),
+    meta: NO_REQUEST,
+  })
+
+/** Credentials of every kind, set by whoever has a session of the user. */
+const seedCredentials = async (
+  dataProvider: MemoryDataProvider,
+  userId: string
+) => {
+  await dataProvider.passkeys.create({
+    userId,
+    credentialId: `credential-${userId}`,
+    publicKey: 'key',
+    counter: 0,
+    transports: [],
+    deviceType: 'multiDevice',
+    backedUp: true,
+    name: 'Attacker key',
+    aaguid: '00000000-0000-0000-0000-000000000000',
+  })
+  await dataProvider.identities.create({
+    userId,
+    provider: 'idp',
+    subject: `subject-${userId}`,
+    email: 'attacker@evil.example',
+    tokens: null,
+  })
+  const { factorId } = await dataProvider.mfa.createFactor({
+    userId,
+    type: 'totp',
+    label: null,
+    secret: null,
+    phoneNumber: null,
+  })
+  await dataProvider.mfa.verifyFactor(factorId, new Date(), {
+    makePrimary: true,
+  })
+  await dataProvider.mfa.replaceRecoveryCodes(userId, ['k1.code'])
+  await seedTrustedDevice(dataProvider, userId)
+}
+
+const credentialsOf = async (
+  dataProvider: MemoryDataProvider,
+  userId: string
+) => ({
+  passkeys: (await dataProvider.passkeys.list(userId)).length,
+  identities: (await dataProvider.identities.listByUser(userId)).length,
+  factors: (await dataProvider.mfa.listFactors(userId)).length,
+  recoveryCodes: await dataProvider.mfa.countRecoveryCodes(userId),
+  trustedDevices: (await dataProvider.trustedDevices.list(userId)).length,
+})
+
+const NO_CREDENTIALS = {
+  passkeys: 0,
+  identities: 0,
+  factors: 0,
+  recoveryCodes: 0,
+  trustedDevices: 0,
+}
+
+const MFA = {
+  totp: { issuer: 'Notes' },
+  recoveryCodes: true,
+  trustedDevices: true,
+} as const
+
+describe('R1 a claim removes every credential set before the proof', () => {
+  it('a magic link removes the passkeys, identities, factors and devices (defaults)', async () => {
+    const { fetch, outbox, dataProvider } = await mk({
+      signUp: true,
+      magicLink: true,
+      mfa: MFA,
+    })
+    const attacker = (
+      await post(fetch, '/auth/sign-up', {
+        email: VICTIM,
+        password: ATTACKER_PW,
+      })
+    ).body
+    expect(attacker.status).toBe('authenticated')
+    await seedCredentials(dataProvider, attacker.userId!)
+
+    await post(fetch, '/auth/magic-link', { email: VICTIM })
+    const { token } = outbox.last('magic_link', VICTIM)!
+    const verified = await post(fetch, '/auth/magic-link/verify', { token })
+    // The factor of the attacker does not lock the owner out.
+    expect(verified.body.status).toBe('authenticated')
+    expect(await credentialsOf(dataProvider, attacker.userId!)).toEqual(
+      NO_CREDENTIALS
+    )
+    expect(outbox.last('account_claimed', VICTIM)).toMatchObject({
+      userId: attacker.userId,
+      passwordRemoved: true,
+    })
+  })
+
+  it('a passkey registered before the claim no longer logs in', async () => {
+    const rpId = 'app.example.com'
+    const origin = 'https://app.example.com'
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      magicLink: true,
+      passkeys: createPasskeys({ rpName: 'Notes', rpId, origins: [origin] }),
+    })
+    const attacker = (
+      await post(fetch, '/auth/sign-up', {
+        email: VICTIM,
+        password: ATTACKER_PW,
+      })
+    ).body
+    const authenticator = createVirtualAuthenticator({ rpId, origin })
+    const options = (
+      await post(
+        fetch,
+        '/auth/passkeys/registration/options',
+        {},
+        attacker.accessToken
+      )
+    ).body as unknown as {
+      challengeToken: string
+      options: VirtualCreationOptions
+    }
+    const registered = await post(
+      fetch,
+      '/auth/passkeys/registration',
+      {
+        challengeToken: options.challengeToken,
+        response: await authenticator.createCredential(options.options),
+        name: 'Attacker key',
+      },
+      attacker.accessToken
+    )
+    expect(registered.res.status).toBe(200)
+
+    await post(fetch, '/auth/magic-link', { email: VICTIM })
+    const { token } = outbox.last('magic_link', VICTIM)!
+    await post(fetch, '/auth/magic-link/verify', { token })
+
+    const loginOptions = (await post(fetch, '/auth/passkeys/login/options', {}))
+      .body as unknown as {
+      challengeToken: string
+      options: VirtualRequestOptions
+    }
+    const passkeyLogin = await post(fetch, '/auth/passkeys/login', {
+      challengeToken: loginOptions.challengeToken,
+      response: await authenticator.getAssertion(loginOptions.options),
+    })
+    expect(passkeyLogin.res.status).toBe(401)
+    expect(passkeyLogin.body.accessToken).toBeUndefined()
+  })
+
+  it('a password reset of an unverified account claims it, then sets the password', async () => {
+    const { fetch, outbox, dataProvider } = await mk({
+      signUp: true,
+      passwordReset: true,
+      mfa: MFA,
+    })
+    const attacker = (
+      await post(fetch, '/auth/sign-up', {
+        email: VICTIM,
+        password: ATTACKER_PW,
+      })
+    ).body
+    await seedCredentials(dataProvider, attacker.userId!)
+
+    await post(fetch, '/auth/password/forgot', { email: VICTIM })
+    const { token } = outbox.last('password_reset', VICTIM)!
+    const reset = await post(fetch, '/auth/password/reset', {
+      token,
+      password: 'the password of the owner',
+    })
+    expect(reset.res.status).toBe(200)
+
+    expect(await credentialsOf(dataProvider, attacker.userId!)).toEqual(
+      NO_CREDENTIALS
+    )
+    expect(dataProvider.tables.users.get(attacker.userId!)).toMatchObject({
+      emailVerified: true,
+    })
+    expect(outbox.last('account_claimed', VICTIM)).toBeDefined()
+    expect((await me(fetch, attacker.accessToken)).res.status).toBe(401)
+    expect(
+      (await login(fetch, VICTIM, 'the password of the owner')).res.status
+    ).toBe(200)
+  })
+
+  it('a password reset of a verified account keeps its credentials', async () => {
+    const { fetch, outbox, dataProvider } = await mk(
+      { passwordReset: true, mfa: MFA },
+      [ADA]
+    )
+    await seedCredentials(dataProvider, 'u1')
+    await post(fetch, '/auth/password/forgot', { email: ADA.email })
+    const { token } = outbox.last('password_reset', ADA.email)!
+    await post(fetch, '/auth/password/reset', {
+      token,
+      password: 'a brand new password',
+    })
+    expect(await credentialsOf(dataProvider, 'u1')).toMatchObject({
+      passkeys: 1,
+      identities: 1,
+      factors: 1,
+      recoveryCodes: 1,
+    })
+    expect(outbox.last('account_claimed')).toBeUndefined()
+  })
+})
+
+describe('R2 the verification link is bound to the browser that signed up', () => {
+  it('a link opened without the verifier of the sign-up removes the password', async () => {
+    const { fetch, outbox, dataProvider } = await mk({
+      signUp: true,
+      emailVerification: { required: true },
+      mfa: MFA,
+    })
+    const { challenge } = await pkcePair()
+    const signUp = await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: ATTACKER_PW,
+      codeChallenge: challenge,
+    })
+    expect(signUp.res.status).toBe(202)
+    const { token, userId } = outbox.last('email_verification', VICTIM)!
+    await seedCredentials(dataProvider, userId)
+
+    const verified = await post(fetch, '/auth/email/verify', { token })
+    expect(verified.body).toEqual({ status: 'verified', passwordRemoved: true })
+    const after = await login(fetch, VICTIM, ATTACKER_PW)
+    expect(after.res.status).toBe(401)
+    expect(await credentialsOf(dataProvider, userId)).toEqual(NO_CREDENTIALS)
+    expect(outbox.last('account_claimed', VICTIM)).toMatchObject({
+      passwordRemoved: true,
+    })
+  })
+
+  it('a wrong verifier claims the account too', async () => {
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      emailVerification: true,
+    })
+    await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: ATTACKER_PW,
+      codeChallenge: (await pkcePair()).challenge,
+    })
+    const { token } = outbox.last('email_verification', VICTIM)!
+    const verified = await post(fetch, '/auth/email/verify', {
+      token,
+      codeVerifier: (await pkcePair()).verifier,
+    })
+    expect(verified.body.passwordRemoved).toBe(true)
+    expect((await login(fetch, VICTIM, ATTACKER_PW)).res.status).toBe(401)
+  })
+
+  it('the verifier of the sign-up keeps the password', async () => {
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      emailVerification: { required: true },
+    })
+    const { verifier, challenge } = await pkcePair()
+    await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: 'the password of the owner',
+      codeChallenge: challenge,
+    })
+    const { token } = outbox.last('email_verification', VICTIM)!
+    const verified = await post(fetch, '/auth/email/verify', {
+      token,
+      codeVerifier: verifier,
+    })
+    expect(verified.body).toEqual({ status: 'verified' })
+    expect(
+      (await login(fetch, VICTIM, 'the password of the owner')).res.status
+    ).toBe(200)
+    expect(outbox.last('account_claimed')).toBeUndefined()
+  })
+
+  it('binds the link of a resend to its own challenge', async () => {
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      emailVerification: { required: true },
+    })
+    await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: 'the password of the owner',
+    })
+    const { verifier, challenge } = await pkcePair()
+    await post(fetch, '/auth/email/resend', {
+      email: VICTIM,
+      codeChallenge: challenge,
+    })
+    const { token } = outbox.last('email_verification', VICTIM)!
+    const verified = await post(fetch, '/auth/email/verify', {
+      token,
+      codeVerifier: verifier,
+    })
+    expect(verified.body).toEqual({ status: 'verified' })
+    expect(
+      (await login(fetch, VICTIM, 'the password of the owner')).res.status
+    ).toBe(200)
+  })
+})
+
+describe('R3 an email change needs the second factor of the user', () => {
+  it('refuses a request from a session without a recent second factor', async () => {
+    const { fetch, dataProvider, outbox } = await mk(
+      { emailChange: true, mfa: MFA },
+      [ADA]
+    )
+    // A session of one factor: opened before the enrollment.
+    const session = (await login(fetch, ADA.username, 'correct horse')).body
+    await seedCredentials(dataProvider, 'u1')
+
+    const change = await post(
+      fetch,
+      '/auth/email/change',
+      { newEmail: 'attacker@evil.example', currentPassword: 'correct horse' },
+      session.accessToken
+    )
+    expect(change.res.status).toBe(403)
+    expect(change.body.error).toBe('MFA_REQUIRED')
+    expect(outbox.last('email_change')).toBeUndefined()
+  })
+
+  it('a confirmed change revokes the trusted devices', async () => {
+    const { fetch, dataProvider, outbox } = await mk(
+      { emailChange: true, mfa: MFA },
+      [ADA]
+    )
+    const session = (await login(fetch, ADA.username, 'correct horse')).body
+    await seedTrustedDevice(dataProvider, 'u1')
+    await post(
+      fetch,
+      '/auth/email/change',
+      { newEmail: 'ada@new.example', currentPassword: 'correct horse' },
+      session.accessToken
+    )
+    const { token } = outbox.last('email_change', 'ada@new.example')!
+    const confirmed = await post(fetch, '/auth/email/change/confirm', {
+      token,
+    })
+    expect(confirmed.res.status).toBe(200)
+    expect(await dataProvider.trustedDevices.list('u1')).toEqual([])
+  })
+})
+
+describe('R6 the limits of the requests without client address are logged', () => {
+  it('logs each 429 of a request without client address at error', async () => {
+    const { fetch, logger } = await mk({ signUp: true }, [], '127.0.0.1')
+    const statuses = []
+    for (let i = 0; i < 7; i++) {
+      const { res } = await post(fetch, '/auth/sign-up', {
+        email: `user${i}@example.com`,
+        password: 'a long password',
+      })
+      statuses.push(res.status)
+    }
+    expect(statuses.filter((status) => status === 429)).toHaveLength(2)
+    const errors = logger.entries.filter(
+      (entry) =>
+        entry.level === 'error' &&
+        typeof entry.args[1] === 'string' &&
+        entry.args[1].includes('rate limit')
+    )
+    expect(errors).toHaveLength(2)
+  })
+
+  it('logs no error for the 429 of a client with an address', async () => {
+    const { fetch, logger } = await mk({ signUp: true }, [], '203.0.113.9')
+    for (let i = 0; i < 7; i++) {
+      await post(fetch, '/auth/sign-up', {
+        email: `user${i}@example.com`,
+        password: 'a long password',
+      })
+    }
+    expect(logger.entries.filter((entry) => entry.level === 'error')).toEqual(
+      []
+    )
+  })
+})
+
+describe('Low findings, second pass', () => {
+  it('revoking a session invalidates the pending email-change links', async () => {
+    const { fetch, outbox } = await mk({ emailChange: true }, [ADA])
+    const first = (await login(fetch, ADA.username, 'correct horse')).body
+    const second = (await login(fetch, ADA.username, 'correct horse')).body
+    await post(
+      fetch,
+      '/auth/email/change',
+      { newEmail: 'attacker@evil.example', currentPassword: 'correct horse' },
+      first.accessToken
+    )
+    const { token } = outbox.last('email_change', 'attacker@evil.example')!
+
+    const sessionId = decodeJwt(first.accessToken!).sid as string
+    const revoked = await call(
+      fetch,
+      'DELETE',
+      `/auth/sessions/${sessionId}`,
+      undefined,
+      second.accessToken
+    )
+    expect(revoked.res.status).toBe(200)
+    const confirmed = await post(fetch, '/auth/email/change/confirm', {
+      token,
+    })
+    expect(confirmed.res.status).toBe(400)
+    expect(confirmed.body.error).toBe('INVALID_TOKEN')
+  })
+
+  it('a refresh token reuse invalidates the pending email-change links', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const { fetch, outbox } = await mk({ emailChange: true }, [ADA])
+    const session = (await login(fetch, ADA.username, 'correct horse')).body
+    const rotated = await post(fetch, '/auth/refresh', {
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+    })
+    expect(rotated.res.status).toBe(200)
+    await post(
+      fetch,
+      '/auth/email/change',
+      { newEmail: 'attacker@evil.example', currentPassword: 'correct horse' },
+      rotated.body.accessToken
+    )
+    const { token } = outbox.last('email_change', 'attacker@evil.example')!
+
+    vi.setSystemTime(Date.now() + 60_000)
+    const reused = await post(fetch, '/auth/refresh', {
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+    })
+    expect(reused.res.status).toBe(401)
+    const confirmed = await post(fetch, '/auth/email/change/confirm', {
+      token,
+    })
+    expect(confirmed.res.status).toBe(400)
+  })
+
+  it('an impersonation session cannot log the user out everywhere', async () => {
+    const { auth, fetch } = await mk({}, [ADA, GRACE])
+    const own = (await login(fetch, ADA.username, 'correct horse')).body
+    const tokens = await auth.sessions.impersonate({
+      actorId: 'u2',
+      userId: 'u1',
+      absoluteTimeout: '15m',
+    })
+    const withAccessToken = await post(
+      fetch,
+      '/auth/logout',
+      { scope: 'all' },
+      tokens.accessToken
+    )
+    expect(withAccessToken.res.status).toBe(403)
+    expect(withAccessToken.body.error).toBe('IMPERSONATION_FORBIDDEN')
+    const withRefreshToken = await post(fetch, '/auth/logout', {
+      scope: 'all',
+      refreshToken: tokens.refreshToken,
+    })
+    expect(withRefreshToken.res.status).toBe(403)
+    expect(withRefreshToken.body.error).toBe('IMPERSONATION_FORBIDDEN')
+    expect((await me(fetch, own.accessToken)).res.status).toBe(200)
   })
 })

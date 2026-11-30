@@ -4,6 +4,7 @@ import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
   assertNoSsoEnforcement,
   assertPassword,
+  claimUnverifiedAccount,
   consumeLinkToken,
   createAnswerTiming,
   findLinkToken,
@@ -40,9 +41,12 @@ export interface PasswordResetService {
   /**
    * Sets a new password with the token of a reset link, invalidates the
    * pending links and challenges, revokes every session
-   * (`passwordReset.revokeSessions`), and notifies the user. Throws
-   * `INVALID_TOKEN` (also for a link sent to a previous address of the
-   * account) or `WEAK_PASSWORD`; a weak password leaves the token usable.
+   * (`passwordReset.revokeSessions`), and notifies the user. An
+   * unverified account is claimed first (see `claimUnverifiedAccount()`):
+   * the credentials set before the proof of the address are removed.
+   * Throws `INVALID_TOKEN` (also for a link sent to a previous address of
+   * the account) or `WEAK_PASSWORD`; a weak password leaves the token
+   * usable.
    */
   complete(
     input: {
@@ -132,11 +136,20 @@ export const createPasswordResetService = (
       const userId = account.userId
       await runWithMessages(context, async (provider, record, outbox) => {
         await consumeLinkToken(provider, input.token, 'password_reset')
+        // The link proves the address: what was set on an unverified
+        // account before goes, then the new password is set.
+        const claimed = await claimUnverifiedAccount(
+          kit,
+          provider,
+          record,
+          account,
+          outbox
+        )
         await provider.users!.setPasswordHash!(userId, passwordHash)
         // A reset closes every way in opened by email, and the challenges
         // of the old password.
         await invalidatePendingTokens(provider, userId)
-        if (reset.revokeSessions) {
+        if (reset.revokeSessions && !claimed) {
           await sessions.revokeAll(provider, record, userId, 'password_reset')
         }
         await record({ type: 'password.reset', userId })

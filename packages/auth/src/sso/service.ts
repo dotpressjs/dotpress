@@ -63,6 +63,14 @@ export interface SsoService {
     meta?: RequestMeta
     /** Skips the second factor while valid (`mfa.trustedDevices`). */
     trustedDeviceToken?: string
+    /**
+     * Called first when the state does not open, is expired or was
+     * already used (an IdP-initiated SAML response included), before the
+     * connection is loaded and the response read: the routes count the
+     * `sso.callbackIp` limit there, so that valid flows are never counted.
+     * Its errors are thrown as they are.
+     */
+    onInvalidState?: () => Promise<void>
   }): Promise<SsoCallbackResult>
   /** Service provider metadata of a SAML connection. Throws `SSO_NOT_CONFIGURED`. */
   metadata(connectionId: string): Promise<string>
@@ -120,7 +128,10 @@ export const ssoProvider = (connectionId: string) => `sso:${connectionId}`
 
 export const createSsoService = (kit: SsoKit): SsoService => {
   const { accounts, feature, secrets, handoff } = kit
-  const { settings, run } = accounts
+  const { settings, run, runWithMessages } = accounts
+  // `createAuth()` refuses sso without rateLimits: its store keeps the
+  // states already used.
+  const usedStates = settings.rateLimits!.store
   const { baseUrl, trustIdpMfa } = feature.options
 
   const urlsOf = (connection: SsoConnection): SsoUrls => {
@@ -214,24 +225,23 @@ export const createSsoService = (kit: SsoKit): SsoService => {
     },
 
     async finish(input) {
+      const opened = await readState(input.state, input.connectionId)
+      const replayed =
+        opened !== undefined &&
+        !(await consumeFlowState(
+          usedStates,
+          `sso-state:${opened.id}`,
+          opened.expiresAt
+        ))
+      const state = replayed ? undefined : opened
+      if (!state) await input.onInvalidState?.()
       const connection = await connectionOf(input.connectionId)
       if (connection.protocol !== input.protocol) {
         throw new AuthError('SSO_NOT_CONFIGURED')
       }
-      const state = await readState(input.state, connection.id)
       // Only a SAML connection that allows it accepts a response without
-      // its flow: the protocol checks it.
-      if (!state && connection.protocol !== 'saml') {
-        throw new AuthError('OAUTH_STATE_INVALID')
-      }
-      if (
-        state &&
-        !(await consumeFlowState(
-          settings.rateLimits?.store,
-          `sso-state:${state.id}`,
-          state.expiresAt
-        ))
-      ) {
+      // its flow: the protocol checks it. A used state is never one.
+      if (replayed || (!state && connection.protocol !== 'saml')) {
         throw new AuthError('OAUTH_STATE_INVALID')
       }
       const meta = input.meta ?? NO_REQUEST
@@ -269,7 +279,7 @@ export const createSsoService = (kit: SsoKit): SsoService => {
         })
         const userId = resolved.userId
 
-        await run({ meta }, async (store, record) => {
+        await runWithMessages({ meta }, async (store, record, outbox) => {
           if (resolved.created) {
             await record({
               type: 'user.signed_up',
@@ -286,11 +296,18 @@ export const createSsoService = (kit: SsoKit): SsoService => {
             return
           }
           // An existing account gets this IdP account: the IdP proves the
-          // user, so an unverified account loses what was set before.
+          // user, so an unverified account loses what was set before, and
+          // its owner gets the `account_claimed` notice.
           if (!resolved.created) {
             const account = await store.users!.findAccount!(userId)
             if (account) {
-              await claimUnverifiedAccount(accounts, store, record, account)
+              await claimUnverifiedAccount(
+                accounts,
+                store,
+                record,
+                account,
+                outbox
+              )
             }
           }
           if (identity) await store.identities!.delete(identity.id)

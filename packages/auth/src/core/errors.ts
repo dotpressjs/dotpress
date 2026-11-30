@@ -42,6 +42,8 @@ export type AuthErrorCode =
   | 'SESSION_REJECTED'
   /** `MFA_REQUIRED` with `data.maxAgeSeconds`: a second factor is needed. */
   | 'MFA_REQUIRED'
+  /** `scope: 'all'` logout of an impersonation session. */
+  | 'IMPERSONATION_FORBIDDEN'
   /** `data.maxAgeSeconds` and `data.methods`: authenticate again. */
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
@@ -468,6 +470,7 @@ const ROUTE_CODES = new Set<string>([
   'EMAIL_NOT_VERIFIED',
   'SESSION_REJECTED',
   'MFA_REQUIRED',
+  'IMPERSONATION_FORBIDDEN',
   'SESSION_REVOKED',
   'REAUTHENTICATION_REQUIRED',
   ...MFA_CODES,

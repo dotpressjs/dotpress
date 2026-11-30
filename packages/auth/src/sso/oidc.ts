@@ -223,7 +223,14 @@ const flowOf = (flow: SsoFlow | undefined) => {
   return { state, nonce, codeVerifier }
 }
 
-const profileOf = (claims: Record<string, unknown>): SsoProfile => {
+/**
+ * The profile of the claims of an ID token: with `trustEmail`, an email
+ * without `email_verified` claim counts as verified.
+ */
+const profileOf = (
+  claims: Record<string, unknown>,
+  trustEmail: boolean
+): SsoProfile => {
   if (typeof claims.sub !== 'string' || claims.sub === '') {
     throw new AuthError('SSO_ASSERTION_INVALID')
   }
@@ -239,7 +246,10 @@ const profileOf = (claims: Record<string, unknown>): SsoProfile => {
       typeof claims.name === 'string' && claims.name.trim() !== ''
         ? claims.name
         : undefined,
-    emailVerified: email !== undefined && claims.email_verified === true,
+    emailVerified:
+      email !== undefined &&
+      (claims.email_verified === true ||
+        (trustEmail && claims.email_verified === undefined)),
     attributes: claims,
     mfa:
       Array.isArray(amr) &&
@@ -379,7 +389,7 @@ export const createOidcProtocol = (
           throw new AuthError('SSO_ASSERTION_INVALID')
         }
         await verifySignature(as, tokens.id_token, oidc.clientId)
-        return profileOf({ ...claims })
+        return profileOf({ ...claims }, oidc.trustEmail === true)
       })
     },
   }

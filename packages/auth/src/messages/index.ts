@@ -18,6 +18,7 @@ export interface AuthMailData {
   sign_up_existing_account: { resetUrl?: string | undefined }
   password_reset: { url: string; expiresAt: string }
   password_changed: Record<string, never>
+  account_claimed: { passwordRemoved: boolean }
   email_change: { url: string; expiresAt: string }
   email_change_requested: { newEmail: string }
   email_changed: { newEmail: string }
@@ -79,6 +80,16 @@ export const DEFAULT_AUTH_MAIL_TEMPLATES: AuthMailTemplates = {
     html: paragraphs(
       'The password of your account was changed, and your other sessions were closed.',
       'If it was not you, reset your password now and contact us.'
+    ),
+  }),
+  account_claimed: defineTemplate({
+    name: 'auth.account_claimed',
+    schema: z.object({ passwordRemoved: z.boolean() }),
+    subject: 'Your email address is confirmed',
+    html: paragraphs(
+      'Your email address is confirmed. Someone may have used it before you did: what was set on the account before the confirmation was removed (password, passkeys, linked accounts, second factors), and its other sessions were closed.',
+      '{{#passwordRemoved}}To log in with a password, choose one with "Forgot your password?".{{/passwordRemoved}}',
+      'If you did not create this account, contact us.'
     ),
   }),
   email_change: defineTemplate({
@@ -192,6 +203,8 @@ const dataOf = (message: AuthMessage): AuthMailData[AuthMessageType] => {
         : { resetUrl: message.resetUrl }
     case 'password_changed':
       return {}
+    case 'account_claimed':
+      return { passwordRemoved: message.passwordRemoved }
     case 'email_change_requested':
     case 'email_changed':
       return { newEmail: message.newEmail }

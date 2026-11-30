@@ -16,19 +16,30 @@ const boxOf = (...keys: { id: string; key: string }[]) =>
 describe('secret box', () => {
   it('seals with the first key and opens with every key', async () => {
     const old = boxOf({ id: 'k1', key: key(1) })
-    const sealed = await old.seal('seed')
+    const sealed = await old.seal('seed', 'test')
     expect(sealed).toMatch(/^v1\.k1\.[\w-]+\.[\w-]+$/)
-    expect(await old.seal('seed')).not.toBe(sealed)
+    expect(await old.seal('seed', 'test')).not.toBe(sealed)
 
     const rotated = boxOf({ id: 'k2', key: key(2) }, { id: 'k1', key: key(1) })
-    expect(await rotated.open(sealed)).toBe('seed')
-    expect(await rotated.seal('seed')).toMatch(/^v1\.k2\./)
+    expect(await rotated.open(sealed, 'test')).toBe('seed')
+    expect(await rotated.seal('seed', 'test')).toMatch(/^v1\.k2\./)
     // Unknown key, tampered value, wrong format.
-    expect(await boxOf({ id: 'k2', key: key(2) }).open(sealed)).toBeUndefined()
+    expect(
+      await boxOf({ id: 'k2', key: key(2) }).open(sealed, 'test')
+    ).toBeUndefined()
     const [, , iv, data] = sealed.split('.')
     const flipped = `${data!.at(0) === 'A' ? 'B' : 'A'}${data!.slice(1)}`
-    expect(await old.open(`v1.k1.${iv}.${flipped}`)).toBeUndefined()
-    expect(await old.open('nope')).toBeUndefined()
+    expect(await old.open(`v1.k1.${iv}.${flipped}`, 'test')).toBeUndefined()
+    expect(await old.open('nope', 'test')).toBeUndefined()
+  })
+
+  it('opens a value only with the context it was sealed with', async () => {
+    const box = boxOf({ id: 'k1', key: key(1) })
+    const sealed = await box.seal('JBSWY3DPEHPK3PXP', 'mfa.totp:u1')
+    expect(await box.open(sealed, 'mfa.totp:u1')).toBe('JBSWY3DPEHPK3PXP')
+    // Moved to another user's row, or read as another kind of value.
+    expect(await box.open(sealed, 'mfa.totp:u2')).toBeUndefined()
+    expect(await box.open(sealed, 'oauth.state')).toBeUndefined()
   })
 
   it('hashes lookups with a key derived per key, one per key', async () => {

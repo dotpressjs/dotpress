@@ -393,7 +393,7 @@
             "description": "Invalid credentials (`INVALID_LOGIN`)."
           },
           "403": {
-            "description": "Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`), or no second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`)."
+            "description": "Valid credentials, suspended or disabled account (`ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED`), rejected by `beforeSession` (`SESSION_REJECTED`, `data.reason`), or no second factor while `mfa.required` asks one (`MFA_ENROLLMENT_REQUIRED`). Cross-origin request in cookie mode (`CROSS_ORIGIN_REQUEST`, see cookies.trustedOrigins)."
           },
           "429": {
             "description": "Too many failed attempts (`TOO_MANY_LOGIN_ATTEMPTS`), with a `Retry-After` header."
@@ -685,7 +685,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "Impersonation session (`IMPERSONATION_FORBIDDEN`)."
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -738,7 +738,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/Forbidden"
+            "description": "Impersonation session (`IMPERSONATION_FORBIDDEN`)."
           },
           "404": {
             "description": "Unknown session, or session of another user (`SESSION_NOT_FOUND`)."
@@ -784,7 +784,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), unless `session.revokeOthersRequiresRecentAuth` is `false`."
+            "description": "Authentication older than 10 minutes (`REAUTHENTICATION_REQUIRED`), unless `session.revokeOthersRequiresRecentAuth` is `false`. Impersonation session (`IMPERSONATION_FORBIDDEN`)."
           },
           "500": {
             "$ref": "#/components/responses/InternalError"

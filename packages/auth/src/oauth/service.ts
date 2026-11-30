@@ -23,8 +23,13 @@ import type {
   OAuthFeature,
   OAuthFlowSecrets,
   OAuthProfile,
+  OAuthProviderTokens,
   StoredIdentity,
 } from './types.js'
+
+/** Context of the sealed provider tokens: they open on their identity only. */
+const tokensContext = (provider: string, subject: string) =>
+  `oauth.tokens:${provider}:${subject}`
 
 /** Lifetime of a flow, between its start and its callback. */
 export const OAUTH_STATE_TTL = 10 * 60
@@ -89,6 +94,15 @@ export interface OAuthService {
       identityId: string
       meta?: RequestMeta
     }): Promise<void>
+    /**
+     * The tokens of the provider kept for an identity (`storeTokens`),
+     * decrypted: `undefined` without tokens, or when they no longer open
+     * (key removed from `secrets.keys`). Throws `IDENTITY_NOT_FOUND`.
+     */
+    tokens(input: {
+      userId: string
+      identityId: string
+    }): Promise<OAuthProviderTokens | undefined>
   }
 }
 
@@ -198,7 +212,10 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
   }
 
   const readState = async (sealed: string | undefined, provider: string) => {
-    const opened = sealed === undefined ? undefined : await secrets.open(sealed)
+    const opened =
+      sealed === undefined
+        ? undefined
+        : await secrets.open(sealed, 'oauth.state')
     let state: unknown
     try {
       state = opened === undefined ? undefined : JSON.parse(opened)
@@ -220,9 +237,12 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     return state
   }
 
-  const sealTokens = async (profile: OAuthProfile) =>
+  const sealTokens = async (providerId: string, profile: OAuthProfile) =>
     options.storeTokens
-      ? await secrets.seal(JSON.stringify(profile.tokens))
+      ? await secrets.seal(
+          JSON.stringify(profile.tokens),
+          tokensContext(providerId, profile.subject)
+        )
       : undefined
 
   /** Links a provider account to a user. */
@@ -236,7 +256,7 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       provider: input.provider,
       subject: input.profile.subject,
       email: input.profile.email ?? null,
-      tokens: (await sealTokens(input.profile)) ?? null,
+      tokens: (await sealTokens(input.provider, input.profile)) ?? null,
     })
     if (created === 'taken') throw new AuthError('IDENTITY_ALREADY_LINKED')
     await record({
@@ -254,7 +274,7 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     profile: OAuthProfile,
     meta: RequestMeta
   ) => {
-    const tokens = await sealTokens(profile)
+    const tokens = await sealTokens(providerId, profile)
     return run({ meta }, async (provider, record) => {
       const identity = await provider.identities!.find({
         provider: providerId,
@@ -346,7 +366,10 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
         redirectUri: redirectUri(input.provider),
         secrets: flow,
       })
-      return { url, state: await secrets.seal(JSON.stringify(state)) }
+      return {
+        url,
+        state: await secrets.seal(JSON.stringify(state), 'oauth.state'),
+      }
     },
 
     async callback(input) {
@@ -426,6 +449,21 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
         (await settings.dataProvider.identities!.listByUser(userId)).map(
           infoOf
         ),
+
+      async tokens({ userId, identityId }) {
+        const identity = (
+          await settings.dataProvider.identities!.listByUser(userId)
+        ).find((item) => item.id === identityId)
+        if (!identity) throw new AuthError('IDENTITY_NOT_FOUND')
+        if (identity.tokens === null) return undefined
+        const opened = await secrets.open(
+          identity.tokens,
+          tokensContext(identity.provider, identity.subject)
+        )
+        return opened === undefined
+          ? undefined
+          : (JSON.parse(opened) as OAuthProviderTokens)
+      },
 
       async unlink({ userId, identityId, meta }) {
         await run({ meta }, async (provider, record) => {

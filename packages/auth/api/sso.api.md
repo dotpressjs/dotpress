@@ -33,6 +33,7 @@ export interface SamlSsoConnection {
   signRequests?: boolean
   wantAssertionsSigned?: boolean
   allowIdpInitiated?: boolean
+  trustEmail?: boolean
   enabled: boolean
 }
 

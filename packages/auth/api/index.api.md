@@ -217,6 +217,12 @@ export type AuthMessage =
       expiresAt: Date
     }
   | {
+      type: 'email_change_requested'
+      to: string
+      userId: string
+      newEmail: string
+    }
+  | {
       type: 'email_changed'
       to: string
       userId: string
@@ -477,7 +483,11 @@ export interface DataProvider {
   findUserById(userId: string): Promise<AuthUser | undefined>
   findUserIdentifiers(username: string): Promise<UserIdentifiers | undefined>
   isSessionRevoked?(sessionId: string): Promise<boolean>
-  updatePasswordHash?(userId: string, passwordHash: string): Promise<void>
+  updatePasswordHash?(
+    userId: string,
+    passwordHash: string,
+    previousHash: string
+  ): Promise<void>
   transaction?<T>(fn: (provider: DataProvider) => Promise<T>): Promise<T>
   recordEvent?(event: AuthEvent): Promise<void>
   users?: UserStore
@@ -869,6 +879,7 @@ export interface MfaOptions {
   sms?:
     | {
         ttl?: Duration
+        allow?: SmsNumberFilter
       }
     | boolean
   recoveryCodes?:
@@ -945,6 +956,7 @@ export interface MfaService {
       type: MfaFactorType
       label?: string
       phoneNumber?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
       locale?: string
     }): Promise<{
@@ -958,19 +970,29 @@ export interface MfaService {
       factorId: string
       code: string
       challengeToken?: string
+      sessionId?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<{
       recoveryCodes: string[] | undefined
     }>
-    setPrimary(input: { userId: string; factorId: string }): Promise<void>
+    setPrimary(input: {
+      userId: string
+      factorId: string
+      mfaVerifiedAt?: Date
+    }): Promise<void>
     remove(input: {
       userId: string
       factorId: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<void>
   }
   readonly recoveryCodes: {
-    regenerate(userId: string): Promise<string[]>
+    regenerate(input: {
+      userId: string
+      mfaVerifiedAt?: Date
+    }): Promise<string[]>
   }
 }
 
@@ -1170,6 +1192,10 @@ export interface OAuthService {
       identityId: string
       meta?: RequestMeta
     }): Promise<void>
+    tokens(input: {
+      userId: string
+      identityId: string
+    }): Promise<OAuthProviderTokens | undefined>
   }
 }
 
@@ -1297,6 +1323,7 @@ export interface PasskeysService {
   readonly registration: {
     options(input: {
       userId: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<PasskeyChallenge>
     verify(input: {
@@ -1304,6 +1331,8 @@ export interface PasskeysService {
       challengeToken: string
       response: unknown
       name?: string
+      sessionId?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
     }): Promise<{
       passkeyId: string
@@ -1319,6 +1348,7 @@ export interface PasskeysService {
   remove(input: {
     userId: string
     passkeyId: string
+    mfaVerifiedAt?: Date
     meta?: RequestMeta
   }): Promise<void>
 }
@@ -1457,6 +1487,7 @@ export interface RateLimitsOptions {
   login?: LoginRateLimits
   signUp?: {
     ip?: RateLimits
+    email?: RateLimits
   }
   emailRequests?: {
     email?: RateLimits
@@ -1470,15 +1501,20 @@ export interface RateLimitsOptions {
   }
   mfa?: {
     sendCode?: RateLimits
+    verify?: RateLimits
+    enrollIp?: RateLimits
+    phoneNumber?: RateLimits
   }
   passkeys?: {
     ip?: RateLimits
   }
   oauth?: {
     ip?: RateLimits
+    callbackIp?: RateLimits
   }
   sso?: {
     ip?: RateLimits
+    callbackIp?: RateLimits
   }
 }
 
@@ -1548,6 +1584,7 @@ export interface SamlSsoConnection {
   signRequests?: boolean
   wantAssertionsSigned?: boolean
   allowIdpInitiated?: boolean
+  trustEmail?: boolean
   enabled: boolean
 }
 
@@ -1599,6 +1636,9 @@ export type SessionRevocationReason =
   | 'password_changed'
   | 'password_reset'
   | 'email_changed'
+  | 'email_verified'
+  | 'account_claimed'
+  | 'mfa_enabled'
   | 'token_reuse'
   | 'account_disabled'
   | 'admin'
@@ -1722,6 +1762,10 @@ export type SignUpResult =
 export interface SignUpService {
   register(input: SignUpInput, context?: ServiceContext): Promise<SignUpResult>
 }
+
+export type SmsNumberFilter = (
+  phoneNumber: string
+) => boolean | Promise<boolean>
 
 export type SsoCallbackResult =
   | {
@@ -2172,6 +2216,7 @@ declare const MFA_CODES: readonly [
   'MFA_FACTOR_ALREADY_ENROLLED',
   'MFA_FACTOR_NOT_VERIFIED',
   'MFA_NOT_ENABLED',
+  'PHONE_NUMBER_NOT_ALLOWED',
 ]
 
 declare const OAUTH_CODES: readonly [

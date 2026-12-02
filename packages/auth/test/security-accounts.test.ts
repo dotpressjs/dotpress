@@ -190,7 +190,7 @@ describe('H1 pre-hijacking: an unverified account is claimed, not adopted', () =
   })
 
   it('the verification link ends the sessions opened before it, and what they started', async () => {
-    const { fetch, outbox } = await mk({
+    const { auth, fetch, outbox, dataProvider } = await mk({
       signUp: { autoLogin: true },
       emailVerification: true,
       emailChange: true,
@@ -221,9 +221,15 @@ describe('H1 pre-hijacking: an unverified account is claimed, not adopted', () =
       refreshToken: attacker.refreshToken,
     })
     expect(refreshed.res.status).toBe(401)
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: pending.token,
-    })
+    // The owner, logged in after the claim, cannot use the link.
+    const victim = (await dataProvider.users.findByEmail(VICTIM))!
+    const owner = await auth.generateTokensForUser({ userId: victim.userId })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: pending.token },
+      owner.accessToken
+    )
     expect(confirmed.res.status).toBe(400)
     expect(confirmed.body.error).toBe('INVALID_TOKEN')
   })
@@ -363,9 +369,12 @@ describe('H2 an account of an enforced SSO domain keeps its address', () => {
     const { token } = s.outbox.last('email_change', 'bob@gmail.com')!
 
     enforced.value = true
-    const confirmed = await post(s.fetch, '/auth/email/change/confirm', {
-      token,
-    })
+    const confirmed = await post(
+      s.fetch,
+      '/auth/email/change/confirm',
+      { token },
+      session.accessToken
+    )
     expect(confirmed.res.status).toBe(403)
     expect(confirmed.body.error).toBe('SSO_REQUIRED')
   })
@@ -394,9 +403,14 @@ describe('M2 credential changes close the pending links', () => {
     })
     expect(done.body.status).toBe('password_reset')
 
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: pending.token,
-    })
+    const owner = (await login(fetch, ADA.username, 'a brand new password'))
+      .body
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: pending.token },
+      owner.accessToken
+    )
     expect(confirmed.res.status).toBe(400)
     expect(confirmed.body.error).toBe('INVALID_TOKEN')
     expect(dataProvider.tables.users.get('u1')!.email).toBe(ADA.email)
@@ -420,9 +434,14 @@ describe('M2 credential changes close the pending links', () => {
     )
     expect(changed.body.status).toBe('password_changed')
 
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: pending.token,
-    })
+    const again = (await login(fetch, ADA.username, 'a brand new password'))
+      .body
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: pending.token },
+      again.accessToken
+    )
     expect(confirmed.body.error).toBe('INVALID_TOKEN')
   })
 
@@ -445,9 +464,12 @@ describe('M2 credential changes close the pending links', () => {
     )
     expect(revoked.res.status).toBe(200)
 
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: pending.token,
-    })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: pending.token },
+      owner.accessToken
+    )
     expect(confirmed.body.error).toBe('INVALID_TOKEN')
   })
 
@@ -467,9 +489,12 @@ describe('M2 credential changes close the pending links', () => {
       session.accessToken
     )
     const change = outbox.last('email_change', 'ada@new.example')!
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: change.token,
-    })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: change.token },
+      session.accessToken
+    )
     expect(confirmed.body.status).toBe('email_changed')
 
     const reset = await post(fetch, '/auth/password/reset', {
@@ -1052,7 +1077,7 @@ describe('R2 the verification link is bound to the browser that signed up', () =
     })
   })
 
-  it('a wrong verifier claims the account too', async () => {
+  it('a wrong verifier asks the password, and claims nothing', async () => {
     const { fetch, outbox } = await mk({
       signUp: true,
       emailVerification: true,
@@ -1067,7 +1092,13 @@ describe('R2 the verification link is bound to the browser that signed up', () =
       token,
       codeVerifier: (await pkcePair()).verifier,
     })
-    expect(verified.body.passwordRemoved).toBe(true)
+    expect(verified.res.status).toBe(400)
+    expect(verified.body.error).toBe('INVALID_CODE_VERIFIER')
+    // Nothing claimed: the password still logs in (verification optional).
+    expect((await login(fetch, VICTIM, ATTACKER_PW)).res.status).toBe(200)
+    // Without verifier nor password, the owner of the address claims it.
+    const claimed = await post(fetch, '/auth/email/verify', { token })
+    expect(claimed.body.passwordRemoved).toBe(true)
     expect((await login(fetch, VICTIM, ATTACKER_PW)).res.status).toBe(401)
   })
 
@@ -1094,7 +1125,7 @@ describe('R2 the verification link is bound to the browser that signed up', () =
     expect(outbox.last('account_claimed')).toBeUndefined()
   })
 
-  it('binds the link of a resend to its own challenge', async () => {
+  it('a resend link carries no challenge of its own', async () => {
     const { fetch, outbox } = await mk({
       signUp: true,
       emailVerification: { required: true },
@@ -1113,10 +1144,7 @@ describe('R2 the verification link is bound to the browser that signed up', () =
       token,
       codeVerifier: verifier,
     })
-    expect(verified.body).toEqual({ status: 'verified' })
-    expect(
-      (await login(fetch, VICTIM, 'the password of the owner')).res.status
-    ).toBe(200)
+    expect(verified.body.error).toBe('INVALID_CODE_VERIFIER')
   })
 })
 
@@ -1155,9 +1183,12 @@ describe('R3 an email change needs the second factor of the user', () => {
       session.accessToken
     )
     const { token } = outbox.last('email_change', 'ada@new.example')!
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token,
-    })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token },
+      session.accessToken
+    )
     expect(confirmed.res.status).toBe(200)
     expect(await dataProvider.trustedDevices.list('u1')).toEqual([])
   })
@@ -1220,9 +1251,12 @@ describe('Low findings, second pass', () => {
       second.accessToken
     )
     expect(revoked.res.status).toBe(200)
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token,
-    })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token },
+      second.accessToken
+    )
     expect(confirmed.res.status).toBe(400)
     expect(confirmed.body.error).toBe('INVALID_TOKEN')
   })
@@ -1250,9 +1284,12 @@ describe('Low findings, second pass', () => {
       refreshToken: session.refreshToken,
     })
     expect(reused.res.status).toBe(401)
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token,
-    })
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token },
+      (await login(fetch, ADA.username, 'correct horse')).body.accessToken
+    )
     expect(confirmed.res.status).toBe(400)
   })
 
@@ -1279,5 +1316,110 @@ describe('Low findings, second pass', () => {
     expect(withRefreshToken.res.status).toBe(403)
     expect(withRefreshToken.body.error).toBe('IMPERSONATION_FORBIDDEN')
     expect((await me(fetch, own.accessToken)).res.status).toBe(200)
+  })
+})
+
+describe('Fourth pass: email change confirmation and verification resend', () => {
+  it('confirms an email change with a session of the requester only', async () => {
+    const { fetch, outbox, dataProvider } = await mk({ emailChange: true }, [
+      ADA,
+      GRACE,
+    ])
+    // The attacker asks the address of the victim for their own account.
+    const attacker = (await login(fetch, GRACE.username, 'battery staple')).body
+    await post(
+      fetch,
+      '/auth/email/change',
+      { newEmail: VICTIM, currentPassword: 'battery staple' },
+      attacker.accessToken
+    )
+    const { token } = outbox.last('email_change', VICTIM)!
+
+    // The victim clicks the link: without a session, or with a session
+    // of another account, nothing changes.
+    const anonymous = await post(fetch, '/auth/email/change/confirm', {
+      token,
+    })
+    expect(anonymous.res.status).toBe(401)
+    const victim = (await login(fetch, ADA.username, 'correct horse')).body
+    const otherUser = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token },
+      victim.accessToken
+    )
+    expect(otherUser.res.status).toBe(400)
+    expect(otherUser.body.error).toBe('INVALID_TOKEN')
+    expect(dataProvider.tables.users.get('u2')!.email).toBe(GRACE.email)
+
+    // The link is not used up: the requester confirms it.
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token },
+      attacker.accessToken
+    )
+    expect(confirmed.body.status).toBe('email_changed')
+  })
+
+  it('a resend asked by someone else does not remove the password of the owner', async () => {
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      emailVerification: { required: true },
+    })
+    const { verifier, challenge } = await pkcePair()
+    await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: 'the password of the owner',
+      codeChallenge: challenge,
+    })
+    // Someone else asks a new link, with a challenge of their own.
+    await post(fetch, '/auth/email/resend', {
+      email: VICTIM,
+      codeChallenge: (await pkcePair()).challenge,
+    })
+    const { token } = outbox.last('email_verification', VICTIM)!
+
+    // The browser of the sign-up opens it: the password is asked, the
+    // account is not claimed.
+    const withVerifier = await post(fetch, '/auth/email/verify', {
+      token,
+      codeVerifier: verifier,
+    })
+    expect(withVerifier.res.status).toBe(400)
+    expect(withVerifier.body.error).toBe('INVALID_CODE_VERIFIER')
+    const wrong = await post(fetch, '/auth/email/verify', {
+      token,
+      password: 'not the password',
+    })
+    expect(wrong.res.status).toBe(401)
+    expect(wrong.body.error).toBe('INVALID_PASSWORD')
+    const verified = await post(fetch, '/auth/email/verify', {
+      token,
+      password: 'the password of the owner',
+    })
+    expect(verified.body).toEqual({ status: 'verified' })
+    expect(
+      (await login(fetch, VICTIM, 'the password of the owner')).res.status
+    ).toBe(200)
+    expect(outbox.last('account_claimed')).toBeUndefined()
+  })
+
+  it('the password of the account keeps it on another device', async () => {
+    const { fetch, outbox } = await mk({
+      signUp: true,
+      emailVerification: { required: true },
+    })
+    await post(fetch, '/auth/sign-up', {
+      email: VICTIM,
+      password: 'the password of the owner',
+      codeChallenge: (await pkcePair()).challenge,
+    })
+    const { token } = outbox.last('email_verification', VICTIM)!
+    const verified = await post(fetch, '/auth/email/verify', {
+      token,
+      password: 'the password of the owner',
+    })
+    expect(verified.body).toEqual({ status: 'verified' })
   })
 })

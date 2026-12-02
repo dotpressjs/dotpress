@@ -527,6 +527,7 @@ export interface EmailChangeService {
   confirm(
     input: {
       token: string
+      userId: string
       meta?: RequestMeta
       locale?: string
     },
@@ -555,7 +556,6 @@ export interface EmailVerificationService {
     input: {
       email: string
       redirectTo?: string
-      codeChallenge?: string
       meta?: RequestMeta
       locale?: string
     },
@@ -565,6 +565,7 @@ export interface EmailVerificationService {
     input: {
       token: string
       codeVerifier?: string
+      password?: string
       meta?: RequestMeta
       locale?: string
     },

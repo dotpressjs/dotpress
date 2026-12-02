@@ -1,7 +1,6 @@
 import { AuthError } from '../core/errors.js'
 import type { IssuedTokens, RequestMeta } from '../types.js'
 import {
-  assertCodeChallenge,
   assertCodeVerifier,
   claimUnverifiedAccount,
   consumeLinkToken,
@@ -19,9 +18,10 @@ export interface EmailVerificationResult {
   status: 'verified'
   userId: string
   /**
-   * The link was opened without the `codeVerifier` of the sign-up (or of
-   * the resend): the account was claimed, its password removed. The user
-   * sets one with a password reset.
+   * The link was opened without a proof that the opener chose the
+   * password (the `codeVerifier` of the sign-up, or the password): the
+   * account was claimed, its password removed. The user sets one with a
+   * password reset.
    */
   passwordRemoved: boolean
   /** With `emailVerification.autoLogin`: the session started. */
@@ -50,14 +50,14 @@ export interface EmailVerificationService {
    * Sends a new verification link to the address of an unverified
    * account, and invalidates the previous ones. Does nothing for an
    * unknown or verified address, in a comparable time: the caller answers
-   * the same. `codeChallenge` (PKCE, S256) binds the link to the browser
-   * that asks for it, like at sign-up.
+   * the same. Anyone may ask it: the link carries no PKCE challenge, and
+   * keeps the password of the account only with that password (see
+   * `verify()`).
    */
   resend(
     input: {
       email: string
       redirectTo?: string
-      codeChallenge?: string
       meta?: RequestMeta
       locale?: string
     },
@@ -67,12 +67,16 @@ export interface EmailVerificationService {
    * Verifies an address with the token of its link
    * (`users.markEmailVerified()`), and revokes the sessions opened before
    * (`email_verified`): someone else may have signed up with the address.
-   * The `codeVerifier` of the `codeChallenge` given at sign-up (or resend)
-   * proves that the browser that chose the password opened the link.
-   * Without it (missing, wrong, or a link without challenge), an
-   * unverified account with a password is claimed by the owner of the
-   * address (see `claimUnverifiedAccount()`): its password and its
-   * credentials are removed (`passwordRemoved`), and the owner notified
+   * For an unverified account with a password, the opener of the link
+   * proves that they chose it: the `codeVerifier` of the `codeChallenge`
+   * given at sign-up (the browser of the sign-up), or the `password` of
+   * the account (another device, or the link of a resend). A wrong
+   * `password` throws `INVALID_PASSWORD`; a `codeVerifier` that does not
+   * match, without `password`, throws `INVALID_CODE_VERIFIER`: the link
+   * stays valid, and the password is asked. Without either, the account
+   * is claimed by the owner of the address (see
+   * `claimUnverifiedAccount()`): its password and its credentials are
+   * removed (`passwordRemoved`), and the owner notified
    * (`account_claimed`). Throws `INVALID_TOKEN` for an unknown, expired
    * or used token, or when the address of the account changed.
    */
@@ -80,6 +84,8 @@ export interface EmailVerificationService {
     input: {
       token: string
       codeVerifier?: string
+      /** The password of the account, when the verifier is not there. */
+      password?: string
       meta?: RequestMeta
       locale?: string
     },
@@ -92,10 +98,35 @@ export const createEmailVerificationService = (
 ): EmailVerificationService => {
   const timing = createAnswerTiming()
 
+  /**
+   * Whether the opener of a link proves that they chose the password of
+   * the account: the verifier of the sign-up, or the password itself.
+   * Throws `INVALID_PASSWORD` for a wrong password, and
+   * `INVALID_CODE_VERIFIER` for a verifier that does not match: the
+   * browser of a sign-up opened a link it cannot prove (a resend), and
+   * asks the password.
+   */
+  const choseThePassword = async (
+    codeChallenge: unknown,
+    input: { codeVerifier?: string; password?: string },
+    passwordHash: string | null
+  ) => {
+    if (await verifierMatches(codeChallenge, input.codeVerifier)) return true
+    if (input.password !== undefined) {
+      if (await kit.passwords.verify(input.password, passwordHash)) {
+        return true
+      }
+      throw new AuthError('INVALID_PASSWORD')
+    }
+    if (input.codeVerifier !== undefined) {
+      throw new AuthError('INVALID_CODE_VERIFIER')
+    }
+    return false
+  }
+
   return {
     async resend(input, options = {}) {
       const { settings, runWithMessages, link } = kit
-      assertCodeChallenge('emailVerification.resend()', input.codeChallenge)
       const email = normalizeEmail(input.email)
       const account = await settings.dataProvider.users!.findByEmail!(email)
       if (!account || account.emailVerified) {
@@ -112,7 +143,7 @@ export const createEmailVerificationService = (
                 purpose: 'email_verification',
                 userId: account.userId,
                 identifier: email,
-                payload: { codeChallenge: input.codeChallenge },
+                payload: {},
                 ttl: settings.emailVerification!.ttl,
               }
             )
@@ -154,19 +185,20 @@ export const createEmailVerificationService = (
           ) {
             throw new AuthError('INVALID_TOKEN')
           }
-          await consumeLinkToken(provider, input.token, 'email_verification')
           const { userId } = account
-          // A password chosen in another browser than the one that opens
-          // the link may be someone else's: the owner of the address
-          // claims the account.
-          if (
+          // A password chosen elsewhere than where the link is opened may
+          // be someone else's: without a proof that the opener chose it,
+          // the owner of the address claims the account.
+          const claim =
             !account.emailVerified &&
             account.hasPassword &&
-            !(await verifierMatches(
+            !(await choseThePassword(
               stored.payload.codeChallenge,
-              input.codeVerifier
+              input,
+              account.passwordHash
             ))
-          ) {
+          await consumeLinkToken(provider, input.token, 'email_verification')
+          if (claim) {
             await claimUnverifiedAccount(kit, provider, record, account, outbox)
             return { userId, passwordRemoved: true }
           }

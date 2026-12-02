@@ -207,7 +207,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED` | Valid credentials, account suspended, or disabled |
 | `403` | `REAUTHENTICATION_REQUIRED` | `requireRecentAuth()`, with `data: { maxAgeSeconds, methods }` |
 | `403` | `MFA_REQUIRED` | `requireMfa()`, with `data.maxAgeSeconds` when given; the password change, the email change, and the factor, recovery code and passkey routes, of a user with a factor or a passkey without a second factor in the last 10 minutes (`data.maxAgeSeconds: 600`) |
-| `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation`, `requireRecentAuth()`, and the session, step-up, factor, passkey, identity, password and email change routes in an impersonation session; `/auth/logout` with `scope: 'all'` from one |
+| `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation`, `requireRecentAuth()`, and the session, step-up, factor, passkey, identity, trusted device revocation, password and email change routes in an impersonation session; `/auth/logout` with `scope: 'all'` from one |
 | `404` | `SESSION_NOT_FOUND` | `DELETE /auth/sessions/:sessionId` of an unknown session, or of another user |
 | `403` | `EMAIL_NOT_VERIFIED` | Valid password, unverified account, with `emailVerification.required`; or the enrollment of an email or SMS factor by an account with an unverified address |
 | `403` | `PHONE_NUMBER_NOT_ALLOWED` | The enrollment of a phone number refused by `mfa.sms.allow` |

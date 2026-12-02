@@ -24,7 +24,7 @@ POST /auth/sign-up
 
 1. The password is checked against the [password policy](./passwords#password-policy): `400 WEAK_PASSWORD` with `data.rule`.
 2. `users.create({ email, passwordHash, emailVerified: false, method: 'password', extra }, meta)` creates the account, inside the transaction of the step. `extra` holds the fields of `signUp.schema`, validated with the body.
-3. With `emailVerification`, a verification link is sent (`email_verification`). `codeChallenge` (PKCE, S256) binds it to the browser that signs up: opened without its `codeVerifier`, the link verifies the address but removes the password, which may be someone else's (see [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)).
+3. With `emailVerification`, a verification link is sent (`email_verification`). `codeChallenge` (PKCE, S256) binds it to the browser that signs up: opened without its `codeVerifier` nor the password of the account, the link verifies the address but removes the password, which may be someone else's (see [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)).
 4. The `user.signed_up` event is recorded.
 
 The address is trimmed and lowercased before it reaches the data provider.

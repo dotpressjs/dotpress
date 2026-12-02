@@ -1,5 +1,12 @@
 # @dotpress/openapi
 
+## 2.0.0-beta.2
+
+### Patch Changes
+
+- Updated dependencies [[`e682400`](https://github.com/dotpressjs/dotpress/commit/e68240007b756b76d24299737f7b335c5c862462)]:
+  - @dotpress/core@2.0.0-beta.2
+
 ## 2.0.0-beta.1
 
 ### Patch Changes

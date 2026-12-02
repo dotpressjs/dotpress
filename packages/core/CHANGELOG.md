@@ -1,5 +1,11 @@
 # @dotpress/core
 
+## 2.0.0-beta.2
+
+### Minor Changes
+
+- [#48](https://github.com/dotpressjs/dotpress/pull/48) [`e682400`](https://github.com/dotpressjs/dotpress/commit/e68240007b756b76d24299737f7b335c5c862462) Thanks [@renoguyon](https://github.com/renoguyon)! - `RateLimitStore.peek(key)`, optional: the state of a counter without counting a hit. `createMemoryRateLimitStore()` implements it.
+
 ## 2.0.0-beta.1
 
 No changes in this release.

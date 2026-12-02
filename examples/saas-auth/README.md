@@ -46,7 +46,7 @@ The emails, with their links and codes, are printed in the console instead of be
 
 ## Walkthrough
 
-Sign up, verify the address with the token of the link printed in the console, and log in. The sign-up sends a PKCE `codeChallenge`, and the verification its `codeVerifier`: they prove that the link is opened by the browser that chose the password. A link opened without it verifies the address but removes the password (`"passwordRemoved": true`): someone else may have signed up with the address, and its owner sets a password with a reset.
+Sign up, verify the address with the token of the link printed in the console, and log in. The sign-up sends a PKCE `codeChallenge`, and the verification its `codeVerifier`: they prove that the link is opened by the browser that chose the password; elsewhere, the verification sends the `password` of the account instead. A link opened without either verifies the address but removes the password (`"passwordRemoved": true`): someone else may have signed up with the address, and its owner sets a password with a reset.
 
 ```sh
 VERIFIER=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')

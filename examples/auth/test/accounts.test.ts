@@ -207,7 +207,12 @@ describe('email change', () => {
       'confirm-email-change'
     )
 
-    const confirmed = await api.post('/auth/email/change/confirm', { token })
+    // In a session of the user who asked the change.
+    const confirmed = await api.post(
+      '/auth/email/change/confirm',
+      { token },
+      bearer(accessToken)
+    )
     expect(await confirmed.json()).toEqual({ status: 'email_changed' })
 
     expect((await api.login('alice@example.com')).status).toBe(401)
@@ -224,14 +229,18 @@ describe('email change', () => {
 
   it('refuses an address another account took meanwhile', async () => {
     await api.createUser('alice@example.com')
-    await request('alice@work.example')
+    const accessToken = await request('alice@work.example')
     const token = await api.linkToken(
       'alice@work.example',
       'confirm-email-change'
     )
     await api.createUser('alice@work.example')
 
-    const confirmed = await api.post('/auth/email/change/confirm', { token })
+    const confirmed = await api.post(
+      '/auth/email/change/confirm',
+      { token },
+      bearer(accessToken)
+    )
     expect(confirmed.status).toBe(409)
     expect(await confirmed.json()).toMatchObject({ error: 'EMAIL_TAKEN' })
   })

@@ -142,13 +142,13 @@ The routes of a feature exist when the feature is on.
 | `DELETE /auth/sessions/:sessionId` | `revokeSession` | — | `{ success }`. With the sessions store. |
 | `POST /auth/sessions/revoke-others` | `revokeOtherSessions` | — | `{ success }`. With the sessions store; an authentication of less than 10 minutes, unless `session.revokeOthersRequiresRecentAuth: false`. |
 | `POST /auth/sign-up` | `signUp` | `{ email, password, ...schema, redirectTo?, codeChallenge?, mode? }` | `202 { status: 'verification_sent' \| 'accepted' }`, or `status: 'authenticated'` and a session with `signUp.autoLogin`. `codeChallenge` binds the verification link to the browser. See [Sign-up](/auth/sign-up). |
-| `POST /auth/email/verify` | `verifyEmail` | `{ token, codeVerifier?, mode? }` | `{ status: 'verified' }`, with `passwordRemoved: true` when the link, opened without the verifier of the sign-up, claimed an account with a password; and a session with `emailVerification.autoLogin`. See [Email verification](/auth/email-verification#binding-the-link-to-the-browser). |
-| `POST /auth/email/resend` | `resendVerification` | `{ email, redirectTo?, codeChallenge? }` | `202 { status: 'accepted' }` |
+| `POST /auth/email/verify` | `verifyEmail` | `{ token, codeVerifier?, password?, mode? }` | `{ status: 'verified' }`, with `passwordRemoved: true` when the link, opened without the verifier of the sign-up nor the password, claimed an account with a password; and a session with `emailVerification.autoLogin`. See [Email verification](/auth/email-verification#binding-the-link-to-the-browser). |
+| `POST /auth/email/resend` | `resendVerification` | `{ email, redirectTo? }` | `202 { status: 'accepted' }` |
 | `POST /auth/password/forgot` | `forgotPassword` | `{ email, redirectTo? }` | `202 { status: 'accepted' }`. See [Password reset](/auth/password-reset). |
 | `POST /auth/password/reset` | `resetPassword` | `{ token, password, mode? }` | `{ status: 'password_reset' }`, and a session with `passwordReset.autoLogin` |
 | `POST /auth/password/change` | `changePassword` | `{ currentPassword, newPassword }` | `{ status: 'password_changed' }`. With `users.setPasswordHash()`. See [Password change](/auth/password-reset#change). |
 | `POST /auth/email/change` | `changeEmail` | `{ newEmail, currentPassword?, redirectTo? }` | `202 { status: 'accepted' }`. Without `currentPassword`, an authentication of less than 10 minutes; with `mfa`, a second factor within 10 minutes for a user who has one. See [Email change](/auth/email-verification#email-change). |
-| `POST /auth/email/change/confirm` | `confirmEmailChange` | `{ token }` | `{ status: 'email_changed' }` |
+| `POST /auth/email/change/confirm` | `confirmEmailChange` | `{ token }` | `{ status: 'email_changed' }`. Authenticated, in a session of the user who asked the change: a link of another account answers `400 INVALID_TOKEN`. |
 | `POST /auth/magic-link` | `requestMagicLink` | `{ email, redirectTo?, codeChallenge?, clientId? }` | `202 { status: 'accepted' }`. See [Magic link](/auth/magic-link). |
 | `POST /auth/magic-link/verify` | `verifyMagicLink` | `{ token, codeVerifier?, mode?, trustedDeviceToken? }` | The answer of a login |
 | `POST /auth/token` | `exchangeHandoff` | `{ code, codeVerifier?, mode?, trustedDeviceToken? }` | The answer of a login. See [Handoff codes](/auth/magic-link#handoff-codes). |
@@ -207,7 +207,7 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `ACCOUNT_SUSPENDED`, `ACCOUNT_DISABLED` | Valid credentials, account suspended, or disabled |
 | `403` | `REAUTHENTICATION_REQUIRED` | `requireRecentAuth()`, with `data: { maxAgeSeconds, methods }` |
 | `403` | `MFA_REQUIRED` | `requireMfa()`, with `data.maxAgeSeconds` when given; the password change, the email change, and the factor, recovery code and passkey routes, of a user with a factor or a passkey without a second factor in the last 10 minutes (`data.maxAgeSeconds: 600`) |
-| `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation`, `requireRecentAuth()`, and the session, step-up, factor, passkey, identity, trusted device revocation, password and email change routes in an impersonation session; `/auth/logout` with `scope: 'all'` from one |
+| `403` | `IMPERSONATION_FORBIDDEN` | `forbidImpersonation`, `requireRecentAuth()`, and the session, step-up, factor, passkey, identity, trusted device revocation, password change, email change and email change confirmation routes in an impersonation session; `/auth/logout` with `scope: 'all'` from one |
 | `404` | `SESSION_NOT_FOUND` | `DELETE /auth/sessions/:sessionId` of an unknown session, or of another user |
 | `403` | `EMAIL_NOT_VERIFIED` | Valid password, unverified account, with `emailVerification.required`; or the enrollment of an email or SMS factor by an account with an unverified address |
 | `403` | `PHONE_NUMBER_NOT_ALLOWED` | The enrollment of a phone number refused by `mfa.sms.allow` |
@@ -215,12 +215,12 @@ The routes answer the standard error format. The `error` field holds the code, t
 | `403` | `SIGN_UP_DISABLED` | `signUp.mode: 'closed'`: the sign-up, a magic link of an unknown address, a social login of a new user |
 | `400` | `SIGN_UP_REJECTED` | `signUpRejected(reason)` thrown by `users.create()`, with `data.reason` |
 | `400` | `INVALID_TOKEN` | An unknown, expired or used link, or a password reset link sent to a previous address |
-| `401` | `INVALID_PASSWORD` | Wrong current password (password or email change, step-up) |
+| `401` | `INVALID_PASSWORD` | Wrong current password (password or email change, step-up); wrong `password` at `/auth/email/verify` |
 | `409` | `PASSWORD_NOT_SET` | Password change of an account without password |
 | `409` | `EMAIL_TAKEN` | Email change confirmed after another account took the address |
 | `429` | `TOO_MANY_REQUESTS` | Over a rate limit other than login, with `Retry-After` and `data.retryAfterSeconds` |
 | `503` | `PROVIDER_UNAVAILABLE` | A message that cannot be delivered (email change, code of a second factor), or an OAuth provider or OpenID Connect IdP that does not answer |
-| `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code) |
+| `400` | `INVALID_CODE_VERIFIER` | A PKCE `codeVerifier` missing or wrong (magic link, handoff code); a `codeVerifier` that does not match a verification link, without `password` |
 | `400` | `CODE_CHALLENGE_REQUIRED` | `auth.handoff.issue()` without `codeChallenge`, or an OAuth or SSO start route with `mode=body` without a valid `codeChallenge`, with `handoff.pkce: 'required'` |
 | `403` | `SESSION_REJECTED` | `beforeSession` returned `{ reject: reason }`, with `data.reason` |
 | `401` | `INVALID_MFA_CHALLENGE` | An unknown, expired, used or exhausted challenge of `/auth/mfa/send` or `/auth/mfa/verify` |

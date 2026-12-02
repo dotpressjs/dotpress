@@ -600,9 +600,13 @@ describe('email change', () => {
       newEmailHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     })
 
-    const confirmed = await post(fetch, '/auth/email/change/confirm', {
-      token: message.token,
-    })
+    // The link is confirmed in a session of the user who asked it.
+    const confirmed = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: message.token },
+      accessToken
+    )
     expect(confirmed.body).toEqual({ status: 'email_changed' })
     expect(dataProvider.tables.users.get('u1')).toMatchObject({
       email: 'ada@lovelace.dev',
@@ -674,9 +678,12 @@ describe('email change', () => {
       accessToken
     )
     dataProvider.tables.users.get('u2')!.email = 'ada@lovelace.dev'
-    const taken = await post(fetch, '/auth/email/change/confirm', {
-      token: outbox.last('email_change')!.token,
-    })
+    const taken = await post(
+      fetch,
+      '/auth/email/change/confirm',
+      { token: outbox.last('email_change')!.token },
+      accessToken
+    )
     expect(taken.res.status).toBe(409)
     expect(taken.body).toMatchObject({ error: 'EMAIL_TAKEN' })
   })

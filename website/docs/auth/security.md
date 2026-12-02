@@ -48,7 +48,8 @@
 
 - [ ] `redirects.allowed` lists the pages of your apps only. [Redirects](./messages#redirects)
 - [ ] Password logins of unverified accounts are refused when the app relies on the address (`emailVerification.required`). [Verification](./email-verification#verification)
-- [ ] The sign-up page sends a PKCE `codeChallenge`, and the verification page its `codeVerifier`: a link opened without it removes the password, which may be the one of someone who signed up with the address of another, and the page offers a password reset (`passwordRemoved`). [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)
+- [ ] The sign-up page sends a PKCE `codeChallenge`, and the verification page its `codeVerifier`, or asks the password when it has no verifier or gets `INVALID_CODE_VERIFIER`: a link opened without either removes the password, which may be the one of someone who signed up with the address of another, and the page offers a password reset (`passwordRemoved`). [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)
+- [ ] The page of an email change link logs the user in before it confirms: the confirmation needs a session of the user who asked it. [Email change](./email-verification#email-change)
 - [ ] The `account_claimed` message is sent: it tells the owner of an address that what was set on the account before the proof (password, passkeys, linked accounts, factors) was removed. [Unverified accounts](./magic-link#unverified-accounts)
 - [ ] Magic links requested from a client that can keep a secret are bound to it with PKCE (`codeChallenge`): the server does not require it. [Binding the link to a device](./magic-link#binding-the-link-to-a-device)
 - [ ] `handoff.pkce` stays `'required'`. [Handoff codes](./magic-link#handoff-codes)

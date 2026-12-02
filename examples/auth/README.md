@@ -46,7 +46,7 @@ curl localhost:3000/notes -H 'authorization: Bearer <accessToken>'
 | `POST /auth/email/verify`, `POST /auth/email/resend` | Verifies the address: the login answers `403 EMAIL_NOT_VERIFIED` until then |
 | `POST /auth/password/forgot`, `POST /auth/password/reset` | Forgotten password: a link, then a new password that logs out every device |
 | `POST /auth/password/change` | Password change, with the current password: logs out every device |
-| `POST /auth/email/change`, `POST /auth/email/change/confirm` | Email change, confirmed by a link sent to the new address |
+| `POST /auth/email/change`, `POST /auth/email/change/confirm` | Email change, confirmed by a link sent to the new address, in a session of the user |
 
 `http://localhost:3000/docs` lists every route: log in there, then paste the access token in the Authorize dialog. `npm test` runs the tests, `npm run typecheck` checks the types.
 

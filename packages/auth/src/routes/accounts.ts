@@ -221,9 +221,10 @@ export const registerVerifyEmailRoute = (
       ...ROUTE_META,
       summary: 'Verify an email address with the token of its link',
       description:
-        'Without the `codeVerifier` of the `codeChallenge` sent at sign-up (or resend), the account is claimed by the owner of the address: its password and its credentials are removed (`passwordRemoved: true`), and a password reset sets a new one.',
+        'For an unverified account with a password, the opener proves that they chose it: the `codeVerifier` of the `codeChallenge` sent at sign-up, or the `password` of the account. Without either, the account is claimed by the owner of the address: its password and its credentials are removed (`passwordRemoved: true`), and a password reset sets a new one.',
       responses: {
-        400: INVALID_TOKEN,
+        400: `${INVALID_TOKEN} A \`codeVerifier\` that does not match, without \`password\` (\`INVALID_CODE_VERIFIER\`): the link stays valid, ask the password.`,
+        401: 'Wrong `password` (`INVALID_PASSWORD`): the link stays valid.',
         403: CROSS_ORIGIN_RESPONSE,
         429: TOO_MANY,
       },
@@ -232,6 +233,7 @@ export const registerVerifyEmailRoute = (
       body: zod.object({
         token: zod.string(),
         codeVerifier: codeVerifier(zod as typeof z),
+        password: zod.string().optional(),
         mode: zod.enum(['body', 'cookie']).optional(),
       }),
       response: zod.object({
@@ -256,6 +258,7 @@ export const registerVerifyEmailRoute = (
           {
             token: req.body.token,
             codeVerifier: req.body.codeVerifier,
+            password: req.body.password,
             meta: requestMeta(req, requestId),
             locale: localeOf(req),
           },
@@ -341,7 +344,6 @@ export const registerResendVerificationRoute = (
       body: zod.object({
         email: zod.email(),
         redirectTo: zod.string().optional(),
-        codeChallenge: codeChallenge(zod as typeof z),
       }),
       response: zod.object({ status: zod.literal('accepted') }),
     }),
@@ -360,7 +362,6 @@ export const registerResendVerificationRoute = (
               settings.redirects,
               req.body.redirectTo
             ),
-            codeChallenge: req.body.codeChallenge,
             meta: requestMeta(req, requestId),
             locale: localeOf(req),
           },
@@ -664,18 +665,21 @@ export const registerConfirmEmailChangeRoute = (
     meta: {
       ...ROUTE_META,
       summary: 'Confirm a new email address with the token of its link',
+      description:
+        'Needs a session of the user who asked the change: a link asked by another account for the address of the reader answers `INVALID_TOKEN`, and stays valid.',
       responses: {
-        400: INVALID_TOKEN,
-        403: 'The current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
+        400: `${INVALID_TOKEN} A link asked for another account.`,
+        403: 'Impersonation session (`IMPERSONATION_FORBIDDEN`); the current or the new address belongs to a domain that logs in with SSO (`SSO_REQUIRED`, `data.connectionId`).',
         409: 'Another account uses the address (`EMAIL_TAKEN`).',
         429: TOO_MANY,
       },
     },
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (zod) => ({
       body: zod.object({ token: zod.string() }),
       response: zod.object({ status: zod.literal('email_changed') }),
     }),
-    handler: async ({ req, res, logger, requestId }) => {
+    handler: async ({ req, res, auth, logger, requestId }) => {
       const limited = await limitRequest(settings.rateLimits, res, [
         tokenCheck(settings, req),
       ])
@@ -684,7 +688,8 @@ export const registerConfirmEmailChangeRoute = (
         await emailChange.confirm(
           {
             token: req.body.token,
-            meta: requestMeta(req, requestId),
+            userId: auth.userId,
+            meta: requestMeta(req, requestId, auth.clientId),
             locale: localeOf(req),
           },
           { logger }

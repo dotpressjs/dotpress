@@ -31,7 +31,7 @@ A password change or reset, and a confirmed email change, invalidate the pending
 
 A link used on an unverified account gives the account to the owner of the address: whoever signed up with it before (a pre-registered account) loses what they set. The password of the account is removed, and its credentials too: passkeys, linked provider accounts, second factors, recovery codes and trusted devices (each removal records its event: `passkey.removed`, `identity.unlinked`, `mfa.factor_removed`, `trusted_device.revoked`). Its sessions are revoked (reason `account_claimed`), and its pending links are invalidated. When a password or a credential was removed, the address receives an `account_claimed` message (`passwordRemoved` tells whether the password went). The owner sets a password with a [password reset](./password-reset).
 
-The same claim runs when an unverified account is proven by a [password reset](./password-reset#reset), by a [verification link](./email-verification#binding-the-link-to-the-browser) opened without the verifier of the sign-up, or by a provider ([social login](./oauth), [SSO](./sso)).
+The same claim runs when an unverified account is proven by a [password reset](./password-reset#reset), by a [verification link](./email-verification#binding-the-link-to-the-browser) opened without the verifier of the sign-up (for an account with a password), or by a provider ([social login](./oauth), [SSO](./sso)).
 
 ## Sign-up by link
 

@@ -156,8 +156,8 @@ The same store counts the other routes, with their own groups. They answer `429 
 | `mfa.verify` | 10 failures and 30 attempts per 15 minutes per user | second factors: `/auth/mfa/verify`, `/auth/step-up` |
 | `mfa.enrollIp`, `mfa.phoneNumber` | 10 per hour per IP address, 3 per hour per number | enrollments of a factor (`POST /auth/mfa/factors`), and every code sent to a phone number: enrollment, login, step-up |
 | `passkeys.ip` | 30 per 15 minutes | [passkey](./passkeys) login challenges |
-| `oauth.ip`, `oauth.callbackIp` | 30 per 15 minutes | [social login](./oauth) flows started, callbacks per IP address |
-| `sso.ip`, `sso.callbackIp` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries, callbacks per IP address |
+| `oauth.ip`, `oauth.callbackIp` | 30 per 15 minutes | [social login](./oauth) flows started, and callbacks without a valid state, per IP address |
+| `sso.ip`, `sso.callbackIp` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries, and callbacks without a valid state, per IP address |
 
 ### A shared store
 
@@ -200,7 +200,7 @@ ON CONFLICT (key) DO UPDATE SET
 RETURNING count, reset_at;
 ```
 
-`rateLimits: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`.
+`rateLimits: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`. `createAuth()` refuses it with `oauth` or `sso`, whose store keeps the states already used: turn the limits off one by one instead.
 
 ### Custom policies
 

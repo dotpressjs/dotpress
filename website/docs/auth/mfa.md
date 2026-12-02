@@ -108,7 +108,7 @@ With `trustedDevices` and the `trustedDevices` store, `rememberDevice: true` on 
 
 The cookie is `SameSite=Lax` (`None` with `cookies.refreshTokenSameSite: 'none'`), so that the callbacks of the [social login](./oauth) and of OpenID Connect [SSO](./sso), reached by a top-level redirect, receive it. A SAML response is a cross-site POST, which a `Lax` cookie does not follow: SAML logins still ask the second factor.
 
-A new or removed factor, and a password change or reset, revoke the devices of the user. `GET /auth/trusted-devices`, `DELETE /auth/trusted-devices/:id` and `DELETE /auth/trusted-devices` list and revoke them.
+A new or removed factor, and a password change or reset, revoke the devices of the user. `GET /auth/trusted-devices`, `DELETE /auth/trusted-devices/:id` and `DELETE /auth/trusted-devices` list and revoke them; the revocations refuse [impersonations](./sessions#impersonation) (`403 IMPERSONATION_FORBIDDEN`).
 
 ## Password change
 

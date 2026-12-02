@@ -236,7 +236,7 @@ importers:
         specifier: ^2.0.0-beta.1
         version: link:../../packages/core
       '@dotpress/mailer':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/mailer
       '@dotpress/openapi':
         specifier: ^2.0.0-beta.1
@@ -474,16 +474,16 @@ importers:
   examples/saas-auth:
     dependencies:
       '@dotpress/adapter-hono':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/adapter-hono
       '@dotpress/auth':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/auth
       '@dotpress/core':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/core
       '@dotpress/mailer':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/mailer
       '@hono/node-server':
         specifier: ^2.1.6
@@ -505,7 +505,7 @@ importers:
         version: 4.6.7
     devDependencies:
       '@dotpress/testing':
-        specifier: ^2.0.0-beta.0
+        specifier: ^2.0.0-beta.1
         version: link:../../packages/testing
       '@types/node':
         specifier: ^22.20.5

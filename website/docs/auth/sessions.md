@@ -94,7 +94,7 @@ The `/auth/sessions` routes refuse [impersonation](#impersonation) sessions (`40
 
 The service exposes the same operations: `auth.sessions.list(userId)`, `revoke(sessionId, reason?)`, `revokeAll(userId, reason?, { exceptSessionId? })` and `markReauthenticated(sessionId, { amr })`. Each revocation records its reason: `logout`, `logout_all`, `user_revoked`, `revoked_others`, `token_reuse`, `account_disabled`, `admin` (the default of `revoke()` and `revokeAll()`), `impersonation_ended`, `password_changed`, `password_reset`, `email_changed`, `email_verified` (sessions opened before the [email verification](./email-verification#verification)), `account_claimed` (an unverified account taken by the owner of its address, see [Magic link](./magic-link#unverified-accounts)), `mfa_enabled` (the other sessions, at the first second factor of a user), or one of the app.
 
-Revoking every session of a user also invalidates its pending email changes, handoff codes and MFA challenges.
+Revoking every session of a user also invalidates its pending email changes, handoff codes and MFA challenges. So does revoking one session (`DELETE /auth/sessions/:sessionId`, a refresh token reuse, `auth.sessions.revoke()`): these tokens do not name their session, so those of every session of the user end. A logout of the current session, and the end of an impersonation, keep them.
 
 `isSessionRevoked`, when defined, is checked on every authenticated request too, with or without a record: sessions started before the store, without record, stay valid, checked by it.
 
@@ -120,10 +120,10 @@ After a valid password, the login checks the account: `users.findAccount(userId)
 
 - The session is identified by the refresh token (cookie, or `refreshToken` field), or by the access token. An expired access token does not prevent a logout.
 - The route is idempotent (RFC 7009): an unknown or missing token still answers `200` and clears the cookies, so that a client can always log out. Only `scope: 'all'` requires a valid access token or an active refresh token, and answers `401` without.
-
+- `scope: 'all'` from an [impersonation](#impersonation) session answers `403 IMPERSONATION_FORBIDDEN`: the support agent ends the impersonation, not the sessions of the user. The session is recognized by its access token, or by the record of its refresh token (sessions store).
 - In cookie mode, the refresh token cookie of a cross-origin request gets `403 CROSS_ORIGIN_REQUEST`, as on `/auth/refresh`.
 
-Outside the routes, `auth.revokeSession(refreshToken, { scope })` does the same, and returns `{ userId, sessionId }`, or `undefined` when nothing was revoked. To list the sessions of a user and log out one device, see [The sessions store](#the-sessions-store).
+Outside the routes, `auth.revokeSession(refreshToken, { scope })` does the same, and returns `{ userId, sessionId }`, or `undefined` when nothing was revoked; with `scope: 'all'`, it throws `IMPERSONATION_FORBIDDEN` for the refresh token of an impersonation session. To list the sessions of a user and log out one device, see [The sessions store](#the-sessions-store).
 
 ## Revoke every session after a password change
 

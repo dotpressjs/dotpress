@@ -185,7 +185,8 @@ export interface Auth {
    *
    * With `scope: 'all'`, revokes every session of the user, on every
    * device. The token must then be active (neither used, revoked nor
-   * expired).
+   * expired), and not of an impersonation session: that one throws
+   * `IMPERSONATION_FORBIDDEN`.
    *
    * Returns `undefined`, without revoking anything, for an unknown token,
    * or an inactive token with `scope: 'all'`.

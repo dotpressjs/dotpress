@@ -1861,6 +1861,74 @@ export const describeDataProvider = (options: DescribeDataProviderOptions) => {
         }
       )
 
+      /** A link token of the main user, stored outside any transaction. */
+      const storeLinkToken = async (ctx: TestContext, maxAttempts: number) => {
+        const tokens = need(ctx, 'tokens')
+        const token = {
+          purpose: 'mfa_challenge',
+          tokenHash: `hash-${crypto.randomUUID()}`,
+          at: new Date(),
+        } as const
+        const { id } = await tokens.create({
+          purpose: token.purpose,
+          tokenHash: token.tokenHash,
+          userId: user,
+          identifier: null,
+          scope: null,
+          payload: {},
+          expiresAt: new Date(Date.now() + 60_000),
+          maxAttempts,
+        })
+        return { tokens, id, query: token }
+      }
+
+      itFeature('transaction')(
+        'keeps the count of parallel transactions that read then write',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+          const { tokens, id, query } = await storeLinkToken(ctx, RACE + 2)
+          if (!tokens.recordFailedAttempt) {
+            return ctx.skip('the tokens store has no recordFailedAttempt')
+          }
+
+          // A wrong code: the challenge is read, then its attempt counted.
+          const attempts = await race(() =>
+            transaction(async (tx) => {
+              const found = await tx.tokens!.find(query)
+              if (!found) throw new Error('describeDataProvider(): token lost')
+              return tx.tokens!.recordFailedAttempt!(found.id)
+            })
+          )
+
+          expect([...attempts].sort((a, b) => a - b)).toEqual(
+            Array.from({ length: RACE }, (_, index) => index + 1)
+          )
+          expect(await tokens.find(query)).toMatchObject({
+            id,
+            attempts: RACE,
+          })
+        }
+      )
+
+      itFeature('transaction')(
+        'lets one of parallel transactions consume a token',
+        async (ctx) => {
+          const transaction = need(ctx, 'transaction').bind(provider)
+          const { tokens, query } = await storeLinkToken(ctx, 1)
+
+          // A link: the token is read, checked, then consumed.
+          const consumed = await race(() =>
+            transaction(async (tx) => {
+              const found = await tx.tokens!.find(query)
+              return found ? tx.tokens!.consume(query) : undefined
+            })
+          )
+
+          expect(consumed.filter(Boolean)).toHaveLength(1)
+          expect(await tokens.find(query)).toBeUndefined()
+        }
+      )
+
       itFeature('recordEvent')(
         'records events, inside a transaction when supported',
         async (ctx) => {

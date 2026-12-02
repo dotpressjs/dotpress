@@ -151,12 +151,12 @@ describe('OpenID Connect', () => {
     ).toEqual({ connectionId: null })
   })
 
-  it('adds an account of the domain only once its address is verified', async () => {
+  it('claims an unverified account of the domain for the IdP user', async () => {
     await setupAcme({ enforced: false, jit: true })
     // An account someone opened for Grace's address, never verified.
     const { id } = await api.tenants.createUser({
       email: 'grace@acme.com',
-      passwordHash: null,
+      passwordHash: 'hash chosen by someone else',
       emailVerified: false,
     })
 
@@ -164,8 +164,50 @@ describe('OpenID Connect', () => {
       subject: 'idp-grace',
       email: 'grace@acme.com',
     })
+    expect(redirect.searchParams.get('error')).toBeNull()
+    expect(await api.tenants.findRole('acme', id)).toBe('member')
+    // The IdP proved the address: what was set before is gone.
+    expect(await api.tenants.findUserById(id)).toMatchObject({
+      email_verified: 1,
+      password_hash: null,
+    })
+  })
+
+  it('trusts the addresses of an IdP without email_verified when told to', async () => {
+    const ownerId = await api.createUser('ada@acme.com')
+    const sso = acmeSso({ enforced: false, jit: true })
+    await api.createOrganization(
+      { id: 'acme', domain: 'acme.com', ownerId },
+      { ...sso, connection: { ...sso.connection, trustEmail: true } }
+    )
+    const withoutClaim = {
+      subject: 'idp-grace',
+      email: 'grace@acme.com',
+      claims: { email_verified: undefined },
+    }
+
+    const { redirect } = await acmeLogin(withoutClaim)
+    expect(redirect.searchParams.get('error')).toBeNull()
+    expect(await api.tenants.findUserByEmail('grace@acme.com')).toMatchObject({
+      email_verified: 1,
+    })
+    // An explicit `false` still refuses.
+    const refused = await acmeLogin({
+      subject: 'idp-bob',
+      email: 'bob@acme.com',
+      emailVerified: false,
+    })
+    expect(refused.redirect.searchParams.get('error')).toBe('SSO_REJECTED')
+  })
+
+  it('refuses an IdP without email_verified by default', async () => {
+    await setupAcme({ enforced: false, jit: true })
+    const { redirect } = await acmeLogin({
+      subject: 'idp-grace',
+      email: 'grace@acme.com',
+      claims: { email_verified: undefined },
+    })
     expect(redirect.searchParams.get('error')).toBe('SSO_REJECTED')
-    expect(await api.tenants.findRole('acme', id)).toBeUndefined()
   })
 
   it('logs a member in with the cookies', async () => {

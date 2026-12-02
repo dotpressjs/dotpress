@@ -57,6 +57,9 @@ const DEV_SECRET_KEY: SecretKey = {
   key: Buffer.alloc(32, 'development').toString('base64'),
 }
 
+/** The SQLite file without `DATABASE_PATH`. */
+export const DEFAULT_DATABASE_PATH = 'data/saas-auth.db'
+
 /** A client id and secret pair, when both are set. */
 const client = (
   clientId: string | undefined,
@@ -135,7 +138,7 @@ export const loadConfig = (env: Env = process.env): Config => {
     port,
     apiUrl,
     appUrl,
-    databasePath: env.DATABASE_PATH ?? 'data/saas-auth.db',
+    databasePath: env.DATABASE_PATH ?? DEFAULT_DATABASE_PATH,
     keys,
     secretKey,
     rpId: env.PASSKEY_RP_ID ?? new URL(appUrl).hostname,

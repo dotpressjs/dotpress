@@ -63,11 +63,12 @@ export interface SecretKeyMaterial {
  */
 export interface SecretBox {
   /**
-   * Encrypts a value (AES-256-GCM): `v1.<keyId>.<iv>.<ciphertext>`,
+   * Encrypts a value (AES-256-GCM): `v2.<keyId>.<iv>.<ciphertext>`,
    * base64url. `context` is authenticated with it (what the value is, and
    * the row it belongs to): `open()` needs the same context, so that a
    * sealed value moved to another row or read as another kind of value
-   * does not open.
+   * does not open. `v2` is the format with the context: values of another
+   * format do not open.
    */
   seal(plaintext: string, context: string): Promise<string>
   /**
@@ -136,12 +137,12 @@ export const createSecretBox = (
         active!.aes,
         new TextEncoder().encode(plaintext)
       )
-      return `v1.${active!.id}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`
+      return `v2.${active!.id}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ciphertext))}`
     },
 
     async open(sealed, context) {
       const [version, keyId, iv, ciphertext] = sealed.split('.')
-      if (version !== 'v1' || !iv || !ciphertext) return undefined
+      if (version !== 'v2' || !iv || !ciphertext) return undefined
       const key = (await getKeys()).find((item) => item.id === keyId)
       if (!key) return undefined
       try {

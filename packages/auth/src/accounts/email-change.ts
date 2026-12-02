@@ -1,5 +1,7 @@
 import { AuthError } from '../core/errors.js'
 import { sha256 } from '../core/secrets.js'
+import { assertRecentSecondFactor } from '../mfa/engine.js'
+import { revokeTrustedDevices } from '../mfa/service.js'
 import type { RequestMeta } from '../types.js'
 import {
   assertNoSsoEnforcement,
@@ -17,17 +19,24 @@ export interface EmailChangeService {
    * Sends a confirmation link to the new address, and a notice to the
    * current one (`emailChange.notifyOldAddress`). Checking the identity
    * of the user (current password, recent authentication) is the
-   * caller's: the route does it. Nothing is sent when another account
-   * uses the address. Throws `ACCOUNT_NOT_FOUND`, `SSO_REQUIRED` when the
-   * current or the new address belongs to a domain that logs in with SSO
-   * (`enforced`), or `PROVIDER_UNAVAILABLE` when the messages cannot be
-   * delivered.
+   * caller's: the route does it. A user with a second factor needs one
+   * within 10 minutes (`mfaVerifiedAt`, see `mfa`): the email factor and
+   * the links follow the address. Nothing is sent when another account
+   * uses the address. Throws `ACCOUNT_NOT_FOUND`, `MFA_REQUIRED`
+   * (`data.maxAgeSeconds`), `SSO_REQUIRED` when the current or the new
+   * address belongs to a domain that logs in with SSO (`enforced`), or
+   * `PROVIDER_UNAVAILABLE` when the messages cannot be delivered.
    */
   request(
     input: {
       userId: string
       newEmail: string
       redirectTo?: string
+      /**
+       * Last second factor of the session (`mfaVerifiedAt`, or `authTime`
+       * of a session whose `amr` has `mfa`).
+       */
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
       locale?: string
     },
@@ -36,9 +45,10 @@ export interface EmailChangeService {
   /**
    * Sets the new address with the token of its link
    * (`users.setEmail()`), invalidates the pending links and challenges,
-   * revokes every session (`emailChange.revokeSessions`), and notifies the
-   * old address. Throws `INVALID_TOKEN`, `SSO_REQUIRED` (see `request()`),
-   * or `EMAIL_TAKEN` when another account took the address meanwhile.
+   * revokes the trusted devices and every session
+   * (`emailChange.revokeSessions`), and notifies the old address. Throws
+   * `INVALID_TOKEN`, `SSO_REQUIRED` (see `request()`), or `EMAIL_TAKEN`
+   * when another account took the address meanwhile.
    */
   confirm(
     input: { token: string; meta?: RequestMeta; locale?: string },
@@ -54,6 +64,11 @@ export const createEmailChangeService = (
     const users = settings.dataProvider.users!
     const account = await users.findAccount!(input.userId)
     if (!account) throw new AuthError('ACCOUNT_NOT_FOUND')
+    await assertRecentSecondFactor(
+      settings,
+      account.userId,
+      input.mfaVerifiedAt
+    )
     const newEmail = normalizeEmail(input.newEmail)
     // An account of an enforced domain keeps its address: another one
     // would take it out of its IdP.
@@ -123,6 +138,14 @@ export const createEmailChangeService = (
         if (changed === 'taken') throw new AuthError('EMAIL_TAKEN')
         // The links sent to the old address, and the challenges, end.
         await invalidatePendingTokens(provider, account.userId)
+        // The email factor now sends its codes to the new address: the
+        // devices that skip the second factor end.
+        await revokeTrustedDevices(
+          provider,
+          record,
+          account.userId,
+          'factors_changed'
+        )
         if (options.revokeSessions) {
           await sessions.revokeAll(
             provider,

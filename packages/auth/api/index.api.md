@@ -138,6 +138,7 @@ export type AuthErrorCode =
   | 'CLIENT_NOT_ALLOWED'
   | 'SESSION_REJECTED'
   | 'MFA_REQUIRED'
+  | 'IMPERSONATION_FORBIDDEN'
   | 'REAUTHENTICATION_REQUIRED'
   | MfaErrorCode
   | PasskeyErrorCode
@@ -207,6 +208,12 @@ export type AuthMessage =
       type: 'password_changed'
       to: string
       userId: string
+    }
+  | {
+      type: 'account_claimed'
+      to: string
+      userId: string
+      passwordRemoved: boolean
     }
   | {
       type: 'email_change'
@@ -511,6 +518,7 @@ export interface EmailChangeService {
       userId: string
       newEmail: string
       redirectTo?: string
+      mfaVerifiedAt?: Date
       meta?: RequestMeta
       locale?: string
     },
@@ -538,6 +546,7 @@ export interface EmailVerificationOptions {
 export interface EmailVerificationResult {
   status: 'verified'
   userId: string
+  passwordRemoved: boolean
   tokens: IssuedTokens | undefined
 }
 
@@ -546,6 +555,7 @@ export interface EmailVerificationService {
     input: {
       email: string
       redirectTo?: string
+      codeChallenge?: string
       meta?: RequestMeta
       locale?: string
     },
@@ -554,7 +564,9 @@ export interface EmailVerificationService {
   verify(
     input: {
       token: string
+      codeVerifier?: string
       meta?: RequestMeta
+      locale?: string
     },
     context?: ServiceContext
   ): Promise<EmailVerificationResult>
@@ -765,12 +777,16 @@ export interface MagicLinkService {
     },
     context?: ServiceContext
   ): Promise<void>
-  verify(input: {
-    token: string
-    codeVerifier?: string
-    meta?: RequestMeta
-    trustedDeviceToken?: string
-  }): Promise<LoginResult>
+  verify(
+    input: {
+      token: string
+      codeVerifier?: string
+      meta?: RequestMeta
+      locale?: string
+      trustedDeviceToken?: string
+    },
+    context?: ServiceContext
+  ): Promise<LoginResult>
 }
 
 export type MessageChannel = 'email' | 'sms'
@@ -1174,6 +1190,7 @@ export interface OAuthService {
     redirectTo?: string
     codeChallenge?: string
     linkUserId?: string
+    linkSessionId?: string
   }): Promise<{
     url: URL
     state: string
@@ -1184,6 +1201,7 @@ export interface OAuthService {
     state: string | undefined
     meta?: RequestMeta
     trustedDeviceToken?: string
+    onInvalidState?: () => Promise<void>
   }): Promise<OAuthCallbackResult>
   readonly identities: {
     list(userId: string): Promise<IdentityInfo[]>
@@ -1206,6 +1224,7 @@ export interface OidcSsoConnection {
   clientId: string
   clientSecret: string
   scopes?: readonly string[]
+  trustEmail?: boolean
   enabled: boolean
 }
 
@@ -1736,6 +1755,7 @@ export interface SignUpInput {
   password: string
   extra?: Record<string, unknown>
   redirectTo?: string
+  codeChallenge?: string
   meta?: RequestMeta
   locale?: string
 }
@@ -1869,6 +1889,7 @@ export interface SsoService {
     state: string | undefined
     meta?: RequestMeta
     trustedDeviceToken?: string
+    onInvalidState?: () => Promise<void>
   }): Promise<SsoCallbackResult>
   metadata(connectionId: string): Promise<string>
 }

@@ -7,7 +7,7 @@ import { createSaasApp } from '../src/app.ts'
 import { nodeClientIp } from '../src/client-ip.ts'
 import { generateKeys, loadConfig } from '../src/config.ts'
 import { openDatabase } from '../src/db/database.ts'
-import { PASSWORD } from './support.ts'
+import { PASSWORD, pkcePair } from './support.ts'
 
 // The app served by Node.js (@hono/node-server), reached over HTTP, with
 // the settings of development and the emails of server.ts, kept in memory.
@@ -66,7 +66,12 @@ const post = async (
 }
 
 it('signs up, logs in and creates an organization over HTTP', async () => {
-  await post('/auth/sign-up', { email: 'ada@acme.com', password: PASSWORD })
+  const { verifier, challenge } = pkcePair()
+  await post('/auth/sign-up', {
+    email: 'ada@acme.com',
+    password: PASSWORD,
+    codeChallenge: challenge,
+  })
   // The link of the email opens the page of the front-end.
   const link = await vi.waitFor(() => {
     const [mail] = outbox.sent
@@ -77,7 +82,10 @@ it('signs up, logs in and creates an organization over HTTP', async () => {
     return new URL(url[0])
   })
   const token = link.searchParams.get('token')
-  expect((await post('/auth/email/verify', { token })).res.status).toBe(200)
+  expect(
+    (await post('/auth/email/verify', { token, codeVerifier: verifier })).res
+      .status
+  ).toBe(200)
 
   // The proxy gives the address of the client: the session records it.
   const login = await post(

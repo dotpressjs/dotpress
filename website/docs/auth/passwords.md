@@ -139,7 +139,7 @@ createAuth({
 A counter that crosses its limit emits a `login.locked` [event](./events). A request already refused by one limit adds nothing to the other counters.
 
 :::warning Behind a proxy
-The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, the `getIp` option of the adapter): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. The IP limits always count: the requests without client address share one `unknown` counter, and the loopback addresses one counter each. The first request without client address, or from a loopback address, logs a warning. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
+The IP address comes from the HTTP server. Behind a load balancer or a reverse proxy, configure the server to trust the proxy headers (Express `trust proxy`, Fastify `trustProxy`, the `getIp` option of the adapter): otherwise every client shares the address of the proxy, and one attacker locks out everyone on a username. The IP limits always count: the requests without client address share one `unknown` counter, and the loopback addresses one counter each. The first request without client address, or from a loopback address, logs a warning, and each `429` of such a request logs an error. See [Client IP address](/routing/http-options#client-ip-address-behind-a-proxy).
 :::
 
 ### Other routes
@@ -151,13 +151,13 @@ The same store counts the other routes, with their own groups. They answer `429 
 | `signUp.ip`, `signUp.email` | 5 per hour, 3 per hour per address | sign-ups |
 | `emailRequests.email`, `emailRequests.ip` | 3 and 10 per hour | the requests that send a link: verification resend, forgotten password, email change, magic link |
 | `tokenChecks.ip` | 10 per 15 minutes | the checks of a link or a code: email verification, password reset, email change confirmation, magic link, handoff code, MFA challenge, passkey login |
-| `stepUp.user` | 10 failures per 15 minutes | wrong current passwords and codes: password change, email change, [step-up](./step-up) |
+| `stepUp.user` | 10 failures and 30 attempts per 15 minutes | wrong current passwords and codes: password change, email change, factor confirmation, [step-up](./step-up) |
 | `mfa.sendCode` | 5 per 15 minutes per user | codes sent by email or SMS: [MFA](./mfa), step-up, enrollment |
-| `mfa.verify` | 10 failures per 15 minutes per user | wrong second factors: `/auth/mfa/verify`, `/auth/step-up` |
-| `mfa.enrollIp`, `mfa.phoneNumber` | 10 per hour per IP address, 3 per hour per number | enrollments of a factor (`POST /auth/mfa/factors`), and of a phone number |
+| `mfa.verify` | 10 failures and 30 attempts per 15 minutes per user | second factors: `/auth/mfa/verify`, `/auth/step-up` |
+| `mfa.enrollIp`, `mfa.phoneNumber` | 10 per hour per IP address, 3 per hour per number | enrollments of a factor (`POST /auth/mfa/factors`), and every code sent to a phone number: enrollment, login, step-up |
 | `passkeys.ip` | 30 per 15 minutes | [passkey](./passkeys) login challenges |
-| `oauth.ip`, `oauth.callbackIp` | 30 per 15 minutes | [social login](./oauth) flows started, callbacks per IP address |
-| `sso.ip`, `sso.callbackIp` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries, callbacks per IP address |
+| `oauth.ip`, `oauth.callbackIp` | 30 per 15 minutes | [social login](./oauth) flows started, and callbacks without a valid state, per IP address |
+| `sso.ip`, `sso.callbackIp` | 30 per 15 minutes | [SSO](./sso) flows started and discoveries, and callbacks without a valid state, per IP address |
 
 ### A shared store
 
@@ -200,7 +200,7 @@ ON CONFLICT (key) DO UPDATE SET
 RETURNING count, reset_at;
 ```
 
-`rateLimits: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`.
+`rateLimits: false` disables the protection, only when the infrastructure (an API gateway, a WAF) already limits `/auth/login`. `createAuth()` refuses it with `oauth` or `sso`, whose store keeps the states already used: turn the limits off one by one instead.
 
 ### Custom policies
 

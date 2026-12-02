@@ -2,7 +2,7 @@
 
 ## Reset
 
-`passwordReset` adds the forgotten password flow. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `setPasswordHash`) and `tokens` (with `invalidate`) [stores](./data-provider#the-stores).
+`passwordReset` adds the forgotten password flow. It needs [messages and links](./messages), and the `users` (`findAccount`, `findByEmail`, `setPasswordHash`, `markEmailVerified`) and `tokens` (with `invalidate`) [stores](./data-provider#the-stores), plus the methods that claim an [unverified account](#unverified-accounts) in the other stores the data provider defines (see [Magic link](./magic-link#unverified-accounts)).
 
 ```ts
 passwordReset: {
@@ -26,6 +26,10 @@ passwordReset: {
 - A reset invalidates every pending link and challenge of the account: email verification, password reset, email change, [magic link](./magic-link), handoff code and MFA challenge.
 - Events: `password.reset_requested` (existing accounts only), `password.reset` and `password.changed` (`via: 'reset'`).
 
+### Unverified accounts
+
+A reset link proves the address. On an unverified account, the reset first claims it for the owner of the address, like a [magic link](./magic-link#unverified-accounts): the password, the passkeys, the linked provider accounts, the second factors, the recovery codes, the trusted devices and the sessions set before are removed, the address is verified (`users.markEmailVerified()`), and an `account_claimed` message is sent. The new password is set after.
+
 ## Change
 
 `POST /auth/password/change` is on when the data provider has `users.setPasswordHash()` (and `users.findAccount()`).
@@ -48,7 +52,7 @@ Authorization: Bearer …
 
 The other sessions of the user are revoked (`password_changed`); the current one stays, with the [sessions store](./sessions#the-sessions-store). Without it, sessions cannot be singled out: every session is revoked, the current one included. `password_changed` is sent when `messages` is set. A change or a reset revokes the [trusted devices](./mfa#trusted-devices) of the user, and invalidates its pending links and challenges.
 
-`rateLimits.stepUp` counts failures only, with the `peek()` method of the rate limit store: `createAuth()` rejects a store without it, unless `rateLimits.stepUp.user` counts attempts.
+`rateLimits.stepUp` counts the failures, with the `peek()` method of the rate limit store, under a ceiling of 30 attempts per 15 minutes: `createAuth()` rejects a store without `peek()`, unless `rateLimits.stepUp.user` counts attempts only.
 
 ## Services
 

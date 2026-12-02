@@ -39,15 +39,17 @@
 - [ ] The cost of the hasher (`password.hasher`) is measured on your servers, and matches your stored hashes. [Hashers](./passwords#hashers)
 - [ ] `updatePasswordHash()` stores the new hash only while the stored one is `previousHash` (compare-and-set). [Upgrading the hashes](./passwords#upgrading-the-hashes)
 - [ ] With several instances, the rate limits use a shared store. [Shared store](./passwords#a-shared-store)
-- [ ] Behind a proxy, the adapter reads the client IP address from the proxy headers (`trust proxy`, `trustProxy`, `getIp`): otherwise every client shares one IP counter, and the auth logs a warning. [Proxy](./passwords#brute-force-protection)
+- [ ] Behind a proxy, the adapter reads the client IP address from the proxy headers (`trust proxy`, `trustProxy`, `getIp`): otherwise every client shares one IP counter, one client can make the link, code and callback routes answer `429` for everyone, and the auth logs a warning at the first such request and an error at each `429`. [Proxy](./passwords#brute-force-protection)
 - [ ] `rateLimits.login.ip` is set when one client trying many accounts is a threat: it is off by default. [Brute force protection](./passwords#brute-force-protection)
 - [ ] Your own sign-up and password reset routes answer the same way whether the account exists or not, as the routes of the auth do. [Enumeration](./passwords#account-enumeration)
-- [ ] `signUp.autoLogin` stays off when the list of your users must stay private: its answer tells whether an address has an account. [Sign-up](./sign-up#starting-a-session)
+- [ ] `signUp.autoLogin` is `false` when the list of your users must stay private: its answer tells whether an address has an account. It defaults to `true` without `emailVerification`. [Sign-up](./sign-up#starting-a-session)
 
 ## Accounts and links
 
 - [ ] `redirects.allowed` lists the pages of your apps only. [Redirects](./messages#redirects)
 - [ ] Password logins of unverified accounts are refused when the app relies on the address (`emailVerification.required`). [Verification](./email-verification#verification)
+- [ ] The sign-up page sends a PKCE `codeChallenge`, and the verification page its `codeVerifier`: a link opened without it removes the password, which may be the one of someone who signed up with the address of another, and the page offers a password reset (`passwordRemoved`). [Binding the link to the browser](./email-verification#binding-the-link-to-the-browser)
+- [ ] The `account_claimed` message is sent: it tells the owner of an address that what was set on the account before the proof (password, passkeys, linked accounts, factors) was removed. [Unverified accounts](./magic-link#unverified-accounts)
 - [ ] Magic links requested from a client that can keep a secret are bound to it with PKCE (`codeChallenge`): the server does not require it. [Binding the link to a device](./magic-link#binding-the-link-to-a-device)
 - [ ] `handoff.pkce` stays `'required'`. [Handoff codes](./magic-link#handoff-codes)
 - [ ] With `messages.timing: 'after_commit'`, the failures of `messages.send` are monitored: the routes that answer the same for every address only log them. [Timing](./messages#timing)
@@ -75,12 +77,12 @@
 
 - [ ] `resolveUser` trusts an address only when the IdP verified it (`profile.emailVerified`) and for the domains its connection owns, and rejects the others with `ssoRejected()`. [Resolving the user](./sso#resolving-the-user)
 - [ ] A tenant proves the ownership of a domain before its connection is trusted for it. [Resolving the user](./sso#resolving-the-user)
-- [ ] `trustEmail` is on only for the SAML IdPs that verify the addresses they send. [SAML](./sso#saml)
+- [ ] `trustEmail` is on only for the IdPs that verify the addresses they send: SAML, and OpenID Connect without an `email_verified` claim. [SAML](./sso#saml), [OpenID Connect](./sso#openid-connect)
 - [ ] When the tenants enter the issuers of their IdPs, `createSso({ fetch })` refuses private, loopback and link-local addresses. [Issuers chosen by the tenants](./sso#issuers-chosen-by-the-tenants)
 - [ ] The domains that log in with their IdP are enforced (`enforced: true`), so that no password, link or social login opens a new session for them, and the sessions opened before the enforcement are revoked. [Enforcement](./sso#discovery-and-enforcement)
 - [ ] `trustIdpMfa` is on only for IdPs that enforce their MFA. [MFA of the IdP](./sso#mfa-of-the-idp)
 - [ ] SAML IdP-initiated logins stay off unless a tenant needs them. [IdP-initiated logins](./sso#idp-initiated-logins)
-- [ ] With SAML, `replayStore` is a store of its own, shared by the instances. [Replays](./sso#replays)
+- [ ] With SAML, `replayStore` is shared by the instances, and keeps each ID until its end: not the memory store of the rate limits, whose counters could evict the IDs. [Replays](./sso#replays)
 - [ ] The certificates of the IdPs are rotated with both in `idpCertificates` during the switch. [Certificate rotation](./sso#certificate-rotation)
 
 ## Authorization

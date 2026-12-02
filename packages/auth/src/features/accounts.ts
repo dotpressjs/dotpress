@@ -6,6 +6,7 @@ import type {
   ResolvedPasswordResetOptions,
   ResolvedSignUpOptions,
 } from '../accounts/types.js'
+import { claimStores } from '../accounts/shared.js'
 import {
   registerChangeEmailRoute,
   registerExchangeHandoffRoute,
@@ -70,13 +71,15 @@ export const emailVerificationFeature: AuthFeature<ResolvedEmailVerificationOpti
       needsMessages('emailVerification', settings)
       return settings.emailVerification
     },
-    stores: () => [
+    stores: (_options, settings) => [
       'users.findAccount',
       'users.findByEmail',
-      'users.markEmailVerified',
       ...LINK_TOKENS,
       // The sessions opened before the proof end with their links.
       'tokens.invalidate',
+      // A link opened without the verifier of the sign-up claims the
+      // account: its password and credentials are removed.
+      ...claimStores(settings.dataProvider),
     ],
     routes: {
       verifyEmail: registerVerifyEmailRoute,
@@ -92,12 +95,13 @@ export const passwordResetFeature: AuthFeature<ResolvedPasswordResetOptions> = {
     needsMessages('passwordReset', settings)
     return settings.passwordReset
   },
-  stores: () => [
+  stores: (_options, settings) => [
     'users.findAccount',
     'users.findByEmail',
-    'users.setPasswordHash',
     ...LINK_TOKENS,
     'tokens.invalidate',
+    // A reset claims an unverified account before setting the password.
+    ...claimStores(settings.dataProvider),
   ],
   routes: {
     forgotPassword: registerForgotPasswordRoute,
@@ -126,12 +130,15 @@ export const emailChangeFeature: AuthFeature<ResolvedEmailChangeOptions> = {
     needsPeek('emailChange', settings)
     return settings.emailChange
   },
-  stores: () => [
+  stores: (_options, settings) => [
     'users.findAccount',
     'users.findByEmail',
     'users.setEmail',
     ...LINK_TOKENS,
     'tokens.invalidate',
+    ...(settings.dataProvider.trustedDevices
+      ? ['trustedDevices.revokeAll']
+      : []),
   ],
   routes: {
     changeEmail: registerChangeEmailRoute,
@@ -147,15 +154,15 @@ export const magicLinkFeature: AuthFeature<ResolvedMagicLinkOptions> = {
     needsMessages('magicLink', settings)
     return settings.magicLink
   },
-  stores: (options) => [
+  stores: (options, settings) => [
     'users.findAccount',
     'users.findByEmail',
-    'users.markEmailVerified',
-    // An unverified account is claimed: its password is removed.
-    'users.setPasswordHash',
     ...(options.signUp ? ['users.create'] : []),
     ...LINK_TOKENS,
     'tokens.invalidate',
+    // An unverified account is claimed: its password and credentials are
+    // removed.
+    ...claimStores(settings.dataProvider),
   ],
   routes: {
     requestMagicLink: registerRequestMagicLinkRoute,

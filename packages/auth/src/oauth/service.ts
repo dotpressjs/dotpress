@@ -66,13 +66,22 @@ export interface OAuthService {
     redirectTo?: string
     /** PKCE `codeChallenge` of the handoff code (`mode: 'body'`). */
     codeChallenge?: string
-    /** Links the provider account to this user, instead of a login. */
+    /**
+     * Links the provider account to this user, instead of a login. Give
+     * `linkSessionId` with it.
+     */
     linkUserId?: string
+    /**
+     * The session of `linkUserId` that starts the link: the callback
+     * refuses the link with `SESSION_REVOKED` once it is revoked or ended.
+     */
+    linkSessionId?: string
   }): Promise<{ url: URL; state: string }>
   /**
    * Ends a flow with the callback parameters and the sealed `state`, once
    * per flow. Throws `OAUTH_STATE_INVALID` (with `redirectTo` unknown), or
-   * an `OAuthCallbackError` carrying the `redirectTo` of the flow.
+   * an `OAuthCallbackError` carrying the `redirectTo` of the flow
+   * (`SESSION_REVOKED` for a link whose session ended).
    */
   callback(input: {
     provider: string
@@ -81,6 +90,13 @@ export interface OAuthService {
     meta?: RequestMeta
     /** Skips the second factor while valid (`mfa.trustedDevices`). */
     trustedDeviceToken?: string
+    /**
+     * Called when the state does not open, is expired or was already used,
+     * before `OAUTH_STATE_INVALID`: the routes count the
+     * `oauth.callbackIp` limit there, so that valid flows are never
+     * counted. Its errors are thrown as they are.
+     */
+    onInvalidState?: () => Promise<void>
   }): Promise<OAuthCallbackResult>
   readonly identities: {
     /** Provider accounts of a user, oldest first. */
@@ -144,14 +160,13 @@ export const assertHandoffChallenge = (
 
 /**
  * Marks the state of a flow as used until it expires: `false` when it
- * was already used (a replayed callback). Without store, `true`.
+ * was already used (a replayed callback).
  */
 export const consumeFlowState = async (
-  store: RateLimitStore | undefined,
+  store: RateLimitStore,
   key: string,
   expiresAt: number
 ) => {
-  if (!store) return true
   const ttl = Math.max(1, Math.ceil(expiresAt - Date.now() / 1000))
   return (await store.increment(key, ttl)).count === 1
 }
@@ -164,7 +179,8 @@ interface FlowState {
   mode: OAuthMode
   redirectTo: string
   codeChallenge: string | undefined
-  linkUserId: string | undefined
+  /** A link: the user, and the session that started it. */
+  link: { userId: string; sessionId: string } | undefined
   secrets: OAuthFlowSecrets
   /** Seconds since the epoch. */
   expiresAt: number
@@ -182,12 +198,18 @@ const isFlowState = (value: unknown): value is FlowState => {
   if (typeof value !== 'object' || value === null) return false
   const state = value as Record<string, unknown>
   const secrets = state.secrets as Record<string, unknown> | undefined
+  const link = state.link as Record<string, unknown> | undefined
   return (
     typeof state.id === 'string' &&
     typeof state.provider === 'string' &&
     (state.mode === 'cookie' || state.mode === 'body') &&
     typeof state.redirectTo === 'string' &&
     typeof state.expiresAt === 'number' &&
+    (link === undefined ||
+      (typeof link === 'object' &&
+        link !== null &&
+        typeof link.userId === 'string' &&
+        typeof link.sessionId === 'string')) &&
     typeof secrets === 'object' &&
     secrets !== null &&
     typeof secrets.state === 'string' &&
@@ -198,7 +220,10 @@ const isFlowState = (value: unknown): value is FlowState => {
 
 export const createOAuthService = (kit: OAuthKit): OAuthService => {
   const { accounts, feature, secrets, handoff } = kit
-  const { settings, run } = accounts
+  const { settings, run, runWithMessages } = accounts
+  // `createAuth()` refuses oauth without rateLimits: its store keeps the
+  // states already used.
+  const usedStates = settings.rateLimits!.store
   const options = feature.options
   const providerIds = new Set(feature.providers.map((item) => item.id))
 
@@ -211,7 +236,11 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     }
   }
 
-  const readState = async (sealed: string | undefined, provider: string) => {
+  const readState = async (
+    sealed: string | undefined,
+    provider: string,
+    onInvalidState: (() => Promise<void>) | undefined
+  ) => {
     const opened =
       sealed === undefined
         ? undefined
@@ -227,14 +256,38 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
       state.provider !== provider ||
       state.expiresAt <= Date.now() / 1000 ||
       !(await consumeFlowState(
-        settings.rateLimits?.store,
+        usedStates,
         `oauth-state:${state.id}`,
         state.expiresAt
       ))
     ) {
+      await onInvalidState?.()
       throw new AuthError('OAUTH_STATE_INVALID')
     }
     return state
+  }
+
+  /**
+   * Throws `SESSION_REVOKED` when the session that started a link is
+   * revoked, ended, or of another user: with the sessions store, or
+   * `isSessionRevoked()`. Without either, nothing tells it.
+   */
+  const assertLinkSession = async (
+    provider: DataProvider,
+    userId: string,
+    sessionId: string
+  ) => {
+    const stored = await provider.sessions?.find(sessionId)
+    if (
+      (stored &&
+        (stored.revokedAt ||
+          stored.userId !== userId ||
+          (stored.expiresAt && stored.expiresAt.getTime() <= Date.now()))) ||
+      (provider.isSessionRevoked &&
+        (await provider.isSessionRevoked(sessionId)))
+    ) {
+      throw new AuthError('SESSION_REVOKED')
+    }
   }
 
   const sealTokens = async (providerId: string, profile: OAuthProfile) =>
@@ -275,7 +328,7 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
     meta: RequestMeta
   ) => {
     const tokens = await sealTokens(providerId, profile)
-    return run({ meta }, async (provider, record) => {
+    return runWithMessages({ meta }, async (provider, record, outbox) => {
       const identity = await provider.identities!.find({
         provider: providerId,
         subject: profile.subject,
@@ -299,8 +352,16 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
           throw new AuthError('ACCOUNT_LINK_REQUIRED')
         }
         // The provider proved the address: an unverified account loses
-        // what was set before (a password, sessions of a pre-hijacker).
-        await claimUnverifiedAccount(accounts, provider, record, account)
+        // what a pre-hijacker set before (password, sessions, passkeys,
+        // linked identities, second factors, trusted devices), and its
+        // owner gets the `account_claimed` notice.
+        await claimUnverifiedAccount(
+          accounts,
+          provider,
+          record,
+          account,
+          outbox
+        )
         await link(provider, record, {
           userId: account.userId,
           provider: providerId,
@@ -339,6 +400,12 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
   return {
     async start(input) {
       assertProvider(input.provider)
+      const { linkUserId, linkSessionId } = input
+      if ((linkUserId === undefined) !== (linkSessionId === undefined)) {
+        throw new TypeError(
+          'auth.oauth.start(): give linkUserId and linkSessionId together (the user, and the session that starts the link).'
+        )
+      }
       if (input.mode === 'body' && !handoff) {
         throw new TypeError(
           'auth.oauth.start(): mode "body" requires handoff (the handoff code of the callback).'
@@ -357,7 +424,10 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
         mode: input.mode,
         redirectTo,
         codeChallenge: input.mode === 'body' ? input.codeChallenge : undefined,
-        linkUserId: input.linkUserId,
+        link:
+          linkUserId !== undefined && linkSessionId !== undefined
+            ? { userId: linkUserId, sessionId: linkSessionId }
+            : undefined,
         secrets: flow,
         expiresAt: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL,
       }
@@ -374,7 +444,11 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
 
     async callback(input) {
       assertProvider(input.provider)
-      const state = await readState(input.state, input.provider)
+      const state = await readState(
+        input.state,
+        input.provider,
+        input.onInvalidState
+      )
       const meta = input.meta ?? NO_REQUEST
       try {
         const profile = await feature.callback({
@@ -384,9 +458,12 @@ export const createOAuthService = (kit: OAuthKit): OAuthService => {
           secrets: state.secrets,
         })
 
-        if (state.linkUserId !== undefined) {
-          const userId = state.linkUserId
+        if (state.link !== undefined) {
+          const { userId, sessionId } = state.link
           const identityId = await run({ meta }, async (provider, record) => {
+            // A link started before a remediation (password reset, logout
+            // everywhere) does not end after it.
+            await assertLinkSession(provider, userId, sessionId)
             const existing = await provider.identities!.find({
               provider: input.provider,
               subject: profile.subject,

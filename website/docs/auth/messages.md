@@ -22,6 +22,7 @@ const auth = createAuth({
 | `sign_up_existing_account` | an address that signs up again | `resetUrl` (with `passwordReset`) |
 | `password_reset` | the address of the account | `url`, `token`, `expiresAt` |
 | `password_changed` | the address of the account | — |
+| `account_claimed` | the address of an unverified account claimed by its owner (magic link, verification link without the verifier of the sign-up, password reset, OAuth login with `linking: 'verified_email'`, SSO login linked to the account), when a password or a credential was removed | `passwordRemoved`: a password login needs a [password reset](./password-reset). See [Unverified accounts](./magic-link#unverified-accounts) |
 | `email_change` | the new address | `url`, `token`, `expiresAt` |
 | `email_change_requested` | the current address, with `emailChange.notifyOldAddress` | `newEmail` |
 | `email_changed` | the old address | `newEmail` |

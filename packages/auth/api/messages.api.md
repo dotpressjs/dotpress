@@ -21,6 +21,9 @@ export interface AuthMailData {
     expiresAt: string
   }
   password_changed: Record<string, never>
+  account_claimed: {
+    passwordRemoved: boolean
+  }
   email_change: {
     url: string
     expiresAt: string

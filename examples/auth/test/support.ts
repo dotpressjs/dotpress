@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { createBcryptHasher, hashPassword } from '@dotpress/auth'
 import {
   createMailer,
@@ -9,6 +10,16 @@ import { vi } from 'vitest'
 import { createNotesApp } from '../src/app.ts'
 import { generateKeys } from '../src/keys.ts'
 import { createStore, type Role } from '../src/store.ts'
+
+/**
+ * A PKCE pair: the browser that signs up sends the challenge and keeps
+ * the verifier, which the verification link of its address needs.
+ */
+export const pkcePair = () => {
+  const verifier = randomBytes(32).toString('base64url')
+  const challenge = createHash('sha256').update(verifier).digest('base64url')
+  return { verifier, challenge }
+}
 
 /** One key pair per test file: generating one takes about 100 ms. */
 const keys = generateKeys()

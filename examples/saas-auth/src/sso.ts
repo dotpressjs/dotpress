@@ -70,8 +70,9 @@ export const createTenantSso = ({
       }
 
       // An IdP vouches for the addresses of its own domain only, that it
-      // verified: `email_verified` of OpenID Connect, `trustEmail` of a
-      // SAML connection.
+      // verified: `email_verified` of OpenID Connect (or, when the IdP
+      // sends no such claim, the `trustEmail` of the connection), the
+      // `trustEmail` of a SAML connection.
       const { email } = profile
       if (!email || domainOf(email) !== org.domain) {
         throw ssoRejected('FOREIGN_DOMAIN')
@@ -85,11 +86,10 @@ export const createTenantSso = ({
       }
       if (!org.sso?.jit) throw ssoRejected('NOT_A_MEMBER')
       if (account) {
-        // An account that never proved its address may be someone else's:
-        // it joins once verified.
-        if (account.email_verified !== 1) {
-          throw ssoRejected('ACCOUNT_NOT_VERIFIED')
-        }
+        // An account that never proved its address may have been opened by
+        // someone else: the IdP proves the address, so `@dotpress/auth`
+        // claims the account at this login and removes what was set before
+        // (password, sessions, passkeys, linked accounts, second factors).
         await tenants.addMember(org.id, account.id, 'member')
         return { userId: account.id }
       }

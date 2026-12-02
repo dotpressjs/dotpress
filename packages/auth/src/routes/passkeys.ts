@@ -1,7 +1,7 @@
 import type { RouteGroup } from '@dotpress/core'
 import type * as z from 'zod'
 import { routeErrorOf } from '../core/errors.js'
-import { requireAuth } from '../middlewares.js'
+import { forbidImpersonation, requireAuth } from '../middlewares.js'
 import { limitRequest } from './accounts.js'
 import { MANAGE, mfaVerifiedAtOf, passkeyResponse } from './mfa.js'
 import {
@@ -229,9 +229,12 @@ export const registerPasskeyRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Rename a passkey',
-      responses: { 404: NOT_FOUND },
+      responses: {
+        403: 'Impersonation session (`IMPERSONATION_FORBIDDEN`).',
+        404: NOT_FOUND,
+      },
     },
-    middlewares: [requireAuth],
+    middlewares: [requireAuth, forbidImpersonation],
     schema: (zod) => ({
       params: zod.object({ id: zod.string() }),
       body: zod.object({ name: zod.string().trim().min(1).max(100) }),

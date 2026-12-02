@@ -121,6 +121,18 @@ export type AuthMessage =
     }
   | { type: 'password_changed'; to: string; userId: string }
   | {
+      /**
+       * The owner of the address claimed an unverified account (magic
+       * link, unbound verification link, password reset, provider): the
+       * password and the credentials set before the proof were removed.
+       * `passwordRemoved`: a password login needs a new password (reset).
+       */
+      type: 'account_claimed'
+      to: string
+      userId: string
+      passwordRemoved: boolean
+    }
+  | {
       /** Sent to the new address, to confirm it. */
       type: 'email_change'
       to: string

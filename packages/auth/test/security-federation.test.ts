@@ -2,6 +2,7 @@
 // the safe behaviour of a reproduced finding.
 import { createMemoryRateLimitStore } from '@dotpress/core'
 import { createTestApp } from '@dotpress/testing'
+import { decodeJwt } from 'jose'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   authPlugin,
@@ -13,6 +14,7 @@ import {
 import { createOAuth, createOidcProvider } from '../src/oauth/index.js'
 import { createSamlProtocol } from '../src/saml/index.js'
 import { createSso } from '../src/sso/index.js'
+import { internalsOf } from '../src/auth.js'
 import {
   createFakeOidcProvider,
   createMemoryDataProvider,
@@ -194,6 +196,35 @@ describe('H1c: OAuth linking by verified email claims an unverified account', ()
     expect(login.res.status).toBe(401)
   })
 
+  it('sends the account_claimed notice to the owner of the address', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const outbox = createMessageOutbox()
+    const { fetch } = await mk(
+      {
+        messages: { send: outbox.send },
+        oauth: oauthOf(idp, { linking: 'verified_email' }),
+      },
+      [
+        {
+          id: 'u1',
+          username: VICTIM,
+          email: VICTIM,
+          emailVerified: false,
+          passwordHash: `plain:${ATTACKER_PW}`,
+        },
+      ]
+    )
+    const callback = await oauthLogin(fetch, idp, {
+      subject: 'provider-victim',
+      email: VICTIM,
+    })
+    expect(errorOf(callback)).toBeNull()
+    expect(outbox.last('account_claimed', VICTIM)).toMatchObject({
+      userId: 'u1',
+      passwordRemoved: true,
+    })
+  })
+
   it('links a verified account without changing it', async () => {
     const idp = createFakeOidcProvider({ clientSecret: 'secret' })
     const ada: MemoryUser = {
@@ -252,8 +283,10 @@ describe('H1: an SSO login linked to an existing account claims it when unverifi
       emailVerified: false,
       passwordHash: `plain:${ATTACKER_PW}`,
     }
+    const outbox = createMessageOutbox()
     const app = await mk(
       {
+        messages: { send: outbox.send },
         sso: createSso({
           baseUrl: 'http://localhost/auth',
           connections: [ACME],
@@ -289,6 +322,10 @@ describe('H1: an SSO login linked to an existing account claims it when unverifi
       password: ATTACKER_PW,
     })
     expect(login.res.status).toBe(401)
+    expect(outbox.last('account_claimed', 'ada@acme.com')).toMatchObject({
+      userId: 'u1',
+      passwordRemoved: true,
+    })
   })
 })
 
@@ -455,7 +492,7 @@ describe('OAuth and SSO callbacks', () => {
     expect(errorOf(replay)).toBe('OAUTH_STATE_INVALID')
   })
 
-  it('limits the OAuth callbacks per IP', async () => {
+  it('limits the OAuth callbacks per IP, replays of a used state included', async () => {
     const idp = createFakeOidcProvider({ clientSecret: 'secret' })
     const { fetch } = await mk({
       oauth: oauthOf(idp),
@@ -463,9 +500,12 @@ describe('OAuth and SSO callbacks', () => {
     })
     const started = await oauthStart(fetch)
     const junk = 'code=junk&state=junk'
+    // The first callback uses the state: not counted.
+    const first = await oauthCallback(fetch, junk, cookiePairs(started))
+    expect(errorOf(first)).not.toBe('OAUTH_STATE_INVALID')
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const res = await oauthCallback(fetch, junk, cookiePairs(started))
-      expect(res.status).toBe(302)
+      expect(errorOf(res)).toBe('OAUTH_STATE_INVALID')
     }
     const limited = await oauthCallback(fetch, junk, cookiePairs(started))
     expect(limited.status).toBe(429)
@@ -532,5 +572,345 @@ describe('SAML replay store', () => {
     expect(createSso({ ...options, replayStore }).options.replayStore).toBe(
       replayStore
     )
+  })
+})
+
+const ADA: MemoryUser = {
+  id: 'u1',
+  username: 'ada@example.com',
+  email: 'ada@example.com',
+  emailVerified: true,
+  passwordHash: 'plain:correct horse',
+}
+const GRACE: MemoryUser = {
+  id: 'u2',
+  username: 'grace@example.com',
+  email: 'grace@example.com',
+  emailVerified: true,
+  passwordHash: 'plain:correct horse',
+}
+
+const passwordLogin = async (fetch: Fetch, username = ADA.username) => {
+  const { body } = await call(fetch, 'POST', '/auth/login', {
+    username,
+    password: 'correct horse',
+  })
+  return body.accessToken as string
+}
+
+/** Starts a link from a session: the URL of the provider, the state cookie. */
+const startLink = async (fetch: Fetch, accessToken: string) => {
+  const res = await fetch('/auth/oauth/idp/link', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ redirectTo: APP }),
+  })
+  const { url } = (await res.json()) as { url: string }
+  return { url, cookies: cookiePairs(res) }
+}
+
+const ATTACKER_AT_IDP = {
+  subject: 'attacker-provider-account',
+  email: 'attacker@evil.example',
+}
+
+describe('R4: an OAuth link ends only while its session is active', () => {
+  it('refuses a link started before a password reset', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const outbox = createMessageOutbox()
+    const { fetch, dataProvider } = await mk(
+      {
+        passwordReset: true,
+        messages: { send: outbox.send },
+        oauth: oauthOf(idp),
+      },
+      [ADA]
+    )
+    const attacker = await passwordLogin(fetch)
+    const link = await startLink(fetch, attacker)
+    // The victim takes the account back: every session is revoked.
+    await call(fetch, 'POST', '/auth/password/forgot', { email: ADA.email })
+    const reset = outbox.last('password_reset', ADA.email!)!
+    const done = await call(fetch, 'POST', '/auth/password/reset', {
+      token: reset.token,
+      password: 'a brand new password',
+    })
+    expect(done.res.status).toBe(200)
+
+    vi.setSystemTime(new Date(Date.now() + 120_000))
+    const callback = await oauthCallback(
+      fetch,
+      idp.authorize(link.url, ATTACKER_AT_IDP),
+      link.cookies
+    )
+    expect(errorOf(callback)).toBe('SESSION_REVOKED')
+    expect(dataProvider.tables.identities.size).toBe(0)
+  })
+
+  it('refuses a link whose session belongs to another user', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const { auth, fetch, dataProvider } = await mk({ oauth: oauthOf(idp) }, [
+      ADA,
+      GRACE,
+    ])
+    const grace = await passwordLogin(fetch, GRACE.username)
+    const started = await internalsOf(auth)!.oauth!.start({
+      provider: 'idp',
+      mode: 'cookie',
+      redirectTo: APP,
+      linkUserId: ADA.id,
+      linkSessionId: decodeJwt(grace).sid as string,
+    })
+    const callback = await oauthCallback(
+      fetch,
+      idp.authorize(started.url.href, ATTACKER_AT_IDP),
+      [`dotpress_oauth_state=${started.state}`]
+    )
+    expect(errorOf(callback)).toBe('SESSION_REVOKED')
+    expect(dataProvider.tables.identities.size).toBe(0)
+  })
+
+  it('links while the session is active', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const { fetch, dataProvider } = await mk({ oauth: oauthOf(idp) }, [ADA])
+    const link = await startLink(fetch, await passwordLogin(fetch))
+    const callback = await oauthCallback(
+      fetch,
+      idp.authorize(link.url, { subject: 'a-1', email: ADA.email }),
+      link.cookies
+    )
+    expect(errorOf(callback)).toBeNull()
+    expect(
+      new URL(callback.headers.get('location')!).searchParams.get('linked')
+    ).toBe('idp')
+    expect([...dataProvider.tables.identities.values()]).toEqual([
+      expect.objectContaining({ userId: ADA.id, provider: 'idp' }),
+    ])
+  })
+
+  it('asks linkSessionId with linkUserId', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const { auth } = await mk({ oauth: oauthOf(idp) }, [ADA])
+    await expect(
+      internalsOf(auth)!.oauth!.start({
+        provider: 'idp',
+        mode: 'cookie',
+        linkUserId: 'u1',
+      })
+    ).rejects.toThrow(
+      'auth.oauth.start(): give linkUserId and linkSessionId together'
+    )
+  })
+})
+
+describe('R6: the callback limits count the callbacks without a valid state only', () => {
+  it('never blocks a valid OAuth flow behind a shared address', async () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    // Without client address, every client shares the `unknown` counter.
+    const { fetch } = await mk({
+      oauth: oauthOf(idp),
+      rateLimits: { oauth: { callbackIp: { max: 1, window: '15m' } } },
+    })
+    const junk = 'code=junk&state=junk'
+    expect(errorOf(await oauthCallback(fetch, junk, []))).toBe(
+      'OAUTH_STATE_INVALID'
+    )
+    expect((await oauthCallback(fetch, junk, [])).status).toBe(429)
+
+    for (const subject of ['g-1', 'g-2']) {
+      const callback = await oauthLogin(fetch, idp, {
+        subject,
+        email: `${subject}@example.com`,
+      })
+      expect(callback.status).toBe(302)
+      expect(errorOf(callback)).toBeNull()
+    }
+  })
+
+  it('never blocks a valid SSO flow behind a shared address', async () => {
+    const idp = createFakeOidcProvider({
+      issuer: ACME.issuer,
+      clientSecret: 'secret',
+    })
+    const { fetch } = await mk(
+      {
+        rateLimits: { sso: { callbackIp: { max: 1, window: '15m' } } },
+        sso: createSso({
+          baseUrl: 'http://localhost/auth',
+          connections: [ACME],
+          fetch: idp.fetch,
+          resolveUser: async () => ({ userId: ADA.id }),
+        }),
+      },
+      [ADA]
+    )
+    const junk = '/auth/sso/acme/oidc/callback?code=junk&state=junk'
+    expect((await fetch(junk, { redirect: 'manual' })).status).toBe(302)
+    expect((await fetch(junk, { redirect: 'manual' })).status).toBe(429)
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const started = await fetch(
+        `/auth/sso/acme/start?redirectTo=${encodeURIComponent(APP)}`,
+        { redirect: 'manual' }
+      )
+      const parameters = idp.authorize(started.headers.get('location')!, {
+        subject: 'idp-ada',
+        email: ADA.email,
+      })
+      const callback = await fetch(
+        `/auth/sso/acme/oidc/callback?${parameters}`,
+        {
+          redirect: 'manual',
+          headers: { cookie: cookiePairs(started).join('; ') },
+        }
+      )
+      // 303: the auth cookies are set.
+      expect(callback.status).toBe(303)
+      expect(callback.headers.get('location')).toBe(APP)
+    }
+  })
+
+  it('counts the SAML responses without flow before reading them', async () => {
+    const idp = createFakeSamlIdp()
+    const { fetch } = await mk(
+      {
+        rateLimits: { sso: { callbackIp: { max: 1, window: '15m' } } },
+        sso: createSso({
+          baseUrl: 'http://localhost/auth',
+          protocols: [createSamlProtocol()],
+          replayStore: createMemoryRateLimitStore(),
+          connections: [
+            {
+              id: 'acme',
+              protocol: 'saml',
+              idpEntityId: idp.entityId,
+              idpSsoUrl: idp.ssoUrl,
+              idpCertificates: [idp.certificate],
+              enabled: true,
+            },
+          ],
+          resolveUser: async () => ({ userId: ADA.id }),
+        }),
+      },
+      [ADA]
+    )
+    const acs = (parameters: URLSearchParams, cookies: string[]) =>
+      fetch('/auth/sso/acme/saml/acs', {
+        method: 'POST',
+        redirect: 'manual',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: cookies.join('; '),
+        },
+        body: parameters.toString(),
+      })
+    const junk = new URLSearchParams({ SAMLResponse: 'junk' })
+    expect(errorOf(await acs(junk, []))).toBe('SSO_ASSERTION_INVALID')
+    expect((await acs(junk, [])).status).toBe(429)
+
+    const started = await fetch(
+      `/auth/sso/acme/start?redirectTo=${encodeURIComponent(APP)}`,
+      { redirect: 'manual' }
+    )
+    const response = idp.respond(started.headers.get('location')!, {
+      nameId: 'ada',
+      email: ADA.email,
+    })
+    const valid = await acs(response, cookiePairs(started))
+    expect(valid.status).toBe(303)
+    expect(valid.headers.get('location')).toBe(APP)
+  })
+})
+
+describe('single use of the states', () => {
+  it('requires rateLimits with oauth and sso', () => {
+    const idp = createFakeOidcProvider({ clientSecret: 'secret' })
+    const base = {
+      keys,
+      issuer: 'https://api.example.com',
+      dataProvider: createMemoryDataProvider(),
+      redirects: { allowed: [APP] },
+      secrets: { keys: [SECRET_KEY] },
+      rateLimits: false,
+    } satisfies AuthOptions
+    expect(() => createAuth({ ...base, oauth: oauthOf(idp) })).toThrow(
+      'createAuth(): oauth requires rateLimits (single use of the state)'
+    )
+    const sso = createSso({
+      baseUrl: 'http://localhost/auth',
+      connections: [ACME],
+      resolveUser: async () => ({ userId: 'u1' }),
+    })
+    expect(() => createAuth({ ...base, sso })).toThrow(
+      'createAuth(): sso requires rateLimits (single use of the state)'
+    )
+  })
+})
+
+describe('OIDC SSO connections with trustEmail', () => {
+  const profileOf = async (
+    connection: Partial<SsoConnection>,
+    claims: Record<string, unknown>
+  ) => {
+    const idp = createFakeOidcProvider({
+      issuer: ACME.issuer,
+      clientSecret: 'secret',
+    })
+    const verified: boolean[] = []
+    const { fetch } = await mk(
+      {
+        sso: createSso({
+          baseUrl: 'http://localhost/auth',
+          connections: [{ ...ACME, ...connection } as SsoConnection],
+          fetch: idp.fetch,
+          resolveUser: async ({ profile }) => {
+            verified.push(profile.emailVerified)
+            return { userId: ADA.id }
+          },
+        }),
+      },
+      [ADA]
+    )
+    const started = await fetch(
+      `/auth/sso/acme/start?redirectTo=${encodeURIComponent(APP)}`,
+      { redirect: 'manual' }
+    )
+    const parameters = idp.authorize(started.headers.get('location')!, {
+      subject: 'idp-ada',
+      email: ADA.email,
+      claims,
+    })
+    await fetch(`/auth/sso/acme/oidc/callback?${parameters}`, {
+      redirect: 'manual',
+      headers: { cookie: cookiePairs(started).join('; ') },
+    })
+    return verified[0]
+  }
+
+  it('trusts an address without email_verified claim', async () => {
+    const absent = { email_verified: undefined }
+    expect(await profileOf({}, absent)).toBe(false)
+    expect(await profileOf({ trustEmail: true }, absent)).toBe(true)
+  })
+
+  it('keeps an address the IdP reports unverified', async () => {
+    expect(
+      await profileOf({ trustEmail: true }, { email_verified: false })
+    ).toBe(false)
+  })
+
+  it('checks the field', () => {
+    expect(() =>
+      createSso({
+        baseUrl: 'http://localhost/auth',
+        connections: [
+          { ...ACME, trustEmail: 'yes' } as unknown as SsoConnection,
+        ],
+        resolveUser: async () => ({ userId: 'u1' }),
+      })
+    ).toThrow('createSso(): connection "acme": trustEmail must be a boolean.')
   })
 })

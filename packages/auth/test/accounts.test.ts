@@ -15,6 +15,7 @@ import {
   type MemoryDataProvider,
   type MemoryUser,
 } from '../src/testing/index.js'
+import { toBase64Url } from '../src/core/secrets.js'
 import { keys, plainHasher, postJson } from './support.js'
 
 const ADA: MemoryUser = {
@@ -79,14 +80,26 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** A PKCE pair: a verifier, and its S256 challenge. */
+const pkcePair = async () => {
+  const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)))
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(verifier)
+  )
+  return { verifier, challenge: toBase64Url(new Uint8Array(digest)) }
+}
+
 describe('sign-up', () => {
   it('creates an unverified account, verified by the link of its email', async () => {
     const { fetch, outbox, dataProvider, events } = await setup()
+    const { verifier, challenge } = await pkcePair()
 
     const signUp = await post(fetch, '/auth/sign-up', {
       email: 'Grace@Example.com',
       password: 'a long password',
       redirectTo: 'https://app.example.com/welcome/tour',
+      codeChallenge: challenge,
     })
     expect(signUp.res.status).toBe(202)
     expect(signUp.body).toEqual({ status: 'verification_sent' })
@@ -111,8 +124,10 @@ describe('sign-up', () => {
     expect(blocked.res.status).toBe(403)
     expect(blocked.body).toMatchObject({ error: 'EMAIL_NOT_VERIFIED' })
 
+    // The browser that signed up keeps its password.
     const verified = await post(fetch, '/auth/email/verify', {
       token: message.token,
+      codeVerifier: verifier,
     })
     expect(verified.body).toEqual({ status: 'verified' })
     expect(user.status).toBe('active')

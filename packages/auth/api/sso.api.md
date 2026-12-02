@@ -15,6 +15,7 @@ export interface OidcSsoConnection {
   clientId: string
   clientSecret: string
   scopes?: readonly string[]
+  trustEmail?: boolean
   enabled: boolean
 }
 

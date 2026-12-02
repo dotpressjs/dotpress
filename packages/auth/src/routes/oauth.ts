@@ -38,7 +38,10 @@ const MANAGE = [
 const TOO_MANY = 'Too many requests (`TOO_MANY_REQUESTS`), with `Retry-After`.'
 
 const CALLBACK_DESCRIPTION =
-  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), `?linked=<provider>`, or `?error=<code>` (`OAUTH_STATE_INVALID` for a missing, expired or already used state).'
+  'Redirects to the `redirectTo` of the flow: with the auth cookies (`mode: cookie`), `?challenge=` (second factor, `POST /auth/mfa/verify`), `?code=` (handoff code, `POST /auth/token`), `?linked=<provider>`, or `?error=<code>` (`OAUTH_STATE_INVALID` for a missing, expired or already used state, `SESSION_REVOKED` for a link whose session ended).'
+
+const CALLBACK_TOO_MANY =
+  'Too many callbacks without a valid state from the IP (`TOO_MANY_REQUESTS`), with `Retry-After`. The callbacks of valid flows are not counted.'
 
 /**
  * Name of the cookie of a flow: `__Host-` when the cookies are secure, so
@@ -161,14 +164,18 @@ export const registerOAuthRoutes = (
     res: DotpressResponse,
     requestId: string
   ) => {
-    const limited = await limitRequest(rateLimits, res, [
-      [
-        'oauth-callback:ip',
-        rateLimits?.oauth.callbackIp ?? [],
-        rateLimitIp(req),
-      ],
-    ])
-    if (limited) return limited
+    // Only the callbacks without a valid state count: a counter shared by
+    // the clients of one address never blocks a valid flow.
+    const onInvalidState = async () => {
+      const limited = await limitRequest(rateLimits, res, [
+        [
+          'oauth-callback:ip',
+          rateLimits?.oauth.callbackIp ?? [],
+          rateLimitIp(req),
+        ],
+      ])
+      if (limited) throw limited
+    }
     const { cookies } = settings
     const name = oauthStateCookieName(cookies)
     const state = req.cookies[name]
@@ -181,6 +188,7 @@ export const registerOAuthRoutes = (
         state,
         meta: requestMeta(req, requestId),
         trustedDeviceToken: trustedDeviceTokenOf(req, cookies, undefined),
+        onInvalidState,
       })
     } catch (error) {
       if (error instanceof OAuthCallbackError) {
@@ -218,7 +226,7 @@ export const registerOAuthRoutes = (
     meta: {
       ...ROUTE_META,
       summary: 'Callback of an OAuth provider',
-      responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
+      responses: { 302: CALLBACK_DESCRIPTION, 429: CALLBACK_TOO_MANY },
     },
     schema: (zod) => ({
       params: providerParam(zod as typeof z),
@@ -238,7 +246,7 @@ export const registerOAuthRoutes = (
       meta: {
         ...ROUTE_META,
         summary: 'Callback of an OAuth provider (form_post)',
-        responses: { 302: CALLBACK_DESCRIPTION, 429: TOO_MANY },
+        responses: { 302: CALLBACK_DESCRIPTION, 429: CALLBACK_TOO_MANY },
       },
       schema: (zod) => ({
         params: providerParam(zod as typeof z),
@@ -271,6 +279,7 @@ export const registerOAuthRoutes = (
           mode: 'cookie',
           redirectTo: req.body.redirectTo,
           linkUserId: session.userId,
+          linkSessionId: session.sessionId,
         })
         setState(res, req.params.provider, started.state)
         return { url: started.url.href }

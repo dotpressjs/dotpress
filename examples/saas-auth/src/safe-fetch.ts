@@ -1,16 +1,25 @@
 import { lookup } from 'node:dns/promises'
-import { BlockList, isIP } from 'node:net'
+import type { ClientRequest, IncomingMessage } from 'node:http'
+import { request as httpsRequest, type RequestOptions } from 'node:https'
+import { BlockList, isIP, type LookupFunction } from 'node:net'
 
 /** The addresses of a host name, like `dns.lookup(host, { all: true })`. */
 export type ResolveAddresses = (
   hostname: string
 ) => Promise<readonly { address: string }[]>
 
+/** Sends a request, like `request()` of `node:https`. */
+export type HttpsRequest = (
+  url: URL,
+  options: RequestOptions,
+  onResponse: (response: IncomingMessage) => void
+) => ClientRequest
+
 export interface SafeFetchOptions {
   /** Resolves the host names. Defaults to `dns.lookup()` of `node:dns/promises`. */
   resolve?: ResolveAddresses
-  /** The fetch of the checked requests. Defaults to the global `fetch`. */
-  fetch?: typeof fetch
+  /** Sends the checked requests. Defaults to `request()` of `node:https`. */
+  request?: HttpsRequest
   /** Timeout of a request, body included. Defaults to 5 seconds. */
   timeoutMs?: number
   /** Largest body read. Defaults to 1 MiB. */
@@ -72,22 +81,49 @@ export const isPublicAddress = (address: string) => {
 const resolveWithDns: ResolveAddresses = (hostname) =>
   lookup(hostname, { all: true, verbatim: true })
 
+/**
+ * A `lookup` of `net.connect()` that answers the checked address: the
+ * connection goes where the check looked, whatever the DNS answers now.
+ * Node.js asks every address (`all`) when it tries both families.
+ */
+const pinnedLookup =
+  (address: string): LookupFunction =>
+  (_hostname, options, callback) => {
+    const family = isIP(address)
+    if (options.all) callback(null, [{ address, family }])
+    else callback(null, address, family)
+  }
+
+/** Sends a request and waits for the head of its response. */
+const send = (
+  request: HttpsRequest,
+  url: URL,
+  options: RequestOptions,
+  body: Buffer | undefined
+) =>
+  new Promise<IncomingMessage>((resolve, reject) => {
+    const outgoing = request(url, options, resolve)
+    outgoing.on('error', reject)
+    outgoing.end(body)
+  })
+
 /** The body of a response, refused beyond `maxBytes`. */
-const readCapped = async (response: Response, maxBytes: number) => {
-  const length = Number(response.headers.get('content-length'))
+const readCapped = async (response: IncomingMessage, maxBytes: number) => {
+  const length = Number(response.headers['content-length'])
   if (length > maxBytes) {
-    await response.body?.cancel()
+    response.destroy()
     throw new TypeError('safeFetch: the response is too large.')
   }
-  if (!response.body) return new Uint8Array()
-  const chunks: Uint8Array[] = []
+  const chunks: Buffer[] = []
   let size = 0
-  for await (const chunk of response.body) {
-    size += chunk.byteLength
+  for await (const chunk of response) {
+    const bytes = chunk as Buffer
+    size += bytes.byteLength
     if (size > maxBytes) {
+      response.destroy()
       throw new TypeError('safeFetch: the response is too large.')
     }
-    chunks.push(chunk)
+    chunks.push(bytes)
   }
   return Buffer.concat(chunks)
 }
@@ -99,16 +135,15 @@ const readCapped = async (response: Response, maxBytes: number) => {
  * https only, to a host whose every address is public, without following
  * redirects, within a timeout, and reads at most `maxBytes`.
  *
- * Limit: the host is resolved here, then again by `fetch` when it
- * connects. A DNS server answering a public address first and a private
- * one next (DNS rebinding) passes the check. To close that gap, send the
- * requests through an egress proxy that refuses the private ranges, or
- * pin the checked address in the connection (an undici `Agent` with a
- * `connect.lookup`).
+ * The host is resolved once: the connection goes to the address checked
+ * (a `lookup` answering it), so a DNS server answering a public address
+ * first and a private one next (DNS rebinding) reaches the public one.
+ * The URL keeps the host name: TLS checks the certificate of that name
+ * (SNI), and the `Host` header names it.
  */
 export const createSafeFetch = ({
   resolve = resolveWithDns,
-  fetch: send = fetch,
+  request = httpsRequest,
   timeoutMs = 5000,
   maxBytes = 1024 * 1024,
 }: SafeFetchOptions = {}): typeof fetch => {
@@ -116,7 +151,8 @@ export const createSafeFetch = ({
     input: string | URL | Request,
     init?: RequestInit
   ): Promise<Response> => {
-    const url = new URL(input instanceof Request ? input.url : input)
+    const outgoing = new Request(input, init)
+    const url = new URL(outgoing.url)
     if (url.protocol !== 'https:') {
       throw new TypeError('safeFetch: only https URLs are allowed.')
     }
@@ -124,8 +160,9 @@ export const createSafeFetch = ({
     const host = url.hostname.replace(/^\[(.*)\]$/, '$1')
     const addresses =
       isIP(host) === 0 ? await resolve(host) : [{ address: host }]
+    const [checked] = addresses
     if (
-      addresses.length === 0 ||
+      !checked ||
       !addresses.every(({ address }) => isPublicAddress(address))
     ) {
       throw new TypeError(`safeFetch: ${url.host} is not a public host.`)
@@ -135,16 +172,38 @@ export const createSafeFetch = ({
     const signal = init?.signal
       ? AbortSignal.any([init.signal, timeout])
       : timeout
-    const response = await send(input, { ...init, redirect: 'manual', signal })
-    if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel()
+    const body = outgoing.body
+      ? Buffer.from(await outgoing.arrayBuffer())
+      : undefined
+    const response = await send(
+      request,
+      url,
+      {
+        method: outgoing.method,
+        headers: { ...Object.fromEntries(outgoing.headers), host: url.host },
+        lookup: pinnedLookup(checked.address),
+        ...(isIP(host) === 0 && { servername: host }),
+        // A connection of its own: no socket of the pool, opened to
+        // another address, is reused.
+        agent: false,
+        signal,
+      },
+      body
+    )
+    const status = response.statusCode ?? 0
+    if (status >= 300 && status < 400) {
+      response.destroy()
       throw new TypeError(`safeFetch: ${url.host} answered a redirect.`)
     }
-    const body = await readCapped(response, maxBytes)
-    return new Response(body.byteLength > 0 ? body : null, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
+    const content = await readCapped(response, maxBytes)
+    const headers = new Headers()
+    for (let i = 0; i + 1 < response.rawHeaders.length; i += 2) {
+      headers.append(response.rawHeaders[i]!, response.rawHeaders[i + 1]!)
+    }
+    return new Response(content.byteLength > 0 ? content : null, {
+      status,
+      statusText: response.statusMessage ?? '',
+      headers,
     })
   }
   return safeFetch

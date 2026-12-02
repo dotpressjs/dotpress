@@ -2,12 +2,12 @@ import { AuthError } from '../core/errors.js'
 import type { RequestMeta } from '../types.js'
 import { completeLogin, type LoginResult } from './login.js'
 import {
+  assertCodeChallenge,
   assertCodeVerifier,
   assertNoSsoEnforcement,
   claimUnverifiedAccount,
   consumeLinkToken,
   createAnswerTiming,
-  isCodeChallenge,
   issueLinkToken,
   normalizeEmail,
   NO_REQUEST,
@@ -40,21 +40,26 @@ export interface MagicLinkService {
   ): Promise<void>
   /**
    * Starts a session with the token of a link, once, and verifies the
-   * address. An unverified account is claimed by the owner of the address:
-   * its password, its sessions and its pending links are removed. With
-   * `magicLink.signUp`, creates the account of an unknown address
-   * (`users.create()`, verified). Throws `INVALID_TOKEN`,
-   * `INVALID_CODE_VERIFIER` (the link stays usable), `SIGN_UP_REJECTED`,
-   * `SIGN_UP_DISABLED` (`signUp.mode: 'closed'`), or the rejections of the
-   * login (account gate, client, `beforeSession`).
+   * address. An unverified account is claimed by the owner of the address
+   * (see `claimUnverifiedAccount()`): its password, its credentials, its
+   * sessions and its pending links are removed, and the owner notified
+   * (`account_claimed`). With `magicLink.signUp`, creates the account of
+   * an unknown address (`users.create()`, verified). Throws
+   * `INVALID_TOKEN`, `INVALID_CODE_VERIFIER` (the link stays usable),
+   * `SIGN_UP_REJECTED`, `SIGN_UP_DISABLED` (`signUp.mode: 'closed'`), or
+   * the rejections of the login (account gate, client, `beforeSession`).
    */
-  verify(input: {
-    token: string
-    codeVerifier?: string
-    meta?: RequestMeta
-    /** Skips the second factor while valid (`mfa.trustedDevices`). */
-    trustedDeviceToken?: string
-  }): Promise<LoginResult>
+  verify(
+    input: {
+      token: string
+      codeVerifier?: string
+      meta?: RequestMeta
+      locale?: string
+      /** Skips the second factor while valid (`mfa.trustedDevices`). */
+      trustedDeviceToken?: string
+    },
+    context?: ServiceContext
+  ): Promise<LoginResult>
 }
 
 const stringOf = (value: unknown) =>
@@ -70,14 +75,7 @@ export const createMagicLinkService = (kit: AccountsKit): MagicLinkService => {
   return {
     async request(input, options = {}) {
       const { settings, runWithMessages, link } = kit
-      if (
-        input.codeChallenge !== undefined &&
-        !isCodeChallenge(input.codeChallenge)
-      ) {
-        throw new TypeError(
-          'magicLink.request(): codeChallenge must be a base64url SHA-256 (43 characters).'
-        )
-      }
+      assertCodeChallenge('magicLink.request()', input.codeChallenge)
       const email = normalizeEmail(input.email)
       await assertNoSsoEnforcement(settings, email)
       const account = await settings.dataProvider.users!.findByEmail!(email)
@@ -124,65 +122,79 @@ export const createMagicLinkService = (kit: AccountsKit): MagicLinkService => {
       )
     },
 
-    async verify(input) {
-      const { settings, run } = kit
-      const context = { meta: input.meta }
-      const verified = await run(context, async (provider, record) => {
-        const users = provider.users!
-        const stored =
-          typeof input.token === 'string' && input.token !== ''
-            ? await provider.tokens!.find(
-                await tokenQuery(input.token, 'magic_link')
-              )
-            : undefined
-        const email = stored?.identifier
-        if (!stored || !email) throw new AuthError('INVALID_TOKEN')
-        await assertCodeVerifier(
-          stored.payload.codeChallenge,
-          input.codeVerifier
-        )
-
-        const account = stored.userId
-          ? await users.findAccount!(stored.userId)
-          : await users.findByEmail!(email)
-        // A link of a previous address does not log in with the current one.
-        if (
-          stored.userId &&
-          (!account ||
-            account.email === undefined ||
-            normalizeEmail(account.email) !== email)
-        ) {
-          throw new AuthError('INVALID_TOKEN')
-        }
-        if (!account && !settings.magicLink!.signUp) {
-          throw new AuthError('INVALID_TOKEN')
-        }
-        // A link sent before the sign-up was closed creates no account.
-        if (!account && !signUpOpen) throw new AuthError('SIGN_UP_DISABLED')
-        await consumeLinkToken(provider, input.token, 'magic_link')
-
-        let userId: string
-        if (account) {
-          userId = account.userId
-          // An unverified account created with a password by someone else:
-          // the owner of the address takes it over.
-          await claimUnverifiedAccount(kit, provider, record, account)
-        } else {
-          const created = await users.create!(
-            {
-              email,
-              passwordHash: null,
-              emailVerified: true,
-              method: 'magic_link',
-              extra: {},
-            },
-            input.meta ?? NO_REQUEST
+    async verify(input, options = {}) {
+      const { settings, runWithMessages } = kit
+      // The notice of a claim does not delay the login, and its failure
+      // does not fail it.
+      const step = {
+        ...options,
+        meta: input.meta,
+        locale: input.locale,
+        background: true,
+      }
+      const verified = await runWithMessages(
+        step,
+        async (provider, record, outbox) => {
+          const users = provider.users!
+          const stored =
+            typeof input.token === 'string' && input.token !== ''
+              ? await provider.tokens!.find(
+                  await tokenQuery(input.token, 'magic_link')
+                )
+              : undefined
+          const email = stored?.identifier
+          if (!stored || !email) throw new AuthError('INVALID_TOKEN')
+          await assertCodeVerifier(
+            stored.payload.codeChallenge,
+            input.codeVerifier
           )
-          userId = created.userId
-          await record({ type: 'user.signed_up', userId, method: 'magic_link' })
+
+          const account = stored.userId
+            ? await users.findAccount!(stored.userId)
+            : await users.findByEmail!(email)
+          // A link of a previous address does not log in with the current one.
+          if (
+            stored.userId &&
+            (!account ||
+              account.email === undefined ||
+              normalizeEmail(account.email) !== email)
+          ) {
+            throw new AuthError('INVALID_TOKEN')
+          }
+          if (!account && !settings.magicLink!.signUp) {
+            throw new AuthError('INVALID_TOKEN')
+          }
+          // A link sent before the sign-up was closed creates no account.
+          if (!account && !signUpOpen) throw new AuthError('SIGN_UP_DISABLED')
+          await consumeLinkToken(provider, input.token, 'magic_link')
+
+          let userId: string
+          if (account) {
+            userId = account.userId
+            // An unverified account created with a password by someone else:
+            // the owner of the address takes it over.
+            await claimUnverifiedAccount(kit, provider, record, account, outbox)
+          } else {
+            const created = await users.create!(
+              {
+                email,
+                passwordHash: null,
+                emailVerified: true,
+                method: 'magic_link',
+                extra: {},
+              },
+              input.meta ?? NO_REQUEST
+            )
+            userId = created.userId
+            await record({
+              type: 'user.signed_up',
+              userId,
+              method: 'magic_link',
+            })
+          }
+          return { userId, email, clientId: stringOf(stored.payload.clientId) }
         }
-        return { userId, email, clientId: stringOf(stored.payload.clientId) }
-      })
+      )
 
       return completeLogin(
         kit,

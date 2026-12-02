@@ -46,12 +46,20 @@ export interface EmailChangeService {
    * Sets the new address with the token of its link
    * (`users.setEmail()`), invalidates the pending links and challenges,
    * revokes the trusted devices and every session
-   * (`emailChange.revokeSessions`), and notifies the old address. Throws
-   * `INVALID_TOKEN`, `SSO_REQUIRED` (see `request()`), or `EMAIL_TAKEN`
-   * when another account took the address meanwhile.
+   * (`emailChange.revokeSessions`), and notifies the old address.
+   * `userId` is the user of the session that confirms: a link asked for
+   * another account throws `INVALID_TOKEN` (someone may ask the address
+   * of the reader for their own account). Throws `INVALID_TOKEN`,
+   * `SSO_REQUIRED` (see `request()`), or `EMAIL_TAKEN` when another
+   * account took the address meanwhile.
    */
   confirm(
-    input: { token: string; meta?: RequestMeta; locale?: string },
+    input: {
+      token: string
+      userId: string
+      meta?: RequestMeta
+      locale?: string
+    },
     context?: ServiceContext
   ): Promise<{ status: 'email_changed'; userId: string }>
 }
@@ -125,6 +133,11 @@ export const createEmailChangeService = (
           input.token,
           'email_change'
         )
+        // The link of another account (asked by someone else for the
+        // address of this user) changes nothing, and stays valid.
+        if (account.userId !== input.userId) {
+          throw new AuthError('INVALID_TOKEN')
+        }
         const newEmail = stored.identifier!
         if (account.email !== undefined) {
           await assertNoSsoEnforcement(settings, normalizeEmail(account.email))

@@ -26,7 +26,7 @@ ADMIN_PASSWORD='choose a long passphrase' npm run dev
 
 `npm run dev` sets `NODE_ENV=development`: the missing `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY`, `AUTH_SECRET_KEY`, `API_URL` and `APP_URL` get development defaults, with a warning. Without it (`npm start`), they are required, and the URLs must be https. Behind a reverse proxy, `TRUSTED_PROXIES` lists its addresses or CIDR ranges: `X-Forwarded-For` then gives the client address. A malformed entry (`10.0.0.0/`, a prefix beyond 32 or 128) stops the startup. The IP rate limits count an IPv6 client per /64 network. Google and GitHub sign-in turn on with `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`. The database is created in `data/saas-auth.db`. The README of the example lists every variable, and walks through the flows with `curl`.
 
-The emails, with their links and codes, are printed in the console. The sign-up binds its verification link to the client with a PKCE pair: without the `codeVerifier`, the link verifies the address but removes the password, which someone else may have chosen:
+The emails, with their links and codes, are printed in the console. The sign-up binds its verification link to the client with a PKCE pair: without the `codeVerifier` nor the password of the account, the link verifies the address but removes the password, which someone else may have chosen:
 
 ```sh
 VERIFIER=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
